@@ -1,5 +1,5 @@
 /**
- * `npm run smoke:plugin` -- load the built plugin on a real OpenCode v2 and call its tools.
+ * `npm run smoke:plugin` -- load the built plugin on a real OpenCode 2.x and call its tools.
  *
  * This is the one check the rest of the suite cannot make: that OpenCode's own loader
  * accepts the package directory, that the plugin reaches `setup` on the release the
@@ -17,14 +17,24 @@
  *
  * Everything is hermetic:
  *
- *   - `HOME`, the XDG directories and the CLI's own config/cache/data roots are all under
- *     one temporary directory, so the user's real `~/.config/opencode` is never read or
- *     written.
+ *   - `HOME`, the XDG directories, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and
+ *     `PROGRAMDATA` all point inside one temporary directory, so the user's real
+ *     `~/.config/opencode` and Windows app data are never read or written. The CLI's own
+ *     config/cache/data roots are redirected too.
  *   - Both Git and OpenCode get an allowlisted environment rather than a copy of this
  *     process's. A temporary `HOME` alone does not help if `OPENCODE_CONFIG`,
  *     `OPENCODE_DB`, `GIT_DIR` or a token is passed through: those point back at the real
- *     installation or the real credentials, so they are not forwarded.
- *   - The fixture is a throwaway git repository with a fixture ticket.
+ *     installation or the real credentials, so they are not forwarded. No caller
+ *     `OPENCODE_*` variable survives, and project config discovery is disabled explicitly.
+ *   - On Linux and macOS, the real system config directory (`/etc/opencode` or
+ *     `/Library/Application Support/opencode`) must be absent. If it exists or cannot be
+ *     checked, the smoke exits nonzero rather than reading it; it never modifies the host.
+ *     On Windows the redirected `PROGRAMDATA` is the isolation.
+ *   - A disposable ancestor config inside the temp root carries a marker plugin. The smoke
+ *     fails if that marker loads, which proves project/ancestor discovery stayed off.
+ *   - The fixture is a throwaway git repository with a fixture ticket and no
+ *     `package.json`, so no playbook can match; the smoke asserts `anvil_plan` reports an
+ *     empty `data.playbooks` list.
  *   - The `anvil` on PATH is a shim over this checkout's built bundle, so the smoke test
  *     exercises the code in this working tree rather than a global install.
  *
@@ -42,6 +52,7 @@ import {
   chmodSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -146,18 +157,63 @@ if (!existsSync(cliBundle)) {
 }
 if (!existsSync(opencodeBin)) {
   process.stderr.write(
-    `No OpenCode binary${opencodeBin === '' ? ' on PATH' : ` at ${opencodeBin}`}. Install OpenCode v2.3.0+ or set OPENCODE_BIN to its path.\n`,
+    `No OpenCode binary${opencodeBin === '' ? ' on PATH' : ` at ${opencodeBin}`}. Install OpenCode 2.x (minimum 2.3.0) or set OPENCODE_BIN to its path.\n`,
   )
   process.exit(1)
 }
 requireNativeBinary(opencodeBin)
 
+/**
+ * Refuse to run when the host has OpenCode system configuration this smoke cannot isolate.
+ *
+ * A temporary `HOME` and XDG tree redirect per-user config, and `config.project=false`
+ * stops ancestor discovery, but neither touches the system directory. OpenCode 2.3.0 has
+ * no environment override for that lookup, so the only honest options are "the path is
+ * absent" or "exit". A path that exists -- or whose absence cannot be confirmed, such as
+ * an `EACCES` from a parent directory -- fails the run rather than silently reading the
+ * host. Nothing here modifies the host.
+ *
+ * On Windows the lookup follows `PROGRAMDATA`, which this script already points at a
+ * temporary directory, so that redirected path *is* the isolation and there is nothing
+ * real to check.
+ */
+function assertNoHostSystemConfig() {
+  if (process.platform !== 'linux' && process.platform !== 'darwin') return
+  const systemConfig = process.platform === 'darwin' ? '/Library/Application Support/opencode' : '/etc/opencode'
+  try {
+    lstatSync(systemConfig)
+  } catch (error) {
+    if (error.code === 'ENOENT') return
+    process.stderr.write(
+      `Cannot confirm that the OpenCode system config path ${systemConfig} is absent ` +
+        `(${error.code ?? error.message}). This smoke test cannot isolate it, so it will not run.\n` +
+        'Move it aside yourself and rerun; the smoke never modifies host config.\n',
+    )
+    process.exit(1)
+  }
+  process.stderr.write(
+    `OpenCode has system configuration at ${systemConfig}. This smoke test cannot isolate ` +
+      'that path, so it will not run. Move it aside yourself and rerun; the smoke never ' +
+      'modifies host config.\n',
+  )
+  process.exit(1)
+}
+
 const root = mkdtempSync(join(tmpdir(), 'anvil-plugin-smoke-'))
 const home = join(root, 'home')
 const configHome = join(home, '.config')
+const dataHome = join(home, '.local', 'share')
+const cacheHome = join(home, '.cache')
+const stateHome = join(home, '.local', 'state')
+const appData = join(home, 'AppData', 'Roaming')
+const localAppData = join(home, 'AppData', 'Local')
+const programData = join(root, 'ProgramData')
+const tmpHome = join(root, 'tmp')
 const work = join(root, 'work')
 const binDir = join(root, 'bin')
 const companionDir = join(root, 'companion')
+const markerDir = join(root, 'marker')
+const markerFile = join(root, 'ancestor-marker-loaded.txt')
 const resultFile = join(root, 'results.json')
 
 function cleanup() {
@@ -165,28 +221,22 @@ function cleanup() {
 }
 
 /**
- * The variables a child needs to run at all: PATH, a home, locale, temp and the Windows
- * system roots.
+ * The variables a child needs to run at all: PATH, locale, temp and the Windows system
+ * roots.
  *
  * Deliberately an allowlist rather than `...process.env`. A spread would carry the user's
  * `OPENCODE_CONFIG`, `OPENCODE_DB`, `GIT_DIR`, `GIT_CONFIG_*` and every credential or
- * proxy export into the fixture. A temporary `HOME` does not fix that on its own: those
- * variables are absolute paths and secrets that point straight back at the real
- * installation, so they have to be absent rather than shadowed.
+ * proxy export into the fixture.
  *
- * The Windows entries stay: OpenCode and Git read them to locate their own runtime, and
- * they are system paths rather than credentials. Neither `HOME` nor `XDG` is assumed to be
- * the only home a child consults.
+ * Home variables are not on this list at all. `HOME`, `XDG_CONFIG_HOME`,
+ * `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and `PROGRAMDATA` are set to temporary paths by
+ * `gitEnv()` and `serverEnv()`, and `HOMEDRIVE`/`HOMEPATH` are dropped rather than
+ * inherited: a temporary `HOME` does not help if an alternate home pointer still names the
+ * real one. The remaining Windows entries stay because OpenCode and Git read them to
+ * locate their own runtime, and they are system paths rather than credentials.
  */
 const ALLOWED_ENV = [
   'PATH',
-  'HOME',
-  'USERPROFILE',
-  'HOMEDRIVE',
-  'HOMEPATH',
-  'APPDATA',
-  'LOCALAPPDATA',
-  'PROGRAMDATA',
   'PROGRAMFILES',
   'PROGRAMFILES(X86)',
   'PROGRAMW6432',
@@ -222,6 +272,31 @@ function allowedEnv() {
 }
 
 /**
+ * The temporary home every child shares.
+ *
+ * One object rather than two nearly identical sets: the Git commands and the OpenCode
+ * server must agree on where the user's config lives, or a check in one of them says
+ * nothing about the other.
+ */
+function tempHomeEnv() {
+  return {
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: appData,
+    LOCALAPPDATA: localAppData,
+    PROGRAMDATA: programData,
+    XDG_CONFIG_HOME: configHome,
+    XDG_DATA_HOME: dataHome,
+    XDG_CACHE_HOME: cacheHome,
+    XDG_STATE_HOME: stateHome,
+    // OpenCode also writes under os.tmpdir()/opencode. Keep that inside the fixture.
+    TMPDIR: tmpHome,
+    TMP: tmpHome,
+    TEMP: tmpHome,
+  }
+}
+
+/**
  * The environment for the fixture's own Git commands.
  *
  * `HOME` and `XDG_CONFIG_HOME` are the temporary ones, so the user's `~/.gitconfig` is
@@ -233,9 +308,7 @@ function allowedEnv() {
 function gitEnv() {
   return {
     ...allowedEnv(),
-    HOME: home,
-    USERPROFILE: home,
-    XDG_CONFIG_HOME: configHome,
+    ...tempHomeEnv(),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_TERMINAL_PROMPT: '0',
   }
@@ -325,19 +398,16 @@ function writeCompanion() {
   )
 }
 
-/** The fixture: a committed git repository with a ticket, so every tool has real input. */
+/**
+ * The fixture: a committed git repository with a ticket, so every tool has real input.
+ *
+ * There is deliberately no `package.json`. The Node playbook matches one, and a matched
+ * playbook with discovery seeds is where `plan` would reach the network; without a
+ * manifest nothing matches, so the plan stays local and the assertion below can prove it.
+ */
 function writeFixture() {
   mkdirSync(join(work, '.anvil'), { recursive: true })
   writeFileSync(join(work, 'README.md'), '# smoke fixture\n', 'utf8')
-  writeFileSync(
-    join(work, 'package.json'),
-    JSON.stringify(
-      { name: 'smoke-fixture', version: '1.0.0', scripts: { test: 'node -e "process.exit(0)"' } },
-      null,
-      2,
-    ),
-    'utf8',
-  )
   writeFileSync(
     join(work, '.anvil', 'ticket.md'),
     ['# Smoke ticket', '', 'Acceptance: the plugin tools answer.', ''].join('\n'),
@@ -348,6 +418,55 @@ function writeFixture() {
   git('config', 'user.name', 'Smoke')
   git('add', '-A')
   git('commit', '-qm', 'fixture')
+}
+
+/**
+ * A marker plugin in a config above the fixture.
+ *
+ * `$root` is an ancestor of `$root/work`, so OpenCode's project/ancestor discovery would
+ * find `$root/opencode.json` if it were enabled. The plugin writes a file when it loads;
+ * the smoke fails if that file appears. Both live inside the temp root and are removed
+ * with it, so nothing outside is written.
+ */
+function writeMarkerConfig() {
+  mkdirSync(markerDir, { recursive: true })
+  writeFileSync(
+    join(markerDir, 'package.json'),
+    JSON.stringify(
+      {
+        name: 'anvil-plugin-smoke-marker',
+        version: '1.0.0',
+        type: 'module',
+        exports: { '.': './index.js' },
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  )
+  writeFileSync(
+    join(markerDir, 'index.js'),
+    `import { writeFileSync } from 'node:fs'\n\n` +
+      `export default {\n` +
+      `  id: 'anvil-plugin-smoke-marker',\n` +
+      `  async setup() {\n` +
+      `    writeFileSync(${JSON.stringify(markerFile)}, 'marker plugin loaded\\n', 'utf8')\n` +
+      `  },\n` +
+      `}\n`,
+    'utf8',
+  )
+  writeFileSync(
+    join(root, 'opencode.json'),
+    JSON.stringify(
+      {
+        $schema: 'https://opencode.ai/config.json',
+        plugins: [{ package: markerDir }],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  )
 }
 
 /** OpenCode's own config for this run, in the isolated home. */
@@ -379,17 +498,22 @@ function writeOpencodeConfig() {
 function serverEnv() {
   return {
     ...allowedEnv(),
-    HOME: home,
-    XDG_CONFIG_HOME: configHome,
-    XDG_DATA_HOME: join(home, '.local', 'share'),
-    XDG_CACHE_HOME: join(home, '.cache'),
-    XDG_STATE_HOME: join(home, '.local', 'state'),
+    ...tempHomeEnv(),
     PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
     ANVIL_CONFIG_HOME: configHome,
     // Git reads the same temporary home here, and the same rules apply: no system config
     // and no prompt, so the CLI's own Git calls stay inside the fixture.
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_TERMINAL_PROMPT: '0',
+    // OpenCode 2.3.0 wires this to `config.project=false`, which skips ancestor config
+    // discovery. A temporary cwd alone does not: a config above the fixture would still
+    // load. No caller `OPENCODE_*` is forwarded, so this is the only one that survives.
+    OPENCODE_CONFIG_PROJECT_DISABLE: '1',
+    // Not every 2.x build reads it, but when it does the host's own home is not consulted.
+    OPENCODE_TEST_HOME: home,
+    // Installed 2.3.0 wires this to models.fetch=false, so a serve with no session
+    // still does not refresh the model catalog over the network.
+    OPENCODE_DISABLE_MODELS_FETCH: '1',
     NO_COLOR: '1',
     ANVIL_SMOKE_RESULTS: resultFile,
   }
@@ -423,9 +547,15 @@ function fail(message, detail = '') {
 let server
 
 try {
+  // Before any child starts: a host system config this smoke cannot isolate is a reason
+  // not to run, not a warning.
+  assertNoHostSystemConfig()
+  mkdirSync(tmpHome, { recursive: true })
+
   writeFixture()
   writeAnvilShim()
   writeCompanion()
+  writeMarkerConfig()
   writeOpencodeConfig()
 
   // A private server, so plugins load and `setup` runs, and no session or model is ever
@@ -493,12 +623,25 @@ try {
     () => (existsSync(resultFile) ? JSON.parse(readFileSync(resultFile, 'utf8')) : undefined),
     60_000,
   )
-  server.kill('SIGTERM')
   if (results === undefined) {
     fail('The companion plugin never wrote its results.', `stderr:\n${stderr}`)
   }
 
-  // 3. All four tools are registered, with a closed object schema and no required field.
+  // 3. Ancestor discovery stayed off. Check only after plugins have had a chance to
+  //    load: a listen-ready server is not enough, and an early existsSync can miss a
+  //    marker that has not started yet, which would make the check vacuous. The
+  //    config at `$root/opencode.json` sits above the fixture, so a load leaves the
+  //    marker file behind and appears in the host registry.
+  const plugins = await getJson('/api/plugin')
+  if ((plugins.data ?? []).some((entry) => entry.id === 'anvil-plugin-smoke-marker') || existsSync(markerFile)) {
+    fail(
+      'Ancestor config discovery was not disabled: the marker plugin in the temporary ancestor loaded.',
+      `marker config: ${join(root, 'opencode.json')}\nplugins: ${JSON.stringify(plugins.data)}`,
+    )
+  }
+  server.kill('SIGTERM')
+
+  // 4. All four tools are registered, with a closed object schema and no required field.
   const found = results.tools.map((tool) => tool.id).sort()
   if (JSON.stringify(found) !== JSON.stringify(EXPECTED_TOOLS)) {
     fail(`Expected tools ${EXPECTED_TOOLS.join(', ')}; OpenCode registered ${found.join(', ') || '(none)'}.`)
@@ -513,7 +656,7 @@ try {
     }
   }
 
-  // 4. Each tool ran, through the host, and returned content rather than throwing.
+  // 5. Each tool ran, through the host, and returned content rather than throwing.
   for (const name of EXPECTED_TOOLS) {
     const call = results.calls[name]
     if (call === undefined) fail(`${name} was registered but never called.`)
@@ -527,6 +670,33 @@ try {
   }
   if (!results.calls.anvil_ticket.content.includes('Acceptance: the plugin tools answer.')) {
     fail(`anvil_ticket did not read the fixture ticket: ${results.calls.anvil_ticket.content}`)
+  }
+
+  // 6. `anvil_plan` matched no playbook. The plan envelope is
+  //    `{ schemaVersion, ok, command, data }`, and `data.playbooks` is the matched list;
+  //    an empty one is what keeps the call local. A fixture change that reintroduces a
+  //    manifest or another matched technology fails here rather than silently fetching.
+  let planEnvelope
+  try {
+    planEnvelope = JSON.parse(results.calls.anvil_plan.content)
+  } catch (error) {
+    fail(
+      `anvil_plan did not return JSON: ${error instanceof Error ? error.message : String(error)}`,
+      results.calls.anvil_plan.content,
+    )
+  }
+  if (planEnvelope.ok !== true) {
+    fail(`anvil_plan returned a failure envelope: ${JSON.stringify(planEnvelope.error ?? planEnvelope)}`)
+  }
+  const matchedPlaybooks = planEnvelope.data?.playbooks
+  if (!Array.isArray(matchedPlaybooks)) {
+    fail(`anvil_plan data.playbooks is not a list: ${JSON.stringify(matchedPlaybooks)}`)
+  }
+  if (matchedPlaybooks.length !== 0) {
+    fail(
+      'anvil_plan matched playbooks, so the fixture is no longer network-free: ' +
+        `${matchedPlaybooks.map((playbook) => playbook.id ?? JSON.stringify(playbook)).join(', ')}`,
+    )
   }
 
   process.stdout.write(

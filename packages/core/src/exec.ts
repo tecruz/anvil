@@ -28,10 +28,13 @@
  * one.
  */
 
-import { type ChildProcess, type ExecFileOptionsWithStringEncoding, execFile, spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
+import { promisify } from 'node:util'
 import { AnvilError, ErrorCode } from './errors.ts'
+
+const execFileAsync = promisify(execFile)
 
 export interface ProcessResult {
   stdout: string
@@ -44,15 +47,6 @@ export interface RunProcessOptions {
   env?: NodeJS.ProcessEnv
   maxBuffer?: number
   timeoutMs?: number
-  /**
-   * Cancels the child.
-   *
-   * A caller can stop waiting (an interrupted agent tool, a cancelled command) without
-   * leaving the process running. The rejection an abort produces is deliberately not
-   * converted into an exit code: a cancelled command did not finish, so its caller has to
-   * decide what that means rather than reading a made-up status.
-   */
-  signal?: AbortSignal
   /** Overridable for tests. Defaults to the real platform. */
   platform?: NodeJS.Platform
 }
@@ -236,95 +230,6 @@ export function needsVerbatimArguments(
 }
 
 /**
- * The error a cancelled run produces.
- *
- * `execFile` rejects an aborted call with this shape, and the plugin's tool wrapper branches
- * on `signal.aborted` rather than the message, so an already-aborted pre-check has to look
- * the same to callers as a cancelled run.
- */
-function abortError(): Error {
-  return Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
-}
-
-/**
- * The absolute path to Windows' own `taskkill.exe`.
- *
- * A bare `taskkill` is resolved against PATH, so a checkout-local `taskkill.exe` could win
- * and be run in the caller's place. The system copy lives under `%SystemRoot%\System32`;
- * `C:\Windows` is the fallback when the variable is absent, which is the same location.
- */
-export function systemTaskkillPath(env: NodeJS.ProcessEnv = process.env): string {
-  const root = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? env.WINDIR ?? 'C:\\Windows'
-  return `${root.replace(/[\\/]+$/, '')}\\System32\\taskkill.exe`
-}
-
-/**
- * Stop a process and its children.
- *
- * On Windows, `child.kill()` terminates the `cmd.exe` shim, not the program running under
- * it. `taskkill /T` walks the tree; without it a cancelled `.cmd` invocation leaves the real
- * agent running. On POSIX the child is the program, so a signal is enough.
- *
- * If the tree kill cannot run -- a missing system root, a policy that denies taskkill -- the
- * direct child is still killed, because leaving the tree running silently is worse than a
- * partial stop the caller's abort path already handles.
- */
-function killProcessTree(child: ChildProcess, tree: boolean): void {
-  if (tree && process.platform === 'win32' && child.pid !== undefined) {
-    const result = spawnSync(systemTaskkillPath(), ['/PID', String(child.pid), '/T', '/F'], {
-      stdio: 'ignore',
-    })
-    if (result.error === undefined && result.status === 0) return
-  }
-  child.kill()
-}
-
-/**
- * `execFile` with an abort signal that also terminates a Windows shim's process tree.
- *
- * The signal is handled here rather than handed to `execFile` because that option only kills
- * the direct child -- for a `.cmd` shim that is `cmd.exe`, and the process behind it would be
- * orphaned. Everything else (promisified stdout/stderr, the error shape for a non-zero exit)
- * is deliberately identical to `promisify(execFile)`.
- */
-function execFileWithSignal(
-  file: string,
-  args: readonly string[],
-  options: Omit<ExecFileOptionsWithStringEncoding, 'signal'>,
-  signal: AbortSignal | undefined,
-  tree: boolean,
-): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    let aborted = false
-    const child = execFile(file, args, options, (error, stdout, stderr) => {
-      if (signal !== undefined) signal.removeEventListener('abort', onAbort)
-      if (aborted) {
-        reject(abortError())
-        return
-      }
-      if (error !== null) {
-        // Match `promisify(execFile)`: a non-zero exit carries stdout/stderr on the error,
-        // and `runProcess` reads them from there.
-        const e = error as Error & { stdout?: string; stderr?: string }
-        e.stdout = stdout
-        e.stderr = stderr
-        reject(error)
-        return
-      }
-      resolve({ stdout, stderr })
-    })
-
-    const onAbort = (): void => {
-      aborted = true
-      killProcessTree(child, tree)
-    }
-    if (signal !== undefined) signal.addEventListener('abort', onAbort, { once: true })
-    // The signal may abort between the caller's check and this listener being attached.
-    if (signal?.aborted === true) onAbort()
-  })
-}
-
-/**
  * Run a program with an argument array, safely, on any platform.
  *
  * Returns the exit code rather than throwing on a non-zero exit, because almost every
@@ -335,15 +240,6 @@ export async function runProcess(
   args: readonly string[] = [],
   options: RunProcessOptions = {},
 ): Promise<ProcessResult> {
-  // Read through a function so the pre-check below does not narrow the type and make the
-  // catch block's comparison look like dead code to the compiler.
-  const cancelled = (): boolean => options.signal?.aborted === true
-
-  // A call cancelled before it starts must not spawn at all. `execFile` would notice the
-  // aborted signal, but by then the child exists; the plugin's cancellation contract is that
-  // an already-cancelled tool starts nothing.
-  if (cancelled()) throw abortError()
-
   const platform = options.platform ?? process.platform
   const resolved = resolveCommand(bin, {
     ...(options.env === undefined ? {} : { env: options.env }),
@@ -366,26 +262,17 @@ export async function runProcess(
   const execArgs = resolved.isShim ? cmdShimArgs(resolved.path, args) : [...args]
 
   try {
-    const { stdout, stderr } = await execFileWithSignal(
-      execPath,
-      execArgs,
-      {
-        ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-        ...(options.env === undefined ? {} : { env: options.env }),
-        maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
-        encoding: 'utf8',
-        windowsHide: true,
-        // Only for the shim path, where it is what lets our quoting survive to cmd.
-        ...(resolved.isShim ? { windowsVerbatimArguments: true } : {}),
-        ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
-      },
-      options.signal,
-      resolved.isShim,
-    )
+    const { stdout, stderr } = await execFileAsync(execPath, execArgs, {
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+      ...(options.env === undefined ? {} : { env: options.env }),
+      maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
+      windowsHide: true,
+      // Only for the shim path, where it is what lets our quoting survive to cmd.
+      ...(resolved.isShim ? { windowsVerbatimArguments: true } : {}),
+      ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
+    })
     return { stdout, stderr, exitCode: 0 }
   } catch (err) {
-    // A cancelled run is not a made-up exit code: the caller has to decide what it means.
-    if (cancelled()) throw err
     const e = err as {
       code?: number | string
       stdout?: string

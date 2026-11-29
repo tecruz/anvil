@@ -29,9 +29,9 @@ explaining is a tool people route around.
 `anvil crew up --launch` is verified against OpenCode **v2.3.0**. That names the tested
 version, not a claim about every v2 release. The `opencode-anvil` plugin is a separate,
 optional integration built on the V2 plugin API (`@opencode/plugin`): it supports OpenCode
-**v2.3.0 and newer**, and its tools (`anvil_doctor`, `anvil_plan`, `anvil_ticket`,
-`anvil_status`) and hooks are unavailable on OpenCode v1. Build it and register the built
-package directory under `plugins` — see
+**2.x, minimum 2.3.0, smoke-tested on 2.3.0**, and its tools (`anvil_doctor`,
+`anvil_plan`, `anvil_ticket`, `anvil_status`) and hooks are unavailable on OpenCode v1.
+Build it and register the built package directory under `plugins` — see
 [the plugin README](../packages/plugin-opencode/README.md). The launcher works without the
 plugin.
 
@@ -381,8 +381,8 @@ What each step does:
   its own worktree. Agents launched this way cannot push: each claim's `pre-push` hook
   permits only the push `anvil ship` performs, because shipping is a human decision. The
   launcher and the plugin are separate: `--launch` starts the agent whether or not
-  `opencode-anvil` is installed, and the plugin is an optional OpenCode v2.3.0+
-  integration registered under `plugins`.
+  `opencode-anvil` is installed, and the plugin is an optional OpenCode 2.x
+  integration (minimum 2.3.0, smoke-tested on 2.3.0) registered under `plugins`.
 - **`crew verify`** runs each worktree's verify commands. The concurrency is chosen from
   the toolchain — Gradle, Maven, npm, pnpm, Yarn and Bazel keep mutable state in a
   shared home-directory cache, so those serialize to one at a time, while Go and Cargo

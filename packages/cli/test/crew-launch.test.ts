@@ -4,8 +4,8 @@
  * The launcher and the plugin are separate: `crew up --launch` starts an agent in each
  * worktree, and the `opencode-anvil` plugin is an optional v2 integration on top of that.
  * There is nothing to warn about for a recorded runner version -- the plugin supports
- * OpenCode v2.3.0+, so this no longer inspects the version at all. These tests use a stub
- * `opencode` on PATH so no real agent, model or config is touched.
+ * OpenCode 2.x (minimum 2.3.0), so this no longer inspects the version at all. These
+ * tests use a stub `opencode` on PATH so no real agent, model or config is touched.
  */
 
 import assert from 'node:assert/strict'

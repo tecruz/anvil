@@ -3,9 +3,9 @@
  *
  * The plugin is deliberately thin, so these tests are about the wiring rather than about
  * anvil's behaviour: which tools are registered, what argv reaches the CLI and from which
- * directory, that results are structured rather than bare strings, that a cancelled call
- * stops the child, that the session note is written once per id, that compaction re-reads
- * the ticket, and that the shell environment is an allowlist rather than a copy.
+ * directory, that results are structured rather than bare strings, that the session note is
+ * written once per id, that compaction re-reads the ticket, and that the shell environment
+ * is an allowlist rather than a copy.
  *
  * A real `anvil` on `PATH` is replaced with a recording stub, so nothing here needs a
  * repository, a network or a model call.
@@ -50,7 +50,7 @@ interface ToolInfo {
     required?: string[]
     additionalProperties?: boolean
   }
-  execute: (input: unknown, context: { signal: AbortSignal }) => Promise<{ content?: string }>
+  execute: (input: unknown) => Promise<{ content?: string }>
 }
 
 interface Harness {
@@ -117,17 +117,12 @@ async function load(root: string): Promise<Harness> {
   return { root, tools, prompt, compaction, shellEnv }
 }
 
-function toolContext(signal: AbortSignal = new AbortController().signal): { signal: AbortSignal } {
-  return { signal }
-}
-
 /**
  * A recording `anvil` on `PATH`.
  *
  * It writes its argv and cwd to files the test names in the environment, then either
- * succeeds with a fixed payload, fails with a fixed error, or hangs so cancellation can be
- * observed. Wrapped in a shim on Windows so the plugin's own PATHEXT handling is the path
- * under test there, not a POSIX shell.
+ * succeeds with a fixed payload or fails with a fixed error. Wrapped in a shim on Windows
+ * so the plugin's own PATHEXT handling is the path under test there, not a POSIX shell.
  */
 function stubAnvil(): { dir: string } {
   const dir = temp('anvil-plugin-bin-')
@@ -138,13 +133,7 @@ function stubAnvil(): { dir: string } {
       'fs.writeFileSync(process.env.ANVIL_STUB_ARGV, JSON.stringify(process.argv.slice(2)))',
       'fs.writeFileSync(process.env.ANVIL_STUB_CWD, process.cwd())',
       "const mode = process.env.ANVIL_STUB_MODE ?? 'ok'",
-      "if (mode === 'hang') {",
-      "  fs.writeFileSync(process.env.ANVIL_STUB_STARTED, 'started')",
-      '  setTimeout(() => {',
-      "    if (process.env.ANVIL_STUB_FINISHED) fs.writeFileSync(process.env.ANVIL_STUB_FINISHED, 'finished')",
-      '    process.exit(0)',
-      "  }, Number(process.env.ANVIL_STUB_HANG_MS ?? '3000'))",
-      '} else if (mode === "fail") {',
+      'if (mode === "fail") {',
       "  process.stderr.write(process.env.ANVIL_STUB_STDERR ?? 'boom')",
       '  process.exit(Number(process.env.ANVIL_STUB_EXIT ?? "1"))',
       '} else {',
@@ -180,9 +169,6 @@ after(() => {
     'ANVIL_STUB_STDOUT',
     'ANVIL_STUB_STDERR',
     'ANVIL_STUB_EXIT',
-    'ANVIL_STUB_STARTED',
-    'ANVIL_STUB_FINISHED',
-    'ANVIL_STUB_HANG_MS',
   ]) {
     delete process.env[name]
   }
@@ -238,7 +224,7 @@ describe('anvil CLI tools', () => {
     process.env.ANVIL_STUB_STDOUT = '{"ok":true,"tool":"doctor"}'
     const harness = await load(root)
 
-    const result = await harness.tools.get('anvil_doctor')?.execute({ layer: 'operability' }, toolContext())
+    const result = await harness.tools.get('anvil_doctor')?.execute({ layer: 'operability' })
     assert.deepEqual(result, { content: '{"ok":true,"tool":"doctor"}' })
 
     const observed = recorded(recordDir)
@@ -258,13 +244,13 @@ describe('anvil CLI tools', () => {
     recordTo(recordDir)
     const harness = await load(root)
 
-    await harness.tools.get('anvil_doctor')?.execute({}, toolContext())
+    await harness.tools.get('anvil_doctor')?.execute({})
     assert.deepEqual(recorded(recordDir).argv, ['doctor', '--json'])
 
-    await harness.tools.get('anvil_plan')?.execute({}, toolContext())
+    await harness.tools.get('anvil_plan')?.execute({})
     assert.deepEqual(recorded(recordDir).argv, ['plan', '--json'])
 
-    await harness.tools.get('anvil_status')?.execute({}, toolContext())
+    await harness.tools.get('anvil_status')?.execute({})
     assert.deepEqual(recorded(recordDir).argv, ['status', '--json'])
   })
 
@@ -274,7 +260,7 @@ describe('anvil CLI tools', () => {
     recordTo(recordDir)
     const harness = await load(root)
 
-    await harness.tools.get('anvil_plan')?.execute({ tier: 'official', limit: 5 }, toolContext())
+    await harness.tools.get('anvil_plan')?.execute({ tier: 'official', limit: 5 })
     assert.deepEqual(recorded(recordDir).argv, ['plan', '--tier', 'official', '--limit', '5', '--json'])
   })
 
@@ -286,7 +272,7 @@ describe('anvil CLI tools', () => {
     process.env.ANVIL_STUB_STDERR = 'not a git repository'
     const harness = await load(root)
 
-    const result = await harness.tools.get('anvil_status')?.execute({}, toolContext())
+    const result = await harness.tools.get('anvil_status')?.execute({})
     assert.deepEqual(result, { content: 'anvil status failed: not a git repository' })
   })
 
@@ -296,7 +282,7 @@ describe('anvil CLI tools', () => {
     process.env.PATH = temp('anvil-plugin-empty-')
     try {
       const harness = await load(root)
-      const result = await harness.tools.get('anvil_doctor')?.execute({}, toolContext())
+      const result = await harness.tools.get('anvil_doctor')?.execute({})
       assert.match(result?.content ?? '', /anvil doctor failed: .*Command not found/)
     } finally {
       process.env.PATH = saved
@@ -312,7 +298,7 @@ describe('anvil CLI tools', () => {
     recordTo(recordDir)
     const harness = await load(root)
 
-    await harness.tools.get('anvil_doctor')?.execute({ layer: 'context;echo pwned' }, toolContext())
+    await harness.tools.get('anvil_doctor')?.execute({ layer: 'context;echo pwned' })
     assert.deepEqual(recorded(recordDir).argv, ['doctor', '--layer', 'context;echo pwned', '--json'])
   })
 })
@@ -324,75 +310,14 @@ describe('anvil_ticket', () => {
     writeFileSync(join(root, '.anvil', 'ticket.md'), '# Ticket 7\n\nAcceptance: it works.\n', 'utf8')
     const harness = await load(root)
 
-    const result = await harness.tools.get('anvil_ticket')?.execute({}, toolContext())
+    const result = await harness.tools.get('anvil_ticket')?.execute({})
     assert.match(result?.content ?? '', /Acceptance: it works\./)
   })
 
   test('says so when the directory is not a claim', async () => {
     const harness = await load(temp('anvil-plugin-root-'))
-    const result = await harness.tools.get('anvil_ticket')?.execute({}, toolContext())
+    const result = await harness.tools.get('anvil_ticket')?.execute({})
     assert.match(result?.content ?? '', /No ticket context in this worktree/)
-  })
-})
-
-describe('cancellation', () => {
-  /** How long the stub hangs before writing its "finished" marker, when a test opts in. */
-  const HANG_MS = 1_500
-
-  test('an already-aborted call returns a cancellation and starts nothing', async () => {
-    const root = temp('anvil-plugin-root-')
-    const recordDir = temp('anvil-plugin-record-')
-    recordTo(recordDir)
-    process.env.ANVIL_STUB_MODE = 'hang'
-    process.env.ANVIL_STUB_STARTED = join(recordDir, 'started')
-    process.env.ANVIL_STUB_FINISHED = join(recordDir, 'finished')
-    process.env.ANVIL_STUB_HANG_MS = String(HANG_MS)
-    const harness = await load(root)
-    const controller = new AbortController()
-    controller.abort()
-
-    const result = await harness.tools.get('anvil_doctor')?.execute({}, toolContext(controller.signal))
-    assert.deepEqual(result, { content: 'anvil doctor was cancelled.' })
-    // The stub records argv as its first act, so its absence proves no child was spawned;
-    // `runProcess` has to honour the pre-spawn abort rather than letting `execFile` create
-    // and then kill a process.
-    assert.equal(existsSync(join(recordDir, 'argv.json')), false, 'no child should have been started')
-    assert.equal(existsSync(join(recordDir, 'cwd.txt')), false, 'no child should have been started')
-    assert.equal(existsSync(join(recordDir, 'started')), false, 'no child should have been started')
-  })
-
-  test('aborting a running call stops the child', async () => {
-    const root = temp('anvil-plugin-root-')
-    const recordDir = temp('anvil-plugin-record-')
-    recordTo(recordDir)
-    process.env.ANVIL_STUB_MODE = 'hang'
-    process.env.ANVIL_STUB_STARTED = join(recordDir, 'started')
-    process.env.ANVIL_STUB_FINISHED = join(recordDir, 'finished')
-    process.env.ANVIL_STUB_HANG_MS = String(HANG_MS)
-    const harness = await load(root)
-    const controller = new AbortController()
-
-    const pending = harness.tools.get('anvil_plan')?.execute({}, toolContext(controller.signal))
-    // Wait for the stub to be running, then interrupt it.
-    const pollStarted = Date.now()
-    while (!existsSync(join(recordDir, 'started')) && Date.now() - pollStarted < 5_000) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
-    }
-    assert.ok(existsSync(join(recordDir, 'started')), 'the stub never started')
-    // The stub writes `started` first and only then arms its timer, so the countdown starts
-    // when the marker is observed, not when the poll began. Measuring from the earlier
-    // moment would shorten the wait by however long startup took and let an orphan pass.
-    const observedStart = Date.now()
-    controller.abort()
-
-    const result = await pending
-    assert.deepEqual(result, { content: 'anvil plan was cancelled.' })
-    // Wait until the stub's own timer would have fired (plus scheduling slack). A shorter
-    // wait would pass even if the child were orphaned and still running, which is exactly
-    // the failure this test exists to catch.
-    const waitMs = Math.max(0, HANG_MS + 750 - (Date.now() - observedStart))
-    await new Promise((resolve) => setTimeout(resolve, waitMs))
-    assert.equal(existsSync(join(recordDir, 'finished')), false, 'the child outlived the cancelled call')
   })
 })
 

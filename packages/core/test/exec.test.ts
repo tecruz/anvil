@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 
-import {
-  isUnsafeArgument,
-  probeCommandVersion,
-  quoteForCmd,
-  resolveCommand,
-  runProcess,
-  systemTaskkillPath,
-} from '@anvil/core'
+import { isUnsafeArgument, probeCommandVersion, quoteForCmd, resolveCommand, runProcess } from '@anvil/core'
 
 /**
  * Windows process execution.
@@ -198,62 +191,6 @@ describe('runProcess', () => {
         return true
       },
     )
-  })
-
-  test('an already-aborted signal spawns nothing and rejects as cancelled', async () => {
-    // The plugin's contract is that an already-cancelled tool starts nothing, so the check
-    // has to happen before the child exists -- an `execFile` that notices the signal still
-    // creates (and then kills) a process. The marker below would be written if it spawned.
-    const dir = mkdtempSync(join(tmpdir(), 'anvil-exec-preabort-'))
-    const marker = join(dir, 'spawned.txt')
-    const controller = new AbortController()
-    controller.abort()
-
-    await assert.rejects(
-      () =>
-        runProcess(process.execPath, ['-e', `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x")`], {
-          signal: controller.signal,
-        }),
-      (err: unknown) => {
-        assert.ok(err instanceof Error)
-        assert.match(err.message, /abort/i)
-        return true
-      },
-    )
-    assert.equal(existsSync(marker), false, 'an already-aborted call must not start a child')
-  })
-
-  test('aborting a running call rejects rather than inventing an exit code', async () => {
-    // A cancelled command did not finish, so its caller cannot be handed a status. The child
-    // is a long sleep, which the abort has to end rather than wait out.
-    const controller = new AbortController()
-    const started = Date.now()
-    const pending = runProcess(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], {
-      signal: controller.signal,
-    })
-    setTimeout(() => controller.abort(), 100)
-
-    await assert.rejects(pending, (err: unknown) => {
-      assert.ok(err instanceof Error)
-      assert.match(err.message, /abort/i)
-      return true
-    })
-    assert.ok(Date.now() - started < 10_000, 'the abort must stop the child instead of waiting it out')
-  })
-})
-
-describe('systemTaskkillPath', () => {
-  test('names the system taskkill under SystemRoot, never a bare command', () => {
-    // A bare `taskkill` is resolved against PATH, so a checkout-local binary could win. The
-    // absolute system path removes PATH from that decision entirely.
-    assert.equal(
-      systemTaskkillPath({ SystemRoot: 'C:\\Windows' } as NodeJS.ProcessEnv),
-      'C:\\Windows\\System32\\taskkill.exe',
-    )
-  })
-
-  test('falls back to C:\\Windows when the environment does not name a root', () => {
-    assert.equal(systemTaskkillPath({} as NodeJS.ProcessEnv), 'C:\\Windows\\System32\\taskkill.exe')
   })
 })
 

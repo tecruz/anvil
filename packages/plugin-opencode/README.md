@@ -13,10 +13,10 @@ the only copy of a rule.
 
 - The `anvil` CLI on your `PATH` — the plugin runs it, it does not embed it:
   `npm install -g github:tecruz/anvil`.
-- **OpenCode v2.3.0 or newer**, with the plugin loaded. This plugin uses the V2 plugin API
-  (`@opencode/plugin`), and v2.3.0 is the version it is built and tested against. It does
-  not load on OpenCode v1: the V1 `@opencode-ai/plugin` API is gone, and a V1 plugin
-  cannot register tools on a v2 host.
+- **OpenCode 2.x, minimum 2.3.0, smoke-tested on 2.3.0**, with the plugin loaded. This
+  plugin uses the V2 plugin API (`@opencode/plugin`), and v2.3.0 is the version it is
+  built and smoke-tested against. It does not load on OpenCode v1: the V1
+  `@opencode-ai/plugin` API is gone, and a V1 plugin cannot register tools on a v2 host.
 - `anvil crew up --launch` itself needs no plugin. The launcher and the plugin are separate
   integrations, and a crew works without this package.
 
@@ -61,8 +61,8 @@ OpenCode v2.3.0's `opencode plugin list` only prints plugins that expose a TUI
 part, so a server-only plugin such as this one does not appear there even when
 it is loaded. After `opencode serve` in the same project, `/api/plugin` lists
 it as id `anvil`, source `local`, and `state.status: active`. A checkout-local
-check is `npm run smoke:plugin` (needs a built tree and an OpenCode v2.3.0+
-binary; it does not start a model session).
+check is `npm run smoke:plugin` (needs a built tree and an OpenCode 2.x binary,
+minimum 2.3.0; it does not start a model session).
 
 ## The tools
 

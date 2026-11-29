@@ -113,9 +113,9 @@ compacted.
 `anvil crew up --launch` is verified against OpenCode **v2.3.0**. That names the tested
 version, not a claim about every v2 release. The `opencode-anvil` plugin is a separate,
 optional integration built on the V2 plugin API (`@opencode/plugin`): it supports OpenCode
-**v2.3.0 and newer**, and registers `anvil_doctor`, `anvil_plan`, `anvil_ticket` and
-`anvil_status` plus the compaction and session-recording hooks there. It is not on npm;
-build it and register the built package directory under `plugins` — see
+**2.x, minimum 2.3.0, smoke-tested on 2.3.0**, and registers `anvil_doctor`, `anvil_plan`,
+`anvil_ticket` and `anvil_status` plus the compaction and session-recording hooks there. It
+is not on npm; build it and register the built package directory under `plugins` — see
 [the plugin README](packages/plugin-opencode/README.md). Launching a crew does not need
 it.
 

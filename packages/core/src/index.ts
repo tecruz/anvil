@@ -71,7 +71,6 @@ export {
   resolveCommand,
   runProcess,
   spawnArgv,
-  systemTaskkillPath,
   WINDOWS_EXECUTABLE_EXTENSIONS,
 } from './exec.ts'
 export {
