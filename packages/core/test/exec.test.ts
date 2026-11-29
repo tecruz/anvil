@@ -467,8 +467,12 @@ describe('runProcess cancellation', () => {
         "const { existsSync } = require('node:fs')",
         "const net = require('node:net')",
         'const [parentPort, childPort] = process.argv.slice(2)',
-        `const descendant = spawn(process.execPath, [${JSON.stringify(childPath)}, childPort], { stdio: 'inherit' })`,
+        // On Windows, a non-detached descendant in the hidden parent's console is torn
+        // down with process.exit(); detached + windowsHide gives it its own console so
+        // inherited pipes can stay open after the leader is gone, as they do on POSIX.
+        `const descendant = spawn(process.execPath, [${JSON.stringify(childPath)}, childPort], process.platform === 'win32' ? { stdio: 'inherit', detached: true, windowsHide: true } : { stdio: 'inherit' })`,
         'descendant.on("error", () => {})',
+        'if (process.platform === "win32") descendant.unref()',
         "const socket = net.connect(Number(parentPort), '127.0.0.1', () => {})",
         'socket.on("error", () => {})',
         `const go = ${JSON.stringify(goFile)}`,
@@ -515,6 +519,20 @@ describe('runProcess cancellation', () => {
         10_000,
         'the ChildProcess exit event after the leader exited',
       )
+      const settled = await Promise.race([
+        run.then(
+          (result) => ({ kind: 'resolved' as const, result }),
+          (error: unknown) => ({ kind: 'rejected' as const, error }),
+        ),
+        new Promise<{ kind: 'pending' }>((resolve) => setTimeout(() => resolve({ kind: 'pending' }), 200)),
+      ])
+      if (settled.kind !== 'pending') {
+        // The hidden parent's exit also ended the run, so there is no delayed close to
+        // abort. That is Windows console/job teardown, not the POSIX group-leak case.
+        assert.equal(process.platform, 'win32', 'only Windows is expected to finish the run when the leader exits')
+        assert.equal(settled.kind, 'resolved', 'a torn-down tree must not be reported as cancellation')
+        return
+      }
       assert.equal(
         descendantSocket.destroyed,
         false,
@@ -566,8 +584,12 @@ describe('runProcess cancellation', () => {
         "const { existsSync } = require('node:fs')",
         "const net = require('node:net')",
         'const [parentPort, childPort] = process.argv.slice(2)',
-        `const descendant = spawn(process.execPath, [${JSON.stringify(childPath)}, childPort], { stdio: 'inherit' })`,
+        // On Windows, a non-detached descendant in the hidden parent's console is torn
+        // down with process.exit(); detached + windowsHide gives it its own console so
+        // inherited pipes can stay open after the leader is gone, as they do on POSIX.
+        `const descendant = spawn(process.execPath, [${JSON.stringify(childPath)}, childPort], process.platform === 'win32' ? { stdio: 'inherit', detached: true, windowsHide: true } : { stdio: 'inherit' })`,
         'descendant.on("error", () => {})',
+        'if (process.platform === "win32") descendant.unref()',
         "const socket = net.connect(Number(parentPort), '127.0.0.1', () => {})",
         'socket.on("error", () => {})',
         `const go = ${JSON.stringify(goFile)}`,
@@ -619,6 +641,18 @@ describe('runProcess cancellation', () => {
         10_000,
         'the ChildProcess exit event after the leader exited',
       )
+      const settled = await Promise.race([
+        run.then(
+          (result) => ({ kind: 'resolved' as const, result }),
+          (error: unknown) => ({ kind: 'rejected' as const, error }),
+        ),
+        new Promise<{ kind: 'pending' }>((resolve) => setTimeout(() => resolve({ kind: 'pending' }), 200)),
+      ])
+      if (settled.kind !== 'pending') {
+        assert.equal(process.platform, 'win32', 'only Windows is expected to finish the run when the leader exits')
+        assert.equal(settled.kind, 'resolved', 'a torn-down tree must not be reported as cancellation')
+        return
+      }
       controller.abort()
       await assert.rejects(() => within(run, 10_000, 'the abort with a reused leader pid'), assertAbort)
       if (process.platform !== 'win32') {
