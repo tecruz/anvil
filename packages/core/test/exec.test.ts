@@ -263,6 +263,10 @@ describe('runProcess cancellation', () => {
     const ready = new Promise<Socket>((resolve) => {
       server.once('connection', (socket) => {
         sockets.push(socket)
+        // A forced tree-kill on Windows RSTs the loopback connection. Without a
+        // listener, that ECONNRESET is an uncaught error and fails the test even
+        // when both peers did disconnect, which is the signal this helper exists for.
+        socket.on('error', () => {})
         resolve(socket)
         if (socket.destroyed) resolveClosed()
         else socket.once('close', () => resolveClosed())
