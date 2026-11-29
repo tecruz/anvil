@@ -529,8 +529,12 @@ describe('runProcess cancellation', () => {
       if (settled.kind !== 'pending') {
         // The hidden parent's exit also ended the run, so there is no delayed close to
         // abort. That is Windows console/job teardown, not the POSIX group-leak case.
+        // Accepting any resolution would hide a run that finishes while leaving the
+        // descendant alive, so require a normal exit and that the descendant disconnects.
         assert.equal(process.platform, 'win32', 'only Windows is expected to finish the run when the leader exits')
         assert.equal(settled.kind, 'resolved', 'a torn-down tree must not be reported as cancellation')
+        assert.equal(settled.result.exitCode, 0)
+        await within(childLoop.closed, 10_000, 'the descendant to disconnect with the leader on Windows')
         return
       }
       assert.equal(
@@ -559,6 +563,9 @@ describe('runProcess cancellation', () => {
   test('does not signal a process group after the reaped leader pid is live again', async () => {
     // If the leader has been reaped and that pid is already a live process, `-pid` is no
     // longer our group. The hook forces that case; the descendant is stopped in finally.
+    // Windows never calls killPosixTree, so this guard cannot be exercised there. The
+    // delayed-close abort contract is covered on every OS by the test below.
+    if (process.platform === 'win32') return
     const parentLoop = await loopback()
     const childLoop = await loopback()
     const work = mkdtempSync(join(tmpdir(), 'anvil-exec-stale-pgid-'))
@@ -641,23 +648,9 @@ describe('runProcess cancellation', () => {
         10_000,
         'the ChildProcess exit event after the leader exited',
       )
-      const settled = await Promise.race([
-        run.then(
-          (result) => ({ kind: 'resolved' as const, result }),
-          (error: unknown) => ({ kind: 'rejected' as const, error }),
-        ),
-        new Promise<{ kind: 'pending' }>((resolve) => setTimeout(() => resolve({ kind: 'pending' }), 200)),
-      ])
-      if (settled.kind !== 'pending') {
-        assert.equal(process.platform, 'win32', 'only Windows is expected to finish the run when the leader exits')
-        assert.equal(settled.kind, 'resolved', 'a torn-down tree must not be reported as cancellation')
-        return
-      }
       controller.abort()
       await assert.rejects(() => within(run, 10_000, 'the abort with a reused leader pid'), assertAbort)
-      if (process.platform !== 'win32') {
-        assert.deepEqual(groupCalls, [], 'a reused leader pid must not be signalled as a process group')
-      }
+      assert.deepEqual(groupCalls, [], 'a reused leader pid must not be signalled as a process group')
     } finally {
       delete cancellationHooks.spawn
       delete cancellationHooks.pidIsLive
@@ -666,6 +659,58 @@ describe('runProcess cancellation', () => {
       stopDescendant()
       parentLoop.close()
       childLoop.close()
+    }
+  })
+
+  test('abort wins when the child has exited but close has not fired', async () => {
+    // Production waits for close, not exit. This is the delayed-close contract on every
+    // OS, including Windows, where a real leader-exit may tear the tree down before abort.
+    let releaseClose: (() => void) | undefined
+    let child: ChildProcess | undefined
+    const controller = new AbortController()
+    try {
+      cancellationHooks.spawn = (...args) => {
+        child = spawn(...args)
+        const origOnce = child.once.bind(child)
+        child.once = ((event: string, listener: (...listenerArgs: unknown[]) => void) => {
+          if (event === 'close') {
+            origOnce('close', (...closeArgs: unknown[]) => {
+              releaseClose = () => listener(...closeArgs)
+            })
+            return child as ChildProcess
+          }
+          return origOnce(event, listener)
+        }) as typeof child.once
+        return child
+      }
+      const run = runProcess(process.execPath, ['-e', 'process.stdout.write("done"); process.exit(0)'], {
+        signal: controller.signal,
+      })
+      await within(
+        new Promise<void>((resolve, reject) => {
+          const start = Date.now()
+          const check = (): void => {
+            if (child !== undefined && (child.exitCode !== null || child.signalCode !== null)) {
+              resolve()
+              return
+            }
+            if (Date.now() - start > 10_000) {
+              reject(new Error('timed out waiting for the child to exit while close is held'))
+              return
+            }
+            setTimeout(check, 10)
+          }
+          if (child !== undefined) child.once('exit', () => resolve())
+          check()
+        }),
+        10_000,
+        'the child to exit while close is held',
+      )
+      controller.abort()
+      await assert.rejects(() => within(run, 10_000, 'the abort after exit before close'), assertAbort)
+    } finally {
+      releaseClose?.()
+      delete cancellationHooks.spawn
     }
   })
 
