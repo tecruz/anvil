@@ -436,35 +436,59 @@ describe('runProcess cancellation', () => {
     // The tree test above keeps the leader alive. This one lets it exit while a descendant
     // that inherited stdio keeps the pipes open, so `close` has not fired and a kill that
     // bailed out because the leader was already gone would leave the descendant running.
+    //
+    // The leader must not exit from spawn() itself. On Windows that races CreateProcess
+    // (or tears the new process down with the hidden console) and the descendant never
+    // connects. Both peers announce first; the test then tells the leader to exit and
+    // waits for its loopback to drop before aborting.
+    const parentLoop = await loopback()
     const childLoop = await loopback()
+    const goFile = join(mkdtempSync(join(tmpdir(), 'anvil-exec-leader-exit-')), 'exit-now')
     const childPath = childFixture()
     const parentPath = fixture(
       'leader-exit-parent.cjs',
       [
         "const { spawn } = require('node:child_process')",
-        'const childPort = process.argv[2]',
+        "const { existsSync } = require('node:fs')",
+        "const net = require('node:net')",
+        'const [parentPort, childPort] = process.argv.slice(2)',
         `const descendant = spawn(process.execPath, [${JSON.stringify(childPath)}, childPort], { stdio: 'inherit' })`,
         'descendant.on("error", () => {})',
-        // spawn() has already forked; exiting now leaves the descendant in this group.
-        'process.exit(0)',
+        "const socket = net.connect(Number(parentPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        `const go = ${JSON.stringify(goFile)}`,
+        'const tryExit = () => { if (existsSync(go)) process.exit(0) }',
+        'tryExit()',
+        'setInterval(tryExit, 20)',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
       ].join('\n'),
     )
     const controller = new AbortController()
     try {
-      const run = runProcess(process.execPath, [parentPath, String(childLoop.port)], {
+      const run = runProcess(process.execPath, [parentPath, String(parentLoop.port), String(childLoop.port)], {
         signal: controller.signal,
       })
-      await within(childLoop.ready, 15_000, 'the descendant to connect after the leader exited')
+      await within(parentLoop.ready, 15_000, 'the group leader to connect')
+      const descendantSocket = await within(childLoop.ready, 15_000, 'the descendant to connect')
+      writeFileSync(goFile, 'exit')
+      await within(parentLoop.closed, 10_000, 'the group leader to exit')
+      assert.equal(
+        descendantSocket.destroyed,
+        false,
+        'the descendant must still be connected after the leader exits, or this is not the case under test',
+      )
       controller.abort()
       await assert.rejects(() => within(run, 10_000, 'the abort after the leader exited'), assertAbort)
       if (process.platform === 'win32') {
-        // taskkill needs a live PID. Once the leader is gone, Windows may not be able to
-        // reach the descendants; abort must still win over the delayed close.
+        // taskkill /T /PID requires a live process. After the leader has exited there is
+        // no Windows handle to the rest of the tree (this path does not use a job object),
+        // so abort winning over the delayed close is the contract we can assert here.
         return
       }
       await within(childLoop.closed, 10_000, 'the descendant to disconnect after the group signal')
     } finally {
       controller.abort()
+      parentLoop.close()
       childLoop.close()
     }
   })
