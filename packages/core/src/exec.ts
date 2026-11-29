@@ -29,6 +29,7 @@
  */
 
 import { type ChildProcess, execFile, type SpawnOptions, spawn } from 'node:child_process'
+import { addAbortListener } from 'node:events'
 import { statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -310,19 +311,25 @@ function stopHelper(helper: ChildProcess): void {
  * Stop a POSIX child and its process group.
  *
  * `detached: true` on the signal path makes the child a process-group leader, so signalling
- * `-pid` reaches descendants that a direct `kill()` would leave running. If the group signal
- * fails -- no such group, a permission boundary -- the direct child handle is still used,
- * because leaving it running is worse than a partial stop.
+ * `-pid` reaches descendants that a direct `kill()` would leave running. The group is
+ * signalled even after the leader has exited: `runProcess` waits for `close`, not `exit`,
+ * and a descendant that inherited stdio can keep the pipes open after the leader is gone.
+ * If the group is already empty, `kill` throws and is ignored. The pid is the one recorded
+ * for this child and the signal is sent immediately, which keeps the stale-pgid window to
+ * the lifetime of this abort.
+ *
+ * If the group signal fails -- no such group, a permission boundary -- the direct child
+ * handle is still used when it is live, because leaving it running is worse than a
+ * partial stop.
  */
 function killPosixTree(child: ChildProcess): void {
-  if (!isLive(child)) return
   const pid = child.pid
   if (pid !== undefined) {
     const signalGroup = cancellationHooks.killProcessGroup ?? process.kill
     try {
-      if (signalGroup(-pid, 'SIGKILL')) return
+      signalGroup(-pid, 'SIGKILL')
     } catch {
-      // Fall through to the direct child below.
+      // Group already gone, or a permission boundary. Fall through to the direct child.
     }
   }
   if (isLive(child)) stopDirectChild(child)
@@ -437,8 +444,11 @@ function spawnCancellable(
       return
     }
 
+    let abortListener: ReturnType<typeof addAbortListener> | undefined
+
     function cleanup(): void {
-      signal.removeEventListener('abort', onAbort)
+      abortListener?.[Symbol.dispose]()
+      abortListener = undefined
       if (timer !== undefined) {
         clearTimeout(timer)
         timer = undefined
@@ -488,16 +498,22 @@ function spawnCancellable(
 
     child.stdout?.setEncoding('utf8')
     child.stderr?.setEncoding('utf8')
-    child.stdout?.on('data', (chunk: string) => {
-      stdoutBytes += Buffer.byteLength(chunk, 'utf8')
-      stdout.push(chunk)
-      if (stdoutBytes > maxBuffer) stopThen(maxBufferError('stdout'))
-    })
-    child.stderr?.on('data', (chunk: string) => {
+    const capture = (stream: 'stdout' | 'stderr', chunks: string[], chunk: string): void => {
+      // Once teardown has started, do not keep growing the retained buffers: a Windows
+      // helper can run until its deadline, and a child can keep writing until it dies.
+      if (settled || stopping) return
+      if (stream === 'stdout') {
+        stdoutBytes += Buffer.byteLength(chunk, 'utf8')
+        chunks.push(chunk)
+        if (stdoutBytes > maxBuffer) stopThen(maxBufferError('stdout'))
+        return
+      }
       stderrBytes += Buffer.byteLength(chunk, 'utf8')
-      stderr.push(chunk)
+      chunks.push(chunk)
       if (stderrBytes > maxBuffer) stopThen(maxBufferError('stderr'))
-    })
+    }
+    child.stdout?.on('data', (chunk: string) => capture('stdout', stdout, chunk))
+    child.stderr?.on('data', (chunk: string) => capture('stderr', stderr, chunk))
 
     child.once('error', (err) => {
       if (settled || stopping) return
@@ -519,11 +535,14 @@ function spawnCancellable(
       resolve(result)
     })
 
-    if (timeoutMs !== undefined) {
+    // A timeout of 0 disables the timer on the execFile path; keep that here too.
+    if (timeoutMs !== undefined && timeoutMs > 0) {
       timer = setTimeout(() => stopThen(timeoutError(bin, timeoutMs)), timeoutMs)
     }
 
-    signal.addEventListener('abort', onAbort, { once: true })
+    // addAbortListener is not suppressed by stopImmediatePropagation on another listener,
+    // which addEventListener('abort') is.
+    abortListener = addAbortListener(signal, onAbort)
     // The signal may abort between the caller's check and this listener being attached.
     if (signal.aborted) onAbort()
   })

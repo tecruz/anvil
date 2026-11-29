@@ -432,6 +432,43 @@ describe('runProcess cancellation', () => {
     }
   })
 
+  test('abort kills descendants after the group leader has exited', async () => {
+    // The tree test above keeps the leader alive. This one lets it exit while a descendant
+    // that inherited stdio keeps the pipes open, so `close` has not fired and a kill that
+    // bailed out because the leader was already gone would leave the descendant running.
+    const childLoop = await loopback()
+    const childPath = childFixture()
+    const parentPath = fixture(
+      'leader-exit-parent.cjs',
+      [
+        "const { spawn } = require('node:child_process')",
+        'const childPort = process.argv[2]',
+        `const descendant = spawn(process.execPath, [${JSON.stringify(childPath)}, childPort], { stdio: 'inherit' })`,
+        'descendant.on("error", () => {})',
+        // spawn() has already forked; exiting now leaves the descendant in this group.
+        'process.exit(0)',
+      ].join('\n'),
+    )
+    const controller = new AbortController()
+    try {
+      const run = runProcess(process.execPath, [parentPath, String(childLoop.port)], {
+        signal: controller.signal,
+      })
+      await within(childLoop.ready, 15_000, 'the descendant to connect after the leader exited')
+      controller.abort()
+      await assert.rejects(() => within(run, 10_000, 'the abort after the leader exited'), assertAbort)
+      if (process.platform === 'win32') {
+        // taskkill needs a live PID. Once the leader is gone, Windows may not be able to
+        // reach the descendants; abort must still win over the delayed close.
+        return
+      }
+      await within(childLoop.closed, 10_000, 'the descendant to disconnect after the group signal')
+    } finally {
+      controller.abort()
+      childLoop.close()
+    }
+  })
+
   test('a failed process-tree kill still stops the direct child', async () => {
     // The fallback branch differs per OS, but the invariant does not: whatever the helper
     // does, the direct child stops and the abort rejects as cancelled.
@@ -491,17 +528,21 @@ describe('runProcess cancellation', () => {
           helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options)
           return helper
         }
-        let ticks = 0
-        const ticker = setInterval(() => {
-          ticks += 1
-        }, 10)
         try {
           const controller2 = new AbortController()
           const run2 = runProcess(process.execPath, [holder2, String(loop2.port)], { signal: controller2.signal })
           await within(loop2.ready, 15_000, 'the second direct child to connect')
-          controller2.abort()
-          await assert.rejects(() => within(run2, 10_000, 'the over-deadline abort'), assertAbort)
-          assert.ok(ticks > 0, 'the abort must not block the event loop while the helper runs')
+          let ticks = 0
+          const ticker = setInterval(() => {
+            ticks += 1
+          }, 10)
+          try {
+            controller2.abort()
+            await assert.rejects(() => within(run2, 10_000, 'the over-deadline abort'), assertAbort)
+            assert.ok(ticks > 0, 'the abort must not block the event loop while the helper runs')
+          } finally {
+            clearInterval(ticker)
+          }
           assert.equal(helperFiles[0], systemTaskkillPath())
           assert.ok(
             win32.isAbsolute(helperFiles[0] ?? ''),
@@ -519,7 +560,13 @@ describe('runProcess cancellation', () => {
           )
           await within(loop2.closed, 10_000, 'the direct child to stop after the deadline')
         } finally {
-          clearInterval(ticker)
+          if (helper !== undefined && helper.exitCode === null && helper.signalCode === null) {
+            try {
+              helper.kill('SIGKILL')
+            } catch {
+              // Already gone.
+            }
+          }
           loop2.close()
         }
       } finally {
@@ -548,17 +595,68 @@ describe('runProcess cancellation', () => {
 
     await assert.rejects(
       () =>
-        runProcess(process.execPath, ['-e', 'process.stdout.write("x".repeat(200000))'], {
-          maxBuffer: 1024,
-          signal: controller.signal,
-        }),
+        runProcess(
+          process.execPath,
+          [
+            '-e',
+            'process.stdout.write("x".repeat(200000)); setInterval(() => process.stdout.write("y".repeat(200000)), 1)',
+          ],
+          {
+            maxBuffer: 1024,
+            signal: controller.signal,
+          },
+        ),
       (err: unknown) => {
         assert.ok(err instanceof Error)
         assert.notEqual(err.name, 'AbortError', 'a buffer overflow is not a cancellation')
         assert.match(err.message, /maxBuffer/)
+        const cause = err.cause
+        const captured =
+          typeof cause === 'object' && cause !== null && 'stdout' in cause
+            ? String((cause as { stdout?: string }).stdout ?? '')
+            : ''
+        // The first write already overflows the cap. Further writes during teardown must
+        // not be retained, so the captured buffer stays at that first chunk.
+        assert.ok(
+          Buffer.byteLength(captured, 'utf8') <= 200_000,
+          `retained stdout grew during teardown: ${Buffer.byteLength(captured, 'utf8')} bytes`,
+        )
         return true
       },
     )
+  })
+
+  test('timeoutMs 0 does not time out a successful run, with or without a signal', async () => {
+    // execFile treats a timeout of 0 as no timeout; the signal path must do the same.
+    const expected = { stdout: 'ok', stderr: '', exitCode: 0 }
+    assert.deepEqual(
+      await runProcess(process.execPath, ['-e', 'process.stdout.write("ok")'], { timeoutMs: 0 }),
+      expected,
+    )
+    assert.deepEqual(
+      await runProcess(process.execPath, ['-e', 'process.stdout.write("ok")'], {
+        timeoutMs: 0,
+        signal: new AbortController().signal,
+      }),
+      expected,
+    )
+  })
+
+  test('abort still cancels when another listener stops immediate propagation', async () => {
+    const loop = await loopback()
+    const holder = holderFixture()
+    const controller = new AbortController()
+    controller.signal.addEventListener('abort', (event) => event.stopImmediatePropagation())
+    try {
+      const run = runProcess(process.execPath, [holder, String(loop.port)], { signal: controller.signal })
+      await within(loop.ready, 15_000, 'the direct child to connect')
+      controller.abort()
+      await assert.rejects(() => within(run, 10_000, 'the suppressed-listener abort'), assertAbort)
+      await within(loop.closed, 10_000, 'the direct child to stop')
+    } finally {
+      controller.abort()
+      loop.close()
+    }
   })
 
   test('a completed run ignores a later abort', async () => {
