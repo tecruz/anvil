@@ -199,6 +199,9 @@ function assertNoHostSystemConfig() {
   process.exit(1)
 }
 
+/** Run before anything is created on disk: a refusal should not leave a temp root behind. */
+assertNoHostSystemConfig()
+
 const root = mkdtempSync(join(tmpdir(), 'anvil-plugin-smoke-'))
 const home = join(root, 'home')
 const configHome = join(home, '.config')
@@ -547,9 +550,6 @@ function fail(message, detail = '') {
 let server
 
 try {
-  // Before any child starts: a host system config this smoke cannot isolate is a reason
-  // not to run, not a warning.
-  assertNoHostSystemConfig()
   mkdirSync(tmpHome, { recursive: true })
 
   writeFixture()
@@ -633,10 +633,11 @@ try {
   //    config at `$root/opencode.json` sits above the fixture, so a load leaves the
   //    marker file behind and appears in the host registry.
   const plugins = await getJson('/api/plugin')
-  if ((plugins.data ?? []).some((entry) => entry.id === 'anvil-plugin-smoke-marker') || existsSync(markerFile)) {
+  const markerPlugin = (plugins.data ?? []).find((entry) => entry.id === 'anvil-plugin-smoke-marker')
+  if (markerPlugin !== undefined || existsSync(markerFile)) {
     fail(
       'Ancestor config discovery was not disabled: the marker plugin in the temporary ancestor loaded.',
-      `marker config: ${join(root, 'opencode.json')}\nplugins: ${JSON.stringify(plugins.data)}`,
+      `marker config: ${join(root, 'opencode.json')}\nmarker plugin: ${JSON.stringify(markerPlugin)}`,
     )
   }
   server.kill('SIGTERM')
