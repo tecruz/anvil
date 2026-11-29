@@ -260,6 +260,10 @@ export const cancellationHooks: {
   spawnTaskkill?: (file: string, args: string[], options: SpawnOptions) => ChildProcess
   taskkillDeadlineMs?: number
   killProcessGroup?: (pid: number, signal: NodeJS.Signals) => boolean
+  /** Test seam: when the leader is already gone, is `pid` currently a live process? */
+  pidIsLive?: (pid: number) => boolean
+  /** Test seam: wait after `stopping` is set, before the tree is signalled, so more output can arrive. */
+  beforeKill?: () => Promise<void>
 } = {}
 
 /**
@@ -314,22 +318,39 @@ function stopHelper(helper: ChildProcess): void {
  * `-pid` reaches descendants that a direct `kill()` would leave running. The group is
  * signalled even after the leader has exited: `runProcess` waits for `close`, not `exit`,
  * and a descendant that inherited stdio can keep the pipes open after the leader is gone.
- * If the group is already empty, `kill` throws and is ignored. The pid is the one recorded
- * for this child and the signal is sent immediately, which keeps the stale-pgid window to
- * the lifetime of this abort.
+ * If the group is already empty, `kill` throws and is ignored.
+ *
+ * If the leader has already been reaped and that pid is live again, the number has been
+ * reused. Signalling `-pid` would then target a different process group, so the group
+ * signal is skipped. A pid that is not live cannot have been reused as a group leader
+ * (a new group would have a process with that pid), so remaining members are still ours.
  *
  * If the group signal fails -- no such group, a permission boundary -- the direct child
  * handle is still used when it is live, because leaving it running is worse than a
  * partial stop.
  */
+function pidIsCurrentlyLive(pid: number): boolean {
+  const probe = cancellationHooks.pidIsLive
+  if (probe !== undefined) return probe(pid)
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function killPosixTree(child: ChildProcess): void {
   const pid = child.pid
   if (pid !== undefined) {
-    const signalGroup = cancellationHooks.killProcessGroup ?? process.kill
-    try {
-      signalGroup(-pid, 'SIGKILL')
-    } catch {
-      // Group already gone, or a permission boundary. Fall through to the direct child.
+    const reused = !isLive(child) && pidIsCurrentlyLive(pid)
+    if (!reused) {
+      const signalGroup = cancellationHooks.killProcessGroup ?? process.kill
+      try {
+        signalGroup(-pid, 'SIGKILL')
+      } catch {
+        // Group already gone, or a permission boundary. Fall through to the direct child.
+      }
     }
   }
   if (isLive(child)) stopDirectChild(child)
@@ -474,22 +495,23 @@ function spawnCancellable(
         clearTimeout(timer)
         timer = undefined
       }
-      let teardown: Promise<void>
-      if (!posix) {
-        if (child.pid === undefined) {
-          stopDirectChild(child)
-          teardown = Promise.resolve()
-        } else {
-          teardown = killWindowsTree(child, child.pid)
-        }
-      } else {
-        killPosixTree(child)
-        teardown = Promise.resolve()
-      }
-      void teardown.then(
-        () => settleReject(error),
-        () => settleReject(error),
-      )
+      const prepare =
+        cancellationHooks.beforeKill === undefined ? Promise.resolve() : Promise.resolve(cancellationHooks.beforeKill())
+      void prepare
+        .then(() => {
+          if (!posix) {
+            if (child.pid === undefined) {
+              stopDirectChild(child)
+              return
+            }
+            return killWindowsTree(child, child.pid)
+          }
+          killPosixTree(child)
+        })
+        .then(
+          () => settleReject(error),
+          () => settleReject(error),
+        )
     }
 
     function onAbort(): void {
@@ -558,6 +580,18 @@ async function runProcessWithSignal(
   // still creates (and then kills) a child, and the plugin's contract is that a cancelled
   // tool starts nothing.
   if (signal.aborted) throw abortError()
+
+  // execFile rejects a timeout that is not an unsigned integer. `timeoutMs > 0` would
+  // treat -1 and NaN as "no timer"; refuse them the same way the no-signal path does.
+  if (options.timeoutMs !== undefined && options.timeoutMs !== 0) {
+    const timeoutMs = options.timeoutMs
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 0) {
+      const err = new RangeError(
+        `The value of "timeout" is out of range. It must be an unsigned integer. Received ${timeoutMs}`,
+      )
+      throw new AnvilError(ErrorCode.Internal, `Failed to run ${bin}: ${err.message}`, { cause: err })
+    }
+  }
 
   const argv = spawnArgv(bin, args, {
     ...(options.env === undefined ? {} : { env: options.env }),

@@ -440,11 +440,26 @@ describe('runProcess cancellation', () => {
     // The leader must not exit from spawn() itself. On Windows that races CreateProcess
     // (or tears the new process down with the hidden console) and the descendant never
     // connects. Both peers announce first; the test then tells the leader to exit and
-    // waits for its loopback to drop before aborting.
+    // waits for both its loopback to drop and the real ChildProcess 'exit' event, so
+    // isLive() is already false when abort runs.
     const parentLoop = await loopback()
     const childLoop = await loopback()
-    const goFile = join(mkdtempSync(join(tmpdir(), 'anvil-exec-leader-exit-')), 'exit-now')
-    const childPath = childFixture()
+    const work = mkdtempSync(join(tmpdir(), 'anvil-exec-leader-exit-'))
+    const goFile = join(work, 'exit-now')
+    const descendantPidFile = join(work, 'descendant.pid')
+    const childPath = fixture(
+      'leader-exit-child.cjs',
+      [
+        "const fs = require('node:fs')",
+        "const net = require('node:net')",
+        `fs.writeFileSync(${JSON.stringify(descendantPidFile)}, String(process.pid))`,
+        'const childPort = process.argv[2]',
+        "const socket = net.connect(Number(childPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+    )
     const parentPath = fixture(
       'leader-exit-parent.cjs',
       [
@@ -464,7 +479,20 @@ describe('runProcess cancellation', () => {
       ].join('\n'),
     )
     const controller = new AbortController()
+    let leader: ChildProcess | undefined
+    const stopDescendant = (): void => {
+      try {
+        const pid = Number(readFileSync(descendantPidFile, 'utf8'))
+        if (Number.isInteger(pid) && pid > 0) process.kill(pid, 'SIGKILL')
+      } catch {
+        // Already gone, or the pid file was never written.
+      }
+    }
     try {
+      cancellationHooks.spawn = (...args) => {
+        leader = spawn(...args)
+        return leader
+      }
       const run = runProcess(process.execPath, [parentPath, String(parentLoop.port), String(childLoop.port)], {
         signal: controller.signal,
       })
@@ -472,6 +500,21 @@ describe('runProcess cancellation', () => {
       const descendantSocket = await within(childLoop.ready, 15_000, 'the descendant to connect')
       writeFileSync(goFile, 'exit')
       await within(parentLoop.closed, 10_000, 'the group leader to exit')
+      await within(
+        new Promise<void>((resolve, reject) => {
+          if (leader === undefined) {
+            reject(new Error('the leader was not spawned'))
+            return
+          }
+          if (leader.exitCode !== null || leader.signalCode !== null) {
+            resolve()
+            return
+          }
+          leader.once('exit', () => resolve())
+        }),
+        10_000,
+        'the ChildProcess exit event after the leader exited',
+      )
       assert.equal(
         descendantSocket.destroyed,
         false,
@@ -487,7 +530,106 @@ describe('runProcess cancellation', () => {
       }
       await within(childLoop.closed, 10_000, 'the descendant to disconnect after the group signal')
     } finally {
+      delete cancellationHooks.spawn
       controller.abort()
+      stopDescendant()
+      parentLoop.close()
+      childLoop.close()
+    }
+  })
+
+  test('does not signal a process group after the reaped leader pid is live again', async () => {
+    // If the leader has been reaped and that pid is already a live process, `-pid` is no
+    // longer our group. The hook forces that case; the descendant is stopped in finally.
+    const parentLoop = await loopback()
+    const childLoop = await loopback()
+    const work = mkdtempSync(join(tmpdir(), 'anvil-exec-stale-pgid-'))
+    const goFile = join(work, 'exit-now')
+    const descendantPidFile = join(work, 'descendant.pid')
+    const childPath = fixture(
+      'stale-pgid-child.cjs',
+      [
+        "const fs = require('node:fs')",
+        "const net = require('node:net')",
+        `fs.writeFileSync(${JSON.stringify(descendantPidFile)}, String(process.pid))`,
+        'const childPort = process.argv[2]',
+        "const socket = net.connect(Number(childPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+    )
+    const parentPath = fixture(
+      'stale-pgid-parent.cjs',
+      [
+        "const { spawn } = require('node:child_process')",
+        "const { existsSync } = require('node:fs')",
+        "const net = require('node:net')",
+        'const [parentPort, childPort] = process.argv.slice(2)',
+        `const descendant = spawn(process.execPath, [${JSON.stringify(childPath)}, childPort], { stdio: 'inherit' })`,
+        'descendant.on("error", () => {})',
+        "const socket = net.connect(Number(parentPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        `const go = ${JSON.stringify(goFile)}`,
+        'const tryExit = () => { if (existsSync(go)) process.exit(0) }',
+        'tryExit()',
+        'setInterval(tryExit, 20)',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+      ].join('\n'),
+    )
+    const controller = new AbortController()
+    let leader: ChildProcess | undefined
+    const groupCalls: number[] = []
+    const stopDescendant = (): void => {
+      try {
+        const pid = Number(readFileSync(descendantPidFile, 'utf8'))
+        if (Number.isInteger(pid) && pid > 0) process.kill(pid, 'SIGKILL')
+      } catch {
+        // Already gone, or the pid file was never written.
+      }
+    }
+    try {
+      cancellationHooks.spawn = (...args) => {
+        leader = spawn(...args)
+        return leader
+      }
+      cancellationHooks.pidIsLive = () => true
+      cancellationHooks.killProcessGroup = (pid) => {
+        groupCalls.push(pid)
+        return true
+      }
+      const run = runProcess(process.execPath, [parentPath, String(parentLoop.port), String(childLoop.port)], {
+        signal: controller.signal,
+      })
+      await within(parentLoop.ready, 15_000, 'the group leader to connect')
+      await within(childLoop.ready, 15_000, 'the descendant to connect')
+      writeFileSync(goFile, 'exit')
+      await within(
+        new Promise<void>((resolve, reject) => {
+          if (leader === undefined) {
+            reject(new Error('the leader was not spawned'))
+            return
+          }
+          if (leader.exitCode !== null || leader.signalCode !== null) {
+            resolve()
+            return
+          }
+          leader.once('exit', () => resolve())
+        }),
+        10_000,
+        'the ChildProcess exit event after the leader exited',
+      )
+      controller.abort()
+      await assert.rejects(() => within(run, 10_000, 'the abort with a reused leader pid'), assertAbort)
+      if (process.platform !== 'win32') {
+        assert.deepEqual(groupCalls, [], 'a reused leader pid must not be signalled as a process group')
+      }
+    } finally {
+      delete cancellationHooks.spawn
+      delete cancellationHooks.pidIsLive
+      delete cancellationHooks.killProcessGroup
+      controller.abort()
+      stopDescendant()
       parentLoop.close()
       childLoop.close()
     }
@@ -617,37 +759,38 @@ describe('runProcess cancellation', () => {
       },
     )
 
-    await assert.rejects(
-      () =>
-        runProcess(
-          process.execPath,
-          [
-            '-e',
-            'process.stdout.write("x".repeat(200000)); setInterval(() => process.stdout.write("y".repeat(200000)), 1)',
-          ],
-          {
-            maxBuffer: 1024,
-            signal: controller.signal,
-          },
-        ),
-      (err: unknown) => {
-        assert.ok(err instanceof Error)
-        assert.notEqual(err.name, 'AbortError', 'a buffer overflow is not a cancellation')
-        assert.match(err.message, /maxBuffer/)
-        const cause = err.cause
-        const captured =
-          typeof cause === 'object' && cause !== null && 'stdout' in cause
-            ? String((cause as { stdout?: string }).stdout ?? '')
-            : ''
-        // The first write already overflows the cap. Further writes during teardown must
-        // not be retained, so the captured buffer stays at that first chunk.
-        assert.ok(
-          Buffer.byteLength(captured, 'utf8') <= 200_000,
-          `retained stdout grew during teardown: ${Buffer.byteLength(captured, 'utf8')} bytes`,
-        )
-        return true
-      },
-    )
+    try {
+      // Hold the tree-kill so a second write can arrive after teardown has started.
+      // Without the capture guard, those bytes would be retained.
+      cancellationHooks.beforeKill = () => new Promise((resolve) => setTimeout(resolve, 200))
+      await assert.rejects(
+        () =>
+          runProcess(
+            process.execPath,
+            [
+              '-e',
+              'process.stdout.write("x".repeat(200000)); setInterval(() => process.stdout.write("y".repeat(200000)), 10)',
+            ],
+            {
+              maxBuffer: 1024,
+              signal: controller.signal,
+            },
+          ),
+        (err: unknown) => {
+          assert.ok(err instanceof Error)
+          assert.notEqual(err.name, 'AbortError', 'a buffer overflow is not a cancellation')
+          assert.match(err.message, /maxBuffer/)
+          assert.ok(err.cause !== undefined && typeof err.cause === 'object' && err.cause !== null)
+          const captured = (err.cause as { stdout?: string }).stdout
+          assert.ok(typeof captured === 'string' && captured.length > 0, 'the overflowing write must be captured')
+          assert.match(captured, /^x+$/)
+          assert.equal(captured.includes('y'), false, 'writes after teardown must not be retained')
+          return true
+        },
+      )
+    } finally {
+      delete cancellationHooks.beforeKill
+    }
   })
 
   test('timeoutMs 0 does not time out a successful run, with or without a signal', async () => {
@@ -664,6 +807,32 @@ describe('runProcess cancellation', () => {
       }),
       expected,
     )
+  })
+
+  test('a non-integer or negative timeoutMs is rejected with or without a signal', async () => {
+    // execFile rejects these as out of range; the signal path must not treat them as "no timer".
+    for (const timeoutMs of [-1, Number.NaN, 1.5]) {
+      await assert.rejects(
+        () => runProcess(process.execPath, ['-e', 'process.stdout.write("ok")'], { timeoutMs }),
+        (err: unknown) => {
+          assert.ok(err instanceof Error)
+          assert.match(err.message, /out of range/)
+          return true
+        },
+      )
+      await assert.rejects(
+        () =>
+          runProcess(process.execPath, ['-e', 'process.stdout.write("ok")'], {
+            timeoutMs,
+            signal: new AbortController().signal,
+          }),
+        (err: unknown) => {
+          assert.ok(err instanceof Error)
+          assert.match(err.message, /out of range/)
+          return true
+        },
+      )
+    }
   })
 
   test('abort still cancels when another listener stops immediate propagation', async () => {
