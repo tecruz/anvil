@@ -39,6 +39,7 @@
   ],
   "scripts": {
     "build": "npm run check:generated && node scripts/build.mjs",
+    "smoke:plugin": "node scripts/smoke-opencode-plugin.mjs",
     "gen:playbooks": "node scripts/gen-playbooks.ts",
     "prepare": "npm run build",
     "typecheck": "tsc -p tsconfig.json",

@@ -27,11 +27,13 @@ explaining is a tool people route around.
 | `ccusage` | `anvil crew status --cost` | the cost report says so instead of failing |
 
 `anvil crew up --launch` is verified against OpenCode **v2.3.0**. That names the tested
-version, not a claim about every v2 release. The `opencode-anvil` plugin is a separate
-integration for OpenCode **1.18.x** (the V1 plugin API); do not enable it on OpenCode v2.
-Its tools (`anvil_doctor`, `anvil_plan`, `anvil_ticket`, `anvil_status`) and its
-session-recording hook are unavailable there until a later port. The launcher works
-without the plugin.
+version, not a claim about every v2 release. The `opencode-anvil` plugin is a separate,
+optional integration built on the V2 plugin API (`@opencode/plugin`): it supports OpenCode
+**2.x, minimum 2.3.0, smoke-tested on 2.3.0**, and its tools (`anvil_doctor`,
+`anvil_plan`, `anvil_ticket`, `anvil_status`) and hooks are unavailable on OpenCode v1.
+Build it and register the built package directory under `plugins` — see
+[the plugin README](../packages/plugin-opencode/README.md). The launcher works without the
+plugin.
 
 `anvil` never runs a build to find out what a repository is, so it is safe to point at a
 repository you have never seen and cannot modify.
@@ -378,9 +380,9 @@ What each step does:
   administrative state) and agents then start in parallel, because each one only touches
   its own worktree. Agents launched this way cannot push: each claim's `pre-push` hook
   permits only the push `anvil ship` performs, because shipping is a human decision. The
-  launcher and the plugin are separate: on an OpenCode v2 runner `--launch` warns once on
-  stderr that the V1 `opencode-anvil` plugin should stay disabled, then starts the agent
-  anyway.
+  launcher and the plugin are separate: `--launch` starts the agent whether or not
+  `opencode-anvil` is installed, and the plugin is an optional OpenCode 2.x
+  integration (minimum 2.3.0, smoke-tested on 2.3.0) registered under `plugins`.
 - **`crew verify`** runs each worktree's verify commands. The concurrency is chosen from
   the toolchain — Gradle, Maven, npm, pnpm, Yarn and Bazel keep mutable state in a
   shared home-directory cache, so those serialize to one at a time, while Go and Cargo

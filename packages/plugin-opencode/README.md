@@ -4,54 +4,65 @@ The [opencode](https://opencode.ai) plugin for [anvil](../../README.md). It regi
 anvil's tools inside the agent, keeps the ticket context alive across a compaction, and
 records which session is running in which worktree.
 
-It is deliberately thin: every tool shells out to the `anvil` CLI with `--json` and
-returns the envelope. The CLI is the product; this is the wiring. The same behaviour is
-available in Claude Code, in Cursor and in a raw shell, and nothing here is the only
-copy of a rule.
+It is deliberately thin: every tool but `anvil_ticket` shells out to the `anvil` CLI with
+`--json` and returns the envelope. The CLI is the product; this is the wiring. The same
+behaviour is available in Claude Code, in Cursor and in a raw shell, and nothing here is
+the only copy of a rule.
 
 ## Requirements
 
 - The `anvil` CLI on your `PATH` — the plugin runs it, it does not embed it:
   `npm install -g github:tecruz/anvil`.
-- OpenCode **1.18.x**, with the plugin loaded. This plugin uses the V1 plugin API; do not
-  enable it on OpenCode v2. Its tools (`anvil_doctor`, `anvil_plan`, `anvil_ticket`,
-  `anvil_status`) and session-recording hook do not load there until a later port.
-  `anvil crew up --launch` itself is verified against OpenCode **v2.3.0** — the tested
-  version, not every v2 release — and launches without this plugin.
+- **OpenCode 2.x, minimum 2.3.0, smoke-tested on 2.3.0**, with the plugin loaded. This
+  plugin uses the V2 plugin API (`@opencode/plugin`), and v2.3.0 is the version it is
+  built and smoke-tested against. It does not load on OpenCode v1: the V1
+  `@opencode-ai/plugin` API is gone, and a V1 plugin cannot register tools on a v2 host.
+- `anvil crew up --launch` itself needs no plugin. The launcher and the plugin are separate
+  integrations, and a crew works without this package.
 
 ## Install
 
-**From npm, once it is published:**
-
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugin": ["opencode-anvil"]
-}
-```
-
-opencode installs npm plugins with Bun at startup and caches them in
-`~/.cache/opencode/node_modules/`.
-
-**From a clone, today.** The plugin is not on npm yet, so build it and point opencode
-at the built file:
+The plugin is not on npm. Build it from a clone and point OpenCode at the **built package
+directory**:
 
 ```bash
 git clone https://github.com/tecruz/anvil.git
 cd anvil && npm ci && npm run build
 ```
 
-The build produces `packages/plugin-opencode/dist/index.js`. opencode loads plugin files
-from `.opencode/plugins/` (per project) or `~/.config/opencode/plugins/` (per machine),
-so a one-line file is enough:
+The build produces `packages/plugin-opencode/dist/index.js` and its declarations, beside
+the package's `package.json`. Register the directory in `opencode.json` (or
+`~/.config/opencode/opencode.json`), under the `plugins` key:
 
-```js
-// ~/.config/opencode/plugins/anvil.js
-export { default } from '/absolute/path/to/anvil/packages/plugin-opencode/dist/index.js'
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    { "package": "./anvil/packages/plugin-opencode" }
+  ]
+}
 ```
 
-Use an absolute path: opencode resolves the import from the plugin file's own
-directory, and a relative path would depend on where you started it from.
+Three details matter:
+
+- The key is **`plugins`**, not the V1 `plugin`.
+- The value is a **directory**, not a path to `dist/index.js`. OpenCode resolves a local
+  plugin as a package: it reads the `package.json`, follows `exports`, and loads the
+  compiled entry point. A direct JS file path is not the shape it expects.
+- A relative path resolves from the **config file that names it**, not from the process
+  working directory, so there is no need to make it absolute. A `./anvil/...` entry in
+  `~/.config/opencode/opencode.json` means `~/.config/opencode/anvil/...`; put the
+  checkout there, or use an absolute path if you would rather not rely on that.
+
+There is no published npm release to install, and no assumed version to pin. When there
+is one, this section will say so.
+
+OpenCode v2.3.0's `opencode plugin list` only prints plugins that expose a TUI
+part, so a server-only plugin such as this one does not appear there even when
+it is loaded. After `opencode serve` in the same project, `/api/plugin` lists
+it as id `anvil`, source `local`, and `state.status: active`. A checkout-local
+check is `npm run smoke:plugin` (needs a built tree and an OpenCode 2.x binary,
+minimum 2.3.0; it does not start a model session).
 
 ## The tools
 
@@ -59,29 +70,37 @@ directory, and a relative path would depend on where you started it from.
 | --- | --- | --- |
 | `anvil_doctor` | `layer` | Audits the current repository for AI-readiness and returns the score, the per-layer breakdown, and every finding with file:line evidence and a fix. Read-only. |
 | `anvil_plan` | `tier`, `limit` | Ranked fixes for the current repository, in the derived / official / community tiers. Guidance the repository already satisfies is left out. Read-only. |
-| `anvil_ticket` | — | Reads the ticket this worktree was claimed for, including the acceptance criteria and the repository's verify commands. |
+| `anvil_ticket` | — | Reads `.anvil/ticket.md` in the current worktree and returns it, acceptance criteria and verify commands included. This is a local file read: it does not invoke the `anvil` CLI. |
 | `anvil_status` | — | Lists every active claim: branch, worktree, uncommitted changes, unpushed commits. Read-only. |
 
 `layer` is one of `orientability`, `operability`, `context` or `governance`. `tier` is
-one of `derived`, `official` or `community`.
+one of `derived`, `official` or `community`. Every argument is optional, and no tool has a
+required field. The CLI runs in the session's directory, which for a crew launch is the
+claim's worktree.
+
+`anvil_ticket` is the one exception to "shells out": it reads `.anvil/ticket.md` from the
+worktree directly, in the plugin process. It needs no `anvil` on `PATH`, fails with the
+same "no ticket context" message whether the CLI is installed or not, and never runs a
+command, so it cannot bill or fetch anything.
 
 ## The hooks
 
 Three, and each one exists because of a failure mode it prevents:
 
-- **Compaction** (`experimental.session.compacting`) re-reads `.anvil/ticket.md` from
-  disk and pushes it back into the context, with a line saying it is authoritative over
-  anything summarized above. Ticket context dying at a compaction is the single worst
-  failure of a worktree crew: the agent quietly forgets the acceptance criteria and
-  keeps going, confidently. The bundle is re-read on every compaction rather than
-  cached, so a comment added mid-task survives too.
-- **Session recording** (`chat.message`) writes the opencode session id to
-  `.anvil/session.json` in the worktree, once per session and never overwritten. The
-  session id is the only thing that ties a conversation to a claim, and opencode is what
-  chooses it — anvil launches the agent and never sees it.
-- **Environment** (`shell.env`) forwards `ANVIL_TICKETS_DIR`, `ANVIL_PLAYBOOKS`,
-  `ANVIL_CONFIG_HOME` and `NO_COLOR` into the shell the agent gets, but only when they
-  are already set. It never invents a value and never stores a secret.
+- **Compaction** (`session` hook `compaction`) re-reads `.anvil/ticket.md` from disk and
+  appends it to the system context, with a line saying it is authoritative over anything
+  summarized above. Ticket context dying at a compaction is the single worst failure of a
+  worktree crew: the agent quietly forgets the acceptance criteria and keeps going,
+  confidently. The bundle is re-read on every compaction rather than cached, so a comment
+  added mid-task survives too. A `.anvil/AGENTS.md` overlay, when present, is appended
+  after the ticket.
+- **Session recording** (`session` hook `prompt`) writes the opencode session id to
+  `.anvil/session.json` in the worktree, once per session and never rewritten for the same
+  id. A new id replaces the note. The session id is the only thing that ties a conversation
+  to a claim, and opencode is what chooses it — anvil launches the agent and never sees it.
+- **Environment** (`shell` hook `create.before`) forwards `ANVIL_TICKETS_DIR`,
+  `ANVIL_PLAYBOOKS`, `ANVIL_CONFIG_HOME` and `NO_COLOR` into the shell the agent gets, but
+  only when they are already set. It never invents a value and never stores a secret.
 
 The session id is what makes `anvil crew status --cost` possible: the CLI asks the
 host's usage ledger (ccusage) what a session cost, and the plugin is the only place both
@@ -89,6 +108,14 @@ the conversation and the directory are known. See
 [ADR-0010](../../docs/adr/0010-cost-is-read-from-the-hosts-ledger.md).
 
 ## Troubleshooting
+
+**`opencode plugin list` does not mention `anvil`.** That command only lists plugins with a
+TUI part; this plugin is server-only, so a missing row is not evidence it failed to load.
+Confirm the config key is `plugins`, the value is the *package directory* (relative paths
+resolve from the config file that names them), and the directory contains `package.json`
+and `dist/index.js` — `npm run build` from the repository root produces both. On OpenCode
+older than v2.3.0 the plugin cannot load at all. `npm run smoke:plugin` is the checkout
+check that the host actually registered it.
 
 **A tool says `anvil doctor failed: ...`.** The CLI is not on the `PATH` the agent
 runs with, or the command exited non-zero. Run the same command in the same directory

@@ -848,8 +848,9 @@ inside the worktree** correctly delivering that comment to the agent's context. 
 inside a worktree still sees every claim.
 
 314 tests (up from 257), against real git repositories in temp directories rather than
-mocks. Bundle 253.0 kB, still zero runtime dependencies — the plugin's
-`@opencode-ai/plugin` is a dev-time type dependency, not a runtime one.
+mocks. Bundle 253.0 kB, still zero runtime dependencies — the plugin's SDK is a dev-time
+type dependency, not a runtime one. (The package was `@opencode-ai/plugin` at the time;
+the #116 port moved it to `@opencode/plugin`, still dev-time plus a peer.)
 
 Two product bugs caught by running the real flow rather than the tests:
 
@@ -937,10 +938,11 @@ or the tool takes its own file locks). `--force-parallel` overrides.
 `crew verify` exits non-zero if **any** worktree fails, stops at the first failing command
 within a worktree, and skips a vanished worktree rather than counting it as a failure.
 
-Agents launch detached via `opencode run --dir <worktree>`, so they survive anvil exiting.
-The agent prompt points at the context bundle rather than restating the ticket, and
-**forbids pushing** — shipping is a human decision, and an agent that pushes is an agent
-nobody reviewed.
+Agents launch detached by running `opencode run` with the **claim worktree as the child's
+cwd** — the argv has no `--dir`, because `opencode run` does not offer one — so they
+survive anvil exiting. The agent prompt points at the context bundle rather than restating
+the ticket, and **forbids pushing** — shipping is a human decision, and an agent that pushes
+is an agent nobody reviewed.
 
 ### The Windows process bug
 
@@ -2293,9 +2295,11 @@ The hard part was attribution: a claim knows its worktree, and a session id belo
 conversation, and opencode chooses the id. Time windows would have been a guess wearing a
 decimal point, and reading opencode's own session storage would have coupled anvil to
 another project's private schema. The opencode plugin already runs inside the agent, and
-its `chat.message` hook receives the session id while the directory it runs in is the
+its message hook receives the session id while the directory it runs in is the
 worktree: the plugin writes `.anvil/session.json` there, and the CLI reads it from the
-claim's worktree path. The mapping is exact rather than inferred.
+claim's worktree path. The mapping is exact rather than inferred. (On the V1 SDK that hook
+was `chat.message`; after the #116 port to `@opencode/plugin` it is the `prompt` session
+hook. The file and its meaning are unchanged.)
 
 The claim registry also stopped calling a process id `sessionId` — it always was the pid,
 and the launcher had nowhere to put a session id, so the name was never checked. The field

@@ -270,8 +270,16 @@ describe('the opencode plugin package', () => {
     // opencode already has the SDK loaded. Bundling a second copy would give the plugin a
     // different `Plugin` type than the host expects, and the tools would not register.
     const peers = PLUGIN_PKG.peerDependencies as Record<string, string> | undefined
-    assert.ok(peers?.['@opencode-ai/plugin'] !== undefined, 'the SDK must be a peer dependency')
+    assert.equal(peers?.['@opencode/plugin'], '^2.3.0', 'the v2 SDK must be a peer dependency')
+    assert.equal(peers?.['@opencode-ai/plugin'], undefined, 'the V1 SDK does not load on OpenCode v2')
     assert.equal(PLUGIN_PKG.dependencies, undefined, 'and must not be a hard dependency')
+  })
+
+  test('the peer is also a pinned dev dependency, so the typecheck uses the tested release', () => {
+    // A range peer is right for consumers; a floating devDependency is not, because then CI
+    // can typecheck against a release nobody smoke-tested.
+    const dev = PLUGIN_PKG.devDependencies as Record<string, string> | undefined
+    assert.equal(dev?.['@opencode/plugin'], '2.3.0')
   })
 
   test('the bundle leaves the SDK external rather than inlining it', () => {
@@ -280,12 +288,16 @@ describe('the opencode plugin package', () => {
     const source = readFileSync(bundle, 'utf8')
     assert.match(
       source,
-      /from\s*["']@opencode-ai\/plugin["']/,
+      /from\s*["']@opencode\/plugin["']/,
       "the SDK should be imported, not inlined; a vendored copy breaks the host's tool registry",
     )
+    assert.doesNotMatch(source, /@opencode-ai\/plugin/, 'the V1 SDK must not appear in the v2 bundle')
+    // `effect` is a transitive dependency of the SDK's typings. Bundling it would add a
+    // runtime dependency the plugin does not need (ADR-0007).
+    assert.doesNotMatch(source, /from\s*["']effect["']/, 'neither the SDK nor effect should be bundled')
   })
 
-  test('the plugin exposes its tools and its compaction hook', () => {
+  test('the plugin registers its tools and hooks on the v2 API', () => {
     // A plugin that compiles and exports nothing useful is a packaging success and a
     // product failure, and neither the bundle nor the typecheck can tell.
     const bundle = join(PLUGIN_DIR, 'dist', 'index.js')
@@ -294,7 +306,13 @@ describe('the opencode plugin package', () => {
     for (const tool of ['anvil_doctor', 'anvil_plan', 'anvil_ticket', 'anvil_status']) {
       assert.ok(source.includes(tool), `${tool} is missing from the built plugin`)
     }
-    assert.ok(source.includes('shell.env'), 'the plugin must forward anvil config to the shell')
+    // The v2 hook names, not the V1 ones. Their behaviour is covered by
+    // packages/plugin-opencode/test/plugin.test.ts; this is only about what shipped.
+    for (const hook of ['create.before', 'compaction', 'prompt']) {
+      assert.ok(source.includes(hook), `${hook} is missing from the built plugin`)
+    }
+    assert.ok(!source.includes('experimental.session.compacting'), 'the V1 compaction hook does not exist on v2')
+    assert.ok(!source.includes('shell.env'), 'the V1 shell hook does not exist on v2')
   })
 })
 

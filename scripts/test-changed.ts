@@ -606,8 +606,8 @@ export function affectedPackages(files: readonly string[], graph: WorkspaceGraph
 export function testFilesFor(packages: readonly WorkspacePackage[], graph: WorkspaceGraph): string[] {
   return packages.flatMap((pkg) => {
     const dir = graph.dirOf(pkg.dirName)
-    // Not every package has tests: the plugin is typed by the typechecker and covered by
-    // the packaging suite, so `packages/plugin-opencode` has no test directory at all.
+    // Not every package has tests. A package with none is a deliberate answer rather than
+    // an error, so a missing directory simply contributes no files.
     if (dir === null || !existsSync(dir)) return []
     // `npm test` hands `packages/*/test/**/*.test.ts` to `node --test`, which expands it with
     // `fs.globSync` and excludes `node_modules` at any depth. Matching that exactly keeps a

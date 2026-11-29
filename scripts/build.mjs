@@ -52,8 +52,10 @@ const _pluginResult = await build({
   target: 'node22',
   format: 'esm',
   // The plugin SDK is a peer dependency: opencode already has it, and bundling a second
-  // copy would give the plugin a different Plugin type than the host expects.
-  external: ['node:*', '@opencode-ai/plugin'],
+  // copy would give the plugin a different Plugin type than the host expects. `effect`,
+  // which the SDK's typings use, is never a runtime import here and so never enters the
+  // bundle either.
+  external: ['node:*', '@opencode/plugin'],
   sourcemap: process.env.ANVIL_SOURCEMAP === '1' ? 'inline' : false,
   logLevel: 'info',
 })
@@ -82,6 +84,13 @@ execFileSync(
     '--moduleResolution',
     'NodeNext',
     '--skipLibCheck',
+    // `@anvil/core` is workspace TypeScript source with explicit `.ts` specifiers. The
+    // plugin only borrows `runProcess` (bundled below by esbuild), but tsc follows the
+    // type graph into that source and refuses the specifiers without this flag.
+    '--allowImportingTsExtensions',
+    // The borrowed source is written for this repo's `strict` baseline; without it the
+    // narrowed `unknown` in `config.ts` is reported as an error rather than a type.
+    '--strict',
   ],
   { cwd: repoRoot, stdio: 'inherit' },
 )
