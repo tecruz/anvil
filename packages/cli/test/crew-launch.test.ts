@@ -1,10 +1,11 @@
 /**
- * `anvil crew up --launch` and OpenCode v2.
+ * `anvil crew up --launch` and OpenCode.
  *
- * The launcher and the plugin are separate. A v2 runner can launch an agent without the
- * V1 `opencode-anvil` plugin, so the CLI warns once on stderr and still launches. The
- * version comes from the claim, which `claimTicket` already recorded -- these tests use a
- * stub `opencode` on PATH so no real agent, model or config is touched.
+ * The launcher and the plugin are separate: `crew up --launch` starts an agent in each
+ * worktree, and the `opencode-anvil` plugin is an optional v2 integration on top of that.
+ * There is nothing to warn about for a recorded runner version -- the plugin supports
+ * OpenCode v2.3.0+, so this no longer inspects the version at all. These tests use a stub
+ * `opencode` on PATH so no real agent, model or config is touched.
  */
 
 import assert from 'node:assert/strict'
@@ -16,6 +17,15 @@ import { after, describe, test } from 'node:test'
 
 /** The source entrypoint, so the tests run the same code a user does. */
 const CLI_MAIN = join(import.meta.dirname, '..', 'src', 'main.ts')
+
+/**
+ * Substrings that must never reach the user on a launch.
+ *
+ * The removed warning is named here rather than a generic word: the assertion is that the
+ * stale V1-plugin advice is gone, not that nothing at all is written. The `run` itself is
+ * silent, so stderr should be empty.
+ */
+const STALE_WARNING = /opencode-anvil|keep it disabled|V1 plugin|v2\.3\.0/
 
 const temps: string[] = []
 after(() => {
@@ -58,9 +68,8 @@ function writeLocalTicket(repo: string): void {
 /**
  * An `opencode` on PATH whose `--version` output is the only thing that varies.
  *
- * The `run` invocation is a no-op: the point is the launch decision and its warning, not
- * a model session. On Windows it is a `.cmd` shim, which is the shape the launcher already
- * handles.
+ * The `run` invocation is a no-op: the point is the launch decision, not a model session.
+ * On Windows it is a `.cmd` shim, which is the shape the launcher already handles.
  */
 function stubOpencode(versionOutput: string): { dir: string; path: string } {
   const dir = temp('anvil-crew-launch-stub-')
@@ -122,8 +131,8 @@ interface CrewEnvelope {
   }
 }
 
-describe('crew up --launch with OpenCode v2', () => {
-  test('warns once on stderr for a recorded v2 runner, and still launches', () => {
+describe('crew up --launch no longer warns about the plugin', () => {
+  test('launches an `opencode` on PATH with a recorded v2 runner, and writes nothing stale', () => {
     const repo = makeRepo()
     writeLocalTicket(repo)
     const stub = stubOpencode('2.3.0')
@@ -134,16 +143,45 @@ describe('crew up --launch with OpenCode v2', () => {
     assert.equal(envelope.ok, true)
     assert.deepEqual(envelope.data.failures, [])
     assert.equal(envelope.data.launches.length, 1)
-    assert.equal(envelope.data.launches[0]?.launched, true, 'the warning must not block the launch')
-
-    const warning = result.stderr as string
-    assert.match(warning, /warning/)
-    assert.match(warning, /opencode-anvil/)
-    assert.match(warning, /v2\.3\.0/)
-    assert.equal(warning.match(/opencode-anvil/g)?.length, 1, 'one warning, not one per claim')
+    assert.equal(envelope.data.launches[0]?.launched, true, 'the launch must succeed')
+    assert.doesNotMatch(result.stderr as string, STALE_WARNING, 'the stale V1-plugin warning must be gone')
   })
 
-  test('does not warn for a recorded v1 runner', () => {
+  test('an absolute path whose basename is `opencode` launches the same way', () => {
+    const repo = makeRepo()
+    writeLocalTicket(repo)
+    const stub = stubOpencode('2.3.0')
+    const result = runCrew(repo, stub.dir, configHomeFor(repo), ['--launch', '--runner', stub.path, '--json'])
+
+    assert.equal(result.status, 0, result.stderr)
+    const envelope = JSON.parse(result.stdout) as CrewEnvelope
+    assert.equal(envelope.ok, true)
+    assert.equal(envelope.data.launches[0]?.launched, true)
+
+    // The recorded runner version is still kept, because provenance outlives the warning
+    // that used to read it.
+    const registry = JSON.parse(readFileSync(join(repo, '.anvil', 'claims.json'), 'utf8')) as {
+      claims: Array<{ agent?: { version?: string } }>
+    }
+    assert.equal(registry.claims[0]?.agent?.version, '2.3.0')
+    assert.doesNotMatch(result.stderr as string, STALE_WARNING)
+  })
+
+  test('keeps JSON stdout clean, with no warning text in it', () => {
+    for (const args of [['--launch', '--json']] as string[][]) {
+      const repo = makeRepo()
+      writeLocalTicket(repo)
+      const stub = stubOpencode('2.3.0')
+      const result = runCrew(repo, stub.dir, configHomeFor(repo), args)
+
+      assert.equal(result.status, 0, result.stderr)
+      assert.doesNotMatch(result.stdout as string, STALE_WARNING)
+      // The stdout is still exactly one parseable envelope.
+      assert.equal((JSON.parse(result.stdout) as CrewEnvelope).ok, true)
+    }
+  })
+
+  test('a recorded v1 runner is still launched without a warning', () => {
     const repo = makeRepo()
     writeLocalTicket(repo)
     const stub = stubOpencode('1.18.0')
@@ -152,10 +190,10 @@ describe('crew up --launch with OpenCode v2', () => {
     assert.equal(result.status, 0, result.stderr)
     const envelope = JSON.parse(result.stdout) as CrewEnvelope
     assert.equal(envelope.data.launches[0]?.launched, true)
-    assert.doesNotMatch(result.stderr as string, /opencode-anvil/)
+    assert.doesNotMatch(result.stderr as string, STALE_WARNING)
   })
 
-  test('does not warn when the version is unknown', () => {
+  test('an unknown version is still launched without a warning', () => {
     const repo = makeRepo()
     writeLocalTicket(repo)
     const stub = stubOpencode('nightly build')
@@ -164,29 +202,10 @@ describe('crew up --launch with OpenCode v2', () => {
     assert.equal(result.status, 0, result.stderr)
     const envelope = JSON.parse(result.stdout) as CrewEnvelope
     assert.equal(envelope.data.launches[0]?.launched, true)
-    assert.doesNotMatch(result.stderr as string, /opencode-anvil/)
+    assert.doesNotMatch(result.stderr as string, STALE_WARNING)
   })
 
-  test('does not warn for a custom runner path, even when it records v2', () => {
-    const repo = makeRepo()
-    writeLocalTicket(repo)
-    const stub = stubOpencode('2.3.0')
-    const result = runCrew(repo, stub.dir, configHomeFor(repo), ['--launch', '--runner', stub.path, '--json'])
-
-    assert.equal(result.status, 0, result.stderr)
-    const envelope = JSON.parse(result.stdout) as CrewEnvelope
-    assert.equal(envelope.data.launches[0]?.launched, true)
-
-    // The custom path is still probed (its basename is `opencode`), so this pins the guard
-    // to the default runner rather than to any binary that happens to share the name.
-    const registry = JSON.parse(readFileSync(join(repo, '.anvil', 'claims.json'), 'utf8')) as {
-      claims: Array<{ agent?: { version?: string } }>
-    }
-    assert.equal(registry.claims[0]?.agent?.version, '2.3.0')
-    assert.doesNotMatch(result.stderr as string, /opencode-anvil/)
-  })
-
-  test('does not warn without --launch', () => {
+  test('does not launch without --launch', () => {
     const repo = makeRepo()
     writeLocalTicket(repo)
     const stub = stubOpencode('2.3.0')
@@ -195,18 +214,5 @@ describe('crew up --launch with OpenCode v2', () => {
     assert.equal(result.status, 0, result.stderr)
     const envelope = JSON.parse(result.stdout) as CrewEnvelope
     assert.deepEqual(envelope.data.launches, [])
-    assert.doesNotMatch(result.stderr as string, /opencode-anvil/)
-  })
-
-  test('keeps JSON stdout free of the warning text', () => {
-    const repo = makeRepo()
-    writeLocalTicket(repo)
-    const stub = stubOpencode('2.3.0')
-    const result = runCrew(repo, stub.dir, configHomeFor(repo), ['--launch', '--json'])
-
-    assert.equal(result.status, 0, result.stderr)
-    assert.doesNotMatch(result.stdout as string, /opencode-anvil/)
-    // The stdout is still exactly one parseable envelope.
-    assert.equal((JSON.parse(result.stdout) as CrewEnvelope).ok, true)
   })
 })

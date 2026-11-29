@@ -55,10 +55,11 @@ true, and a command that fails because a third-party tool is absent teaches the 
 run commands without it.
 
 **The session is recorded by the plugin, in the worktree, because that is where the two
-facts meet.** The opencode plugin already runs inside the agent; its `chat.message` hook
-receives the session id, and the directory it is running in is the worktree. The plugin
-writes `.anvil/session.json` there, and the CLI reads it from the claim's worktree path. The
-mapping is exact rather than inferred: session, worktree, claim, cost.
+facts meet.** The opencode plugin already runs inside the agent; its message hook
+(`chat.message` on the V1 SDK this ADR was written against, `prompt` on the V2 SDK after
+#116) receives the session id, and the directory it is running in is the worktree. The
+plugin writes `.anvil/session.json` there, and the CLI reads it from the claim's worktree
+path. The mapping is exact rather than inferred: session, worktree, claim, cost.
 
 **The cost column says what it knows.** A session the ledger has no price for shows a dash
 rather than `$0.00`, because zero is a claim about the price and a dash is a claim about the
