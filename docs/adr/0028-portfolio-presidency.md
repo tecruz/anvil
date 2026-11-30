@@ -25,30 +25,32 @@ single-repo dashboard's repository guard; it does not query the launch directory
 
 - The MVP has three fixed GitHub slots, in board order: `tecruz/anvil`,
   `tecruz/CountryTracker` and `tecruz/cannon-clash`. Each configured root must be the
-  canonical main worktree, not a linked worktree. Pin each available root at startup.
-  At startup and before every snapshot load, use local Git metadata to verify that the
-  Git top-level and main worktree root both match the pinned root. Both the repo-local
+  canonical main worktree, not a linked worktree. At startup and before every snapshot load,
+  use local Git metadata to verify that the Git top-level and main worktree root both match
+  the pinned root, or the canonical configured root if not yet pinned. Both the repo-local
   `remote.origin.url` and the effective origin URL Git reports after rewrites must match
   the slot's `github.com/<owner>/<repo>` identity (HTTPS or SSH, optional `.git`). Show
   a top-level or origin mismatch as “identity mismatch”. Missing checkouts and linked
   worktrees show as unavailable with a reason; do not redirect a linked worktree to its
-  main root. An unvalidated slot runs no snapshot commands and offers no handoff. Do not
-  scan siblings, enumerate GitHub or clone.
+  main root. A configured checkout missing at startup stays visible as unavailable until it
+  validates on refresh. Pin each root on its first successful validation, at startup or
+  on refresh, and keep that pin fixed until restart. An unvalidated slot runs no snapshot
+  commands and offers no handoff. Do not scan siblings, enumerate GitHub or clone.
 - Only the office reads the separate `${ANVIL_CONFIG_HOME:-~/.anvil}/office.json` at
   startup. A missing file is normal (flags-only launch). Read only a regular file,
   with a 16 KiB read limit. The closed v1 schema requires `version` (the number `1`) and
   `slots` (an object with only the optional keys `anvil`, `CountryTracker` and
   `cannon-clash`, each an absolute path string). The only optional top-level keys are
-  `theme` (a plain-token id) and `youthAcademy` (an array of those slot keys).
+  `theme` (see [ADR-0029](0029-presentation-only-png-themes.md) for selection and validation)
+  and `youthAcademy` (an array of those slot keys).
   The existing config parser and its consumers stay unchanged;
   no repo-local or merged config or HTTP input supplies office settings. A per-slot
   startup flag overrides that slot's file entry; a slot with no root from either source
   shows a “not configured” status card. Youth academy marks come only from this file.
   Both the lookup and resolved paths to `office.json` must have no symlink components
   and lie outside every Git checkout and worktree. Reject the whole file with a visible
-  notice only for an unsafe file path or an unreadable or invalid document. A wrong-type,
-  invalid or rejected `theme` value is a field-level failure: show a notice and use the
-  default theme without discarding valid slot roots or Youth academy marks.
+  notice only for an unsafe file path or an unreadable or invalid document. A malformed or
+  wrong-type `theme` value does not make the document invalid; ADR-0029 handles it.
 - The portfolio listener serves `/`, `/api/snapshot`, `/app.js` and `/app.css` with GET
   and HEAD only, plus the fixed image route in [ADR-0029](0029-presentation-only-png-themes.md).
   It follows ADR-0025's loopback, token, session cookie, Host and CSP rules, apart from
@@ -68,7 +70,10 @@ single-repo dashboard's repository guard; it does not query the launch directory
   The current CLI turns these failures into empty results in
   [the status probe](../../packages/git/src/index.ts) and
   [the claim reader](../../packages/worktrees/src/index.ts); it must distinguish
-  failures from verified empty results before the board shows those values.
+  failures from verified empty results before the board shows those values. In portfolio
+  mode, read `.anvil/claims.json` only as a regular file contained in the validated root and
+  `.anvil/session.json` only as a regular file contained in the verified claim worktree.
+  Do not follow symlinks in either path. An unsafe path is unavailable, not empty.
 - **Presidency** and the semantic list always show all three slots. For a validated
   checkout, show read-only plan recommendations in CLI order, or one status card:
   “no recommendations” if the plan succeeded with none, “plan unavailable” if it failed.
@@ -80,7 +85,8 @@ single-repo dashboard's repository guard; it does not query the launch directory
   verify that each claim worktree belongs to the slot's Git repository before probing
   its state or reading session metadata. Missing or unverified paths show as unavailable.
   Agents at desks show process alive, not running, or liveness unknown,
-  with a separate orphaned marker when reported. Liveness is not activity. Do not
+  with a separate orphaned marker when reported. Liveness that depends on rejected session
+  metadata shows as “liveness unknown”. Liveness is not activity. Do not
   read OpenCode session storage or show “% used” or “sleeping”; see
   [ADR-0010](0010-cost-is-read-from-the-hosts-ledger.md).
 - **Medical department** admits only repos with a reported doctor grade of D or F.
@@ -94,10 +100,13 @@ single-repo dashboard's repository guard; it does not query the launch directory
   [ADR-0027](0027-3d-comparison-postponed.md). A semantic list carries the same cards,
   rooms, statuses and evidence without images. Rooms and cards are keyboard-reachable;
   nothing depends on colour, hover or animation alone.
-- The MVP meets #112's Work hand-off by showing each validated root separately from its
-  `anvil dashboard --repo <root>` command. Render the command with shell-appropriate
-  quoting so the root stays one argument. The operator runs it, opens the printed
-  startup URL and selects Work.
+- The MVP meets #112's Work hand-off by showing each validated root, labeled
+  “validated at snapshot time”, separately from its `anvil dashboard --repo <root>` command.
+  Render the command with shell-appropriate quoting so the root stays one argument. The
+  operator runs it, opens the printed startup URL and selects Work. The single-repo
+  dashboard must clear the same Git repository-selection environment overrides for its CLI
+  subprocesses, including the Work action runner. This hardens the existing command without
+  changing ADR-0026's actions.
   A clickable cross-listener link is deferred until a later change provides a trusted
   listener-to-root binding; portfolio pages must never embed or forward another
   listener's token or cookie. Accepting this proposed ADR is the maintainer's approval
@@ -117,18 +126,21 @@ single-repo dashboard's repository guard; it does not query the launch directory
   listener.
 - Fixtures produce a deterministic board and leave a fourth sibling unqueried. Test
   that missing, unconfigured and linked-worktree slots stay visible with their reasons.
+  Test that a configured checkout that becomes available after launch is pinned on its
+  first successful validation on refresh and that the pin stays fixed until restart.
   An unrelated checkout or an origin changed to another repo after startup, directly or
   by a URL rewrite, shows “identity mismatch”. Test that repository-selection overrides
   cannot redirect validation or the source commands. No unvalidated slot runs snapshot
-  commands or offers a handoff. Test that the hand-off shows a validated root containing
-  spaces separately and that the rendered command passes it as one argument.
+  commands or offers a handoff. Test that the hand-off shows a root containing spaces
+  separately, labels it “validated at snapshot time” and passes it as one argument in
+  the rendered command. Test the hand-off with `--repo` pointing to one checkout and
+  inherited `GIT_DIR` and `GIT_WORK_TREE` pointing to another; both snapshot and action
+  subprocesses must use the `--repo` checkout.
   Test startup from an unlisted checkout and from outside Git, in both cases with all
   three slots unavailable and no launch-directory repo query.
 - Test per-slot flag precedence and both `office.json` aliases: a lookup outside Git
   that links into a checkout or worktree, and a lookup inside one that links out.
-  Neither alias supplies settings; both show a notice. Test that a wrong-type, invalid
-  or rejected `theme` value shows a notice and the default theme without losing valid
-  slot roots or Youth academy marks.
+  Neither alias supplies settings; both show a notice.
 - Test that grades and suggestions match the CLI and that suggestion text, URLs and
   install hints are not shown as commands. An empty plan and a failed plan show distinct
   statuses on the board and in the list. A degraded A and a degraded F keep their grades
@@ -137,7 +149,9 @@ single-repo dashboard's repository guard; it does not query the launch directory
 - Reuse [the setup regression](../../packages/cli/test/setup.test.ts) to test that
   portfolio reads do not run a configured clean filter. In both views, test that a failed
   status probe shows an unknown uncommitted count and a corrupt claim registry shows as
-  unavailable.
+  unavailable. Test that neither state reader follows symlinks in the file or parent path
+  or accepts non-regular files: the registry shows as unavailable, and liveness that depends
+  on rejected session metadata shows as “liveness unknown”.
 - Test that missing worktrees show as unavailable. Unknown liveness is not “not running”,
   and unqueried CI is not passing. These distinctions survive in text. Test that a claim
   path reused by an unrelated checkout shows as unavailable without a state probe or a
