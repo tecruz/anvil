@@ -50,12 +50,14 @@ interface ToolInfo {
     required?: string[]
     additionalProperties?: boolean
   }
-  execute: (input: unknown) => Promise<{ content?: string }>
+  execute: (input: unknown, context: { signal: AbortSignal }) => Promise<{ content?: string }>
 }
 
 interface Harness {
   root: string
   tools: Map<string, ToolInfo>
+  signal: AbortSignal
+  abort: () => void
   prompt: (event: { sessionID: string }) => void
   compaction: (event: { system: Array<{ type: 'text'; text: string }> }) => void
   shellEnv: (event: { env: Record<string, string | undefined> }) => void
@@ -70,6 +72,7 @@ interface Harness {
  */
 async function load(root: string): Promise<Harness> {
   const tools = new Map<string, ToolInfo>()
+  const controller = new AbortController()
   let prompt: Harness['prompt'] = () => {}
   let compaction: Harness['compaction'] = () => {}
   let shellEnv: Harness['shellEnv'] = () => {}
@@ -114,7 +117,14 @@ async function load(root: string): Promise<Harness> {
   } as unknown as Context
 
   await plugin.setup(context)
-  return { root, tools, prompt, compaction, shellEnv }
+  return { root, tools, signal: controller.signal, abort: () => controller.abort(), prompt, compaction, shellEnv }
+}
+
+/** Invoke a registered tool the way the host does: with the call's abort signal. */
+function call(harness: Harness, name: string, input: unknown = {}): Promise<{ content?: string }> {
+  const tool = harness.tools.get(name)
+  assert.ok(tool !== undefined, `${name} is registered`)
+  return tool.execute(input, { signal: harness.signal })
 }
 
 /**
@@ -224,7 +234,7 @@ describe('anvil CLI tools', () => {
     process.env.ANVIL_STUB_STDOUT = '{"ok":true,"tool":"doctor"}'
     const harness = await load(root)
 
-    const result = await harness.tools.get('anvil_doctor')?.execute({ layer: 'operability' })
+    const result = await call(harness, 'anvil_doctor', { layer: 'operability' })
     assert.deepEqual(result, { content: '{"ok":true,"tool":"doctor"}' })
 
     const observed = recorded(recordDir)
@@ -244,13 +254,13 @@ describe('anvil CLI tools', () => {
     recordTo(recordDir)
     const harness = await load(root)
 
-    await harness.tools.get('anvil_doctor')?.execute({})
+    await call(harness, 'anvil_doctor', {})
     assert.deepEqual(recorded(recordDir).argv, ['doctor', '--json'])
 
-    await harness.tools.get('anvil_plan')?.execute({})
+    await call(harness, 'anvil_plan', {})
     assert.deepEqual(recorded(recordDir).argv, ['plan', '--json'])
 
-    await harness.tools.get('anvil_status')?.execute({})
+    await call(harness, 'anvil_status', {})
     assert.deepEqual(recorded(recordDir).argv, ['status', '--json'])
   })
 
@@ -260,7 +270,7 @@ describe('anvil CLI tools', () => {
     recordTo(recordDir)
     const harness = await load(root)
 
-    await harness.tools.get('anvil_plan')?.execute({ tier: 'official', limit: 5 })
+    await call(harness, 'anvil_plan', { tier: 'official', limit: 5 })
     assert.deepEqual(recorded(recordDir).argv, ['plan', '--tier', 'official', '--limit', '5', '--json'])
   })
 
@@ -272,7 +282,7 @@ describe('anvil CLI tools', () => {
     process.env.ANVIL_STUB_STDERR = 'not a git repository'
     const harness = await load(root)
 
-    const result = await harness.tools.get('anvil_status')?.execute({})
+    const result = await call(harness, 'anvil_status', {})
     assert.deepEqual(result, { content: 'anvil status failed: not a git repository' })
   })
 
@@ -282,10 +292,26 @@ describe('anvil CLI tools', () => {
     process.env.PATH = temp('anvil-plugin-empty-')
     try {
       const harness = await load(root)
-      const result = await harness.tools.get('anvil_doctor')?.execute({})
+      const result = await call(harness, 'anvil_doctor', {})
       assert.match(result?.content ?? '', /anvil doctor failed: .*Command not found/)
     } finally {
       process.env.PATH = saved
+    }
+  })
+
+  test('an already-cancelled call returns the cancelled result without invoking the CLI', async () => {
+    // On a cancelled tool the CLI must not start at all, so the recording stub would find no
+    // argv file if it had run. This runs on every OS: the abort check is above platform code.
+    for (const name of ['anvil_doctor', 'anvil_plan', 'anvil_status']) {
+      const root = temp('anvil-plugin-root-')
+      const recordDir = temp('anvil-plugin-record-')
+      recordTo(recordDir)
+      const harness = await load(root)
+      harness.abort()
+
+      const result = await call(harness, name, {})
+      assert.deepEqual(result, { content: `${name.replace('_', ' ')} was cancelled.` })
+      assert.equal(existsSync(join(recordDir, 'argv.json')), false, `${name} must not launch the CLI when cancelled`)
     }
   })
 
@@ -298,7 +324,7 @@ describe('anvil CLI tools', () => {
     recordTo(recordDir)
     const harness = await load(root)
 
-    await harness.tools.get('anvil_doctor')?.execute({ layer: 'context;echo pwned' })
+    await call(harness, 'anvil_doctor', { layer: 'context;echo pwned' })
     assert.deepEqual(recorded(recordDir).argv, ['doctor', '--layer', 'context;echo pwned', '--json'])
   })
 })
@@ -310,13 +336,13 @@ describe('anvil_ticket', () => {
     writeFileSync(join(root, '.anvil', 'ticket.md'), '# Ticket 7\n\nAcceptance: it works.\n', 'utf8')
     const harness = await load(root)
 
-    const result = await harness.tools.get('anvil_ticket')?.execute({})
+    const result = await call(harness, 'anvil_ticket', {})
     assert.match(result?.content ?? '', /Acceptance: it works\./)
   })
 
   test('says so when the directory is not a claim', async () => {
     const harness = await load(temp('anvil-plugin-root-'))
-    const result = await harness.tools.get('anvil_ticket')?.execute({})
+    const result = await call(harness, 'anvil_ticket', {})
     assert.match(result?.content ?? '', /No ticket context in this worktree/)
   })
 })

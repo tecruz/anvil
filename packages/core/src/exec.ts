@@ -28,7 +28,8 @@
  * one.
  */
 
-import { execFile } from 'node:child_process'
+import { type ChildProcess, execFile, type SpawnOptions, spawn } from 'node:child_process'
+import { addAbortListener } from 'node:events'
 import { statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -47,6 +48,17 @@ export interface RunProcessOptions {
   env?: NodeJS.ProcessEnv
   maxBuffer?: number
   timeoutMs?: number
+  /**
+   * Cancels the run.
+   *
+   * A caller can stop waiting (an interrupted agent tool, a cancelled command) without leaving
+   * the process running. An abort rejects with an `AbortError` (`ABORT_ERR`) rather than an
+   * exit code: a cancelled command did not finish, so its caller has to decide what that
+   * means instead of reading a made-up status.
+   *
+   * Omitting the signal keeps the original implementation, byte for byte.
+   */
+  signal?: AbortSignal
   /** Overridable for tests. Defaults to the real platform. */
   platform?: NodeJS.Platform
 }
@@ -229,6 +241,387 @@ export function needsVerbatimArguments(
   return resolved.isShim
 }
 
+/** The per-stream cap `execFile` applies when `maxBuffer` is omitted. */
+const DEFAULT_MAX_BUFFER = 8 * 1024 * 1024
+
+/** How long the Windows tree-kill helper may run before the direct child is used instead. */
+const TASKKILL_DEADLINE_MS = 5_000
+
+/**
+ * Seams for the cancellation *failure* branches only.
+ *
+ * The successful tree test runs the real helper on every OS, so a passing test cannot come
+ * from a mock. These exist so the fallback tests can simulate a helper that cannot launch,
+ * one that overruns its deadline, and a POSIX process-group signal that fails. `undefined`
+ * means "use the real implementation".
+ */
+export const cancellationHooks: {
+  spawn?: (file: string, args: readonly string[], options: SpawnOptions) => ChildProcess
+  spawnTaskkill?: (file: string, args: string[], options: SpawnOptions) => ChildProcess
+  taskkillDeadlineMs?: number
+  killProcessGroup?: (pid: number, signal: NodeJS.Signals) => boolean
+  /** Test seam: when the leader is already gone, is `pid` currently a live process? */
+  pidIsLive?: (pid: number) => boolean
+  /** Test seam: wait after `stopping` is set, before the tree is signalled, so more output can arrive. */
+  beforeKill?: () => Promise<void>
+} = {}
+
+/**
+ * The error a cancelled run produces.
+ *
+ * `execFile` rejects an aborted call with this shape, and callers branch on the name rather
+ * than the message, so a pre-spawn abort has to look the same as a mid-run one.
+ */
+function abortError(): Error {
+  return Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
+}
+
+/**
+ * The absolute path to Windows' own `taskkill.exe`.
+ *
+ * A bare `taskkill` is resolved against PATH, so a checkout-local `taskkill.exe` could win
+ * and be run in the caller's place. The system copy lives under `%SystemRoot%\System32`;
+ * `C:\Windows` is the fallback when the variable is absent or is not a drive-absolute path.
+ */
+export function systemTaskkillPath(env: NodeJS.ProcessEnv = process.env): string {
+  const named = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? env.WINDIR ?? ''
+  const root = /^[A-Za-z]:[\\/]/.test(named) ? named : 'C:\\Windows'
+  return `${root.replace(/[\\/]+$/, '')}\\System32\\taskkill.exe`
+}
+
+function isLive(child: ChildProcess): boolean {
+  return child.exitCode === null && child.signalCode === null
+}
+
+function stopDirectChild(child: ChildProcess): void {
+  if (!isLive(child)) return
+  try {
+    child.kill('SIGKILL')
+  } catch {
+    // Already gone between the liveness check and the signal.
+  }
+}
+
+function stopHelper(helper: ChildProcess): void {
+  if (!isLive(helper)) return
+  try {
+    helper.kill('SIGKILL')
+  } catch {
+    // Already gone between the liveness check and the signal.
+  }
+}
+
+/**
+ * Stop a POSIX child and its process group.
+ *
+ * `detached: true` on the signal path makes the child a process-group leader, so signalling
+ * `-pid` reaches descendants that a direct `kill()` would leave running. The group is
+ * signalled even after the leader has exited: `runProcess` waits for `close`, not `exit`,
+ * and a descendant that inherited stdio can keep the pipes open after the leader is gone.
+ * If the group is already empty, `kill` throws and is ignored.
+ *
+ * If the leader has already been reaped and that pid is live again, the number has been
+ * reused. Signalling `-pid` would then target a different process group, so the group
+ * signal is skipped. A pid that is not live cannot have been reused as a group leader
+ * (a new group would have a process with that pid), so remaining members are still ours.
+ *
+ * If the group signal fails -- no such group, a permission boundary -- the direct child
+ * handle is still used when it is live, because leaving it running is worse than a
+ * partial stop.
+ */
+function pidIsCurrentlyLive(pid: number): boolean {
+  const probe = cancellationHooks.pidIsLive
+  if (probe !== undefined) return probe(pid)
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function killPosixTree(child: ChildProcess): void {
+  const pid = child.pid
+  if (pid !== undefined) {
+    const reused = !isLive(child) && pidIsCurrentlyLive(pid)
+    if (!reused) {
+      const signalGroup = cancellationHooks.killProcessGroup ?? process.kill
+      try {
+        signalGroup(-pid, 'SIGKILL')
+      } catch {
+        // Group already gone, or a permission boundary. Fall through to the direct child.
+      }
+    }
+  }
+  if (isLive(child)) stopDirectChild(child)
+}
+
+/**
+ * Stop a Windows child and its descendants with the system `taskkill.exe`.
+ *
+ * Asynchronous on purpose: the old synchronous call could block the event loop for as long
+ * as taskkill took, and on a wedged tree that was forever. The helper gets a fixed deadline;
+ * at the deadline it is stopped and the direct child is killed, so an abort always settles.
+ */
+function killWindowsTree(child: ChildProcess, pid: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let done = false
+    let helper: ChildProcess | undefined
+
+    const settle = (fallback: boolean): void => {
+      if (done) return
+      done = true
+      clearTimeout(deadline)
+      if (fallback) {
+        if (helper !== undefined) stopHelper(helper)
+        stopDirectChild(child)
+      }
+      resolve()
+    }
+
+    const deadline = setTimeout(() => settle(true), cancellationHooks.taskkillDeadlineMs ?? TASKKILL_DEADLINE_MS)
+
+    const launch = cancellationHooks.spawnTaskkill ?? spawn
+    try {
+      helper = launch(systemTaskkillPath(), ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        shell: false,
+      })
+    } catch {
+      // Failed to launch: the direct child is all we can still stop.
+      settle(true)
+      return
+    }
+
+    helper.once('error', () => settle(true))
+    helper.once('exit', (code) => settle(code !== 0))
+  })
+}
+
+function timeoutError(bin: string, timeoutMs: number): Error {
+  return Object.assign(new Error(`Command timed out after ${timeoutMs}ms: ${bin}`), {
+    killed: true,
+    signal: 'SIGKILL',
+  })
+}
+
+function maxBufferError(stream: 'stdout' | 'stderr'): Error {
+  return Object.assign(new Error(`${stream} maxBuffer length exceeded`), {
+    code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+  })
+}
+
+/**
+ * The cancellable spawn.
+ *
+ * The signal is deliberately not passed to Node's child API: its built-in abort kills the
+ * direct child only, which on Windows is `cmd.exe` for a shim and leaves the real program
+ * running. Everything else mirrors `execFileAsync` -- UTF-8 output, a numeric exit code,
+ * the per-stream buffer cap and the timeout -- with the teardown above used for aborts and
+ * limit failures alike.
+ */
+function spawnCancellable(
+  bin: string,
+  argv: { file: string; args: string[]; resolved: ResolvedCommand },
+  options: RunProcessOptions,
+  signal: AbortSignal,
+): Promise<ProcessResult> {
+  const maxBuffer = options.maxBuffer ?? DEFAULT_MAX_BUFFER
+  const timeoutMs = options.timeoutMs
+  const posix = process.platform !== 'win32'
+
+  return new Promise<ProcessResult>((resolve, reject) => {
+    // Never start a child for a signal that has already fired, even though the caller
+    // checked a moment ago -- that promise is the cancellation contract, not a race window.
+    if (signal.aborted) {
+      reject(abortError())
+      return
+    }
+
+    const stdout: string[] = []
+    const stderr: string[] = []
+    let stdoutBytes = 0
+    let stderrBytes = 0
+    let settled = false
+    let stopping = false
+    let timer: NodeJS.Timeout | undefined
+
+    let child: ChildProcess
+    try {
+      const launch = cancellationHooks.spawn ?? spawn
+      child = launch(argv.file, argv.args, {
+        ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+        ...(options.env === undefined ? {} : { env: options.env }),
+        windowsHide: true,
+        // Only the signal path detaches: it is what gives POSIX a process group to signal,
+        // and the no-signal path must keep its original behaviour.
+        detached: posix,
+        // Only for the shim path, where it is what lets our quoting survive to cmd.
+        ...(argv.resolved.isShim ? { windowsVerbatimArguments: true } : {}),
+      })
+    } catch (err) {
+      reject(err)
+      return
+    }
+
+    let abortListener: ReturnType<typeof addAbortListener> | undefined
+
+    function cleanup(): void {
+      abortListener?.[Symbol.dispose]()
+      abortListener = undefined
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+    }
+
+    function settleReject(error: Error): void {
+      if (settled) return
+      settled = true
+      const e = error as Error & { stdout?: string; stderr?: string }
+      e.stdout = stdout.join('')
+      e.stderr = stderr.join('')
+      cleanup()
+      reject(error)
+    }
+
+    function stopThen(error: Error): void {
+      if (settled || stopping) return
+      stopping = true
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      const prepare =
+        cancellationHooks.beforeKill === undefined ? Promise.resolve() : Promise.resolve(cancellationHooks.beforeKill())
+      void prepare
+        .then(() => {
+          if (!posix) {
+            if (child.pid === undefined) {
+              stopDirectChild(child)
+              return
+            }
+            return killWindowsTree(child, child.pid)
+          }
+          killPosixTree(child)
+        })
+        .then(
+          () => settleReject(error),
+          () => settleReject(error),
+        )
+    }
+
+    function onAbort(): void {
+      stopThen(abortError())
+    }
+
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    const capture = (stream: 'stdout' | 'stderr', chunks: string[], chunk: string): void => {
+      // Once teardown has started, do not keep growing the retained buffers: a Windows
+      // helper can run until its deadline, and a child can keep writing until it dies.
+      if (settled || stopping) return
+      if (stream === 'stdout') {
+        stdoutBytes += Buffer.byteLength(chunk, 'utf8')
+        chunks.push(chunk)
+        if (stdoutBytes > maxBuffer) stopThen(maxBufferError('stdout'))
+        return
+      }
+      stderrBytes += Buffer.byteLength(chunk, 'utf8')
+      chunks.push(chunk)
+      if (stderrBytes > maxBuffer) stopThen(maxBufferError('stderr'))
+    }
+    child.stdout?.on('data', (chunk: string) => capture('stdout', stdout, chunk))
+    child.stderr?.on('data', (chunk: string) => capture('stderr', stderr, chunk))
+
+    child.once('error', (err) => {
+      if (settled || stopping) return
+      settled = true
+      cleanup()
+      reject(err)
+    })
+
+    child.once('close', (code, signalName) => {
+      // Once abort or a limit failure has won, a later exit is not a normal result.
+      if (settled || stopping) return
+      if (code === null) {
+        settleReject(new Error(`Command failed: ${bin}${signalName === null ? '' : ` (${signalName})`}`))
+        return
+      }
+      settled = true
+      const result = { stdout: stdout.join(''), stderr: stderr.join(''), exitCode: code }
+      cleanup()
+      resolve(result)
+    })
+
+    // A timeout of 0 disables the timer on the execFile path; keep that here too.
+    if (timeoutMs !== undefined && timeoutMs > 0) {
+      timer = setTimeout(() => stopThen(timeoutError(bin, timeoutMs)), timeoutMs)
+    }
+
+    // addAbortListener is not suppressed by stopImmediatePropagation on another listener,
+    // which addEventListener('abort') is.
+    abortListener = addAbortListener(signal, onAbort)
+    // The signal may abort between the caller's check and this listener being attached.
+    if (signal.aborted) onAbort()
+  })
+}
+
+async function runProcessWithSignal(
+  bin: string,
+  args: readonly string[],
+  options: RunProcessOptions,
+  signal: AbortSignal,
+): Promise<ProcessResult> {
+  // An already-cancelled call must not spawn at all: an `execFile` that notices the signal
+  // still creates (and then kills) a child, and the plugin's contract is that a cancelled
+  // tool starts nothing.
+  if (signal.aborted) throw abortError()
+
+  // execFile rejects a timeout that is not an unsigned integer. `timeoutMs > 0` would
+  // treat -1 and NaN as "no timer"; refuse them the same way the no-signal path does.
+  if (options.timeoutMs !== undefined && options.timeoutMs !== 0) {
+    const timeoutMs = options.timeoutMs
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 0) {
+      const err = new RangeError(
+        `The value of "timeout" is out of range. It must be an unsigned integer. Received ${timeoutMs}`,
+      )
+      throw new AnvilError(ErrorCode.Internal, `Failed to run ${bin}: ${err.message}`, { cause: err })
+    }
+  }
+
+  const argv = spawnArgv(bin, args, {
+    ...(options.env === undefined ? {} : { env: options.env }),
+    ...(options.platform === undefined ? {} : { platform: options.platform }),
+  })
+
+  // Resolution can take a moment; a signal that fired during it must still win.
+  if (signal.aborted) throw abortError()
+
+  try {
+    return await spawnCancellable(bin, argv, options, signal)
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw err
+    const e = err as {
+      code?: number | string
+      stdout?: string
+      stderr?: string
+      message?: string
+    }
+    if (e !== null && typeof e === 'object' && typeof e.code === 'number') {
+      return {
+        stdout: e.stdout ?? '',
+        stderr: e.stderr ?? e.message ?? '',
+        exitCode: e.code,
+      }
+    }
+    throw new AnvilError(ErrorCode.Internal, `Failed to run ${bin}: ${e?.message ?? String(err)}`, { cause: err })
+  }
+}
+
 /**
  * Run a program with an argument array, safely, on any platform.
  *
@@ -240,6 +633,9 @@ export async function runProcess(
   args: readonly string[] = [],
   options: RunProcessOptions = {},
 ): Promise<ProcessResult> {
+  // Cancellation is an opt-in path. Without a signal, execution below is unchanged.
+  if (options.signal !== undefined) return runProcessWithSignal(bin, args, options, options.signal)
+
   const platform = options.platform ?? process.platform
   const resolved = resolveCommand(bin, {
     ...(options.env === undefined ? {} : { env: options.env }),

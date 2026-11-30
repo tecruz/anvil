@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { type ChildProcess, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { describe, test } from 'node:test'
 
-import { isUnsafeArgument, probeCommandVersion, quoteForCmd, resolveCommand, runProcess } from '@anvil/core'
+import {
+  isUnsafeArgument,
+  probeCommandVersion,
+  quoteForCmd,
+  resolveCommand,
+  runProcess,
+  systemTaskkillPath,
+} from '@anvil/core'
+import { cancellationHooks } from '../src/exec.ts'
 
 /**
  * Windows process execution.
@@ -121,6 +131,24 @@ describe('runProcess', () => {
     assert.equal(result.stdout, 'hello')
   })
 
+  test('returns the exact result object for a successful run', async () => {
+    // Pinned exactly, not by field: the no-signal path was lifted out of `execFile` and any
+    // accidental reshaping of the result would be a silent contract change for every caller.
+    const result = await runProcess(process.execPath, [
+      '-e',
+      'process.stdout.write("out"); process.stderr.write("err")',
+    ])
+    assert.deepEqual(result, { stdout: 'out', stderr: 'err', exitCode: 0 })
+  })
+
+  test('returns the exact result object for a non-zero exit', async () => {
+    const result = await runProcess(process.execPath, [
+      '-e',
+      'process.stdout.write("out"); process.stderr.write("err"); process.exit(9)',
+    ])
+    assert.deepEqual(result, { stdout: 'out', stderr: 'err', exitCode: 9 })
+  })
+
   test('returns a non-zero exit code rather than throwing', async () => {
     const result = await runProcess(process.execPath, ['-e', 'process.exit(3)'])
     assert.equal(result.exitCode, 3)
@@ -190,6 +218,745 @@ describe('runProcess', () => {
         assert.match(err.message, /would interpret/)
         return true
       },
+    )
+  })
+})
+
+describe('runProcess cancellation', () => {
+  /** Reject instead of hanging forever if the thing under test never settles. */
+  function within<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms waiting for ${label}`)), ms)
+      promise.then(
+        (value) => {
+          clearTimeout(timer)
+          resolve(value)
+        },
+        (err: unknown) => {
+          clearTimeout(timer)
+          reject(err)
+        },
+      )
+    })
+  }
+
+  interface Loopback {
+    port: number
+    ready: Promise<Socket>
+    closed: Promise<void>
+    close: () => void
+  }
+
+  /**
+   * A loopback listener whose client is the readiness signal.
+   *
+   * Readiness is "the fixture connected", never a sleep: a fixed sleep is either flaky on a
+   * loaded CI box or slower than it needs to be.
+   */
+  async function loopback(): Promise<Loopback> {
+    const sockets: Socket[] = []
+    let resolveClosed: () => void = () => {}
+    const closed = new Promise<void>((resolve) => {
+      resolveClosed = resolve
+    })
+    const server: Server = createServer()
+    const ready = new Promise<Socket>((resolve) => {
+      server.once('connection', (socket) => {
+        sockets.push(socket)
+        // A forced tree-kill on Windows RSTs the loopback connection. Without a
+        // listener, that ECONNRESET is an uncaught error and fails the test even
+        // when both peers did disconnect, which is the signal this helper exists for.
+        socket.on('error', () => {})
+        resolve(socket)
+        if (socket.destroyed) resolveClosed()
+        else socket.once('close', () => resolveClosed())
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    const port = typeof address === 'object' && address !== null ? address.port : 0
+    return {
+      port,
+      ready,
+      closed,
+      close: () => {
+        for (const socket of sockets) socket.destroy()
+        server.close()
+      },
+    }
+  }
+
+  /** Write a fixture into a fresh temp directory and return its path. */
+  function fixture(name: string, source: string): string {
+    const dir = mkdtempSync(join(tmpdir(), 'anvil-exec-cancel-'))
+    const path = join(dir, name)
+    writeFileSync(path, source, 'utf8')
+    return path
+  }
+
+  /** A fixture that writes the marker as its first action, then exits. */
+  function markerFixture(marker: string): string {
+    return fixture(
+      'marker.cjs',
+      [
+        "const fs = require('node:fs')",
+        `fs.writeFileSync(${JSON.stringify(marker)}, 'started')`,
+        'process.exit(0)',
+      ].join('\n'),
+    )
+  }
+
+  /** A fixture that announces itself over loopback and stays alive until killed. */
+  function holderFixture(): string {
+    return fixture(
+      'holder.cjs',
+      [
+        "const net = require('node:net')",
+        'const port = process.argv[2]',
+        "const socket = net.connect(Number(port), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+    )
+  }
+
+  /** The parent fixture: start a non-detached descendant, then both hold a loopback socket. */
+  function parentFixture(childPath: string): string {
+    return fixture(
+      'parent.cjs',
+      [
+        "const { spawn } = require('node:child_process')",
+        "const net = require('node:net')",
+        'const [parentPort, childPort] = process.argv.slice(2)',
+        `const descendant = spawn(process.execPath, [${JSON.stringify(childPath)}, childPort], { stdio: 'ignore' })`,
+        'descendant.on("error", () => {})',
+        "const socket = net.connect(Number(parentPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        // Watchdog, far longer than any assertion window: a leaked fixture from a failed run
+        // must eventually exit on its own rather than hold the test runner open.
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+    )
+  }
+
+  function childFixture(): string {
+    return fixture(
+      'child.cjs',
+      [
+        "const net = require('node:net')",
+        'const childPort = process.argv[2]',
+        "const socket = net.connect(Number(childPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+    )
+  }
+
+  function assertAbort(err: unknown): true {
+    assert.ok(err instanceof Error, 'abort rejects with an Error')
+    assert.equal(err.name, 'AbortError')
+    assert.equal((err as Error & { code?: string }).code, 'ABORT_ERR')
+    return true
+  }
+
+  test('a pre-aborted call writes nothing and never launches', async () => {
+    // The marker is written as the fixture's first action, so its absence proves Node never
+    // ran. The spawn spy rules out "spawned, then killed before the first line".
+    const dir = mkdtempSync(join(tmpdir(), 'anvil-exec-preabort-'))
+    const marker = join(dir, 'spawned.txt')
+    const path = markerFixture(marker)
+
+    // Control run: the same fixture really does write the marker when not cancelled.
+    const control = await within(runProcess(process.execPath, [path]), 10_000, 'the control run')
+    assert.equal(control.exitCode, 0)
+    assert.equal(readFileSync(marker, 'utf8'), 'started')
+
+    rmSync(marker)
+
+    const controller = new AbortController()
+    controller.abort()
+    let launches = 0
+    try {
+      cancellationHooks.spawn = (...args) => {
+        launches += 1
+        return spawn(...args)
+      }
+      await assert.rejects(
+        () => within(runProcess(process.execPath, [path], { signal: controller.signal }), 5_000, 'the pre-abort'),
+        assertAbort,
+      )
+    } finally {
+      delete cancellationHooks.spawn
+    }
+
+    assert.equal(launches, 0, 'a pre-aborted call must not spawn a child at all')
+    assert.equal(existsSync(marker), false, 'the fixture must never have run')
+  })
+
+  test('aborting mid-run stops the whole tree, not just the direct child', async () => {
+    // No mocks at all here: the parent is the direct child, the descendant is a real second
+    // Node process, and both have to be gone. A test that mocks the tree kill would pass on
+    // a platform where the real one is broken, which is the bug this covers.
+    const parentLoop = await loopback()
+    const childLoop = await loopback()
+    const childPath = childFixture()
+    const parentPath = parentFixture(childPath)
+    const controller = new AbortController()
+
+    let result: Promise<unknown>
+    try {
+      result = runProcess(process.execPath, [parentPath, String(parentLoop.port), String(childLoop.port)], {
+        signal: controller.signal,
+      })
+      // Readiness is the fixture's own announcement over loopback, once for each process.
+      await within(parentLoop.ready, 15_000, 'the direct child to connect')
+      await within(childLoop.ready, 15_000, 'the descendant to connect')
+
+      controller.abort()
+
+      await assert.rejects(() => within(result, 10_000, 'the aborted run'), assertAbort)
+      // The assertion window is shorter than the fixture watchdog (it never self-exits), so a
+      // surviving peer is a failure rather than a slow machine.
+      await within(
+        Promise.all([parentLoop.closed, childLoop.closed]).then(() => undefined),
+        10_000,
+        'both peers to disconnect',
+      )
+    } finally {
+      controller.abort()
+      parentLoop.close()
+      childLoop.close()
+    }
+  })
+
+  test('abort kills descendants after the group leader has exited', async () => {
+    // The tree test above keeps the leader alive. This one lets it exit while a descendant
+    // that inherited stdio keeps the pipes open, so `close` has not fired and a kill that
+    // bailed out because the leader was already gone would leave the descendant running.
+    //
+    // The leader must not exit from spawn() itself. On Windows that races CreateProcess
+    // (or tears the new process down with the hidden console) and the descendant never
+    // connects. Both peers announce first; the test then tells the leader to exit and
+    // waits for both its loopback to drop and the real ChildProcess 'exit' event, so
+    // isLive() is already false when abort runs.
+    const parentLoop = await loopback()
+    const childLoop = await loopback()
+    const work = mkdtempSync(join(tmpdir(), 'anvil-exec-leader-exit-'))
+    const goFile = join(work, 'exit-now')
+    const descendantPidFile = join(work, 'descendant.pid')
+    const childPath = fixture(
+      'leader-exit-child.cjs',
+      [
+        "const fs = require('node:fs')",
+        "const net = require('node:net')",
+        `fs.writeFileSync(${JSON.stringify(descendantPidFile)}, String(process.pid))`,
+        'const childPort = process.argv[2]',
+        "const socket = net.connect(Number(childPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+    )
+    const parentPath = fixture(
+      'leader-exit-parent.cjs',
+      [
+        "const { spawn } = require('node:child_process')",
+        "const { existsSync } = require('node:fs')",
+        "const net = require('node:net')",
+        'const [parentPort, childPort] = process.argv.slice(2)',
+        // On Windows, a non-detached descendant in the hidden parent's console is torn
+        // down with process.exit(); detached + windowsHide gives it its own console so
+        // inherited pipes can stay open after the leader is gone, as they do on POSIX.
+        `const descendant = spawn(process.execPath, [${JSON.stringify(childPath)}, childPort], process.platform === 'win32' ? { stdio: 'inherit', detached: true, windowsHide: true } : { stdio: 'inherit' })`,
+        'descendant.on("error", () => {})',
+        'if (process.platform === "win32") descendant.unref()',
+        "const socket = net.connect(Number(parentPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        `const go = ${JSON.stringify(goFile)}`,
+        'const tryExit = () => { if (existsSync(go)) process.exit(0) }',
+        'tryExit()',
+        'setInterval(tryExit, 20)',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+      ].join('\n'),
+    )
+    const controller = new AbortController()
+    let leader: ChildProcess | undefined
+    const stopDescendant = (): void => {
+      try {
+        const pid = Number(readFileSync(descendantPidFile, 'utf8'))
+        if (Number.isInteger(pid) && pid > 0) process.kill(pid, 'SIGKILL')
+      } catch {
+        // Already gone, or the pid file was never written.
+      }
+    }
+    try {
+      cancellationHooks.spawn = (...args) => {
+        leader = spawn(...args)
+        return leader
+      }
+      const run = runProcess(process.execPath, [parentPath, String(parentLoop.port), String(childLoop.port)], {
+        signal: controller.signal,
+      })
+      await within(parentLoop.ready, 15_000, 'the group leader to connect')
+      const descendantSocket = await within(childLoop.ready, 15_000, 'the descendant to connect')
+      writeFileSync(goFile, 'exit')
+      await within(parentLoop.closed, 10_000, 'the group leader to exit')
+      await within(
+        new Promise<void>((resolve, reject) => {
+          if (leader === undefined) {
+            reject(new Error('the leader was not spawned'))
+            return
+          }
+          if (leader.exitCode !== null || leader.signalCode !== null) {
+            resolve()
+            return
+          }
+          leader.once('exit', () => resolve())
+        }),
+        10_000,
+        'the ChildProcess exit event after the leader exited',
+      )
+      const settled = await Promise.race([
+        run.then(
+          (result) => ({ kind: 'resolved' as const, result }),
+          (error: unknown) => ({ kind: 'rejected' as const, error }),
+        ),
+        new Promise<{ kind: 'pending' }>((resolve) => setTimeout(() => resolve({ kind: 'pending' }), 200)),
+      ])
+      if (settled.kind !== 'pending') {
+        // The hidden parent's exit also ended the run, so there is no delayed close to
+        // abort. That is Windows console/job teardown, not the POSIX group-leak case.
+        // Accepting any resolution would hide a run that finishes while leaving the
+        // descendant alive, so require a normal exit and that the descendant disconnects.
+        assert.equal(process.platform, 'win32', 'only Windows is expected to finish the run when the leader exits')
+        assert.equal(settled.kind, 'resolved', 'a torn-down tree must not be reported as cancellation')
+        assert.equal(settled.result.exitCode, 0)
+        await within(childLoop.closed, 10_000, 'the descendant to disconnect with the leader on Windows')
+        return
+      }
+      assert.equal(
+        descendantSocket.destroyed,
+        false,
+        'the descendant must still be connected after the leader exits, or this is not the case under test',
+      )
+      controller.abort()
+      await assert.rejects(() => within(run, 10_000, 'the abort after the leader exited'), assertAbort)
+      if (process.platform === 'win32') {
+        // taskkill /T /PID requires a live process. After the leader has exited there is
+        // no Windows handle to the rest of the tree (this path does not use a job object),
+        // so abort winning over the delayed close is the contract we can assert here.
+        return
+      }
+      await within(childLoop.closed, 10_000, 'the descendant to disconnect after the group signal')
+    } finally {
+      delete cancellationHooks.spawn
+      controller.abort()
+      stopDescendant()
+      parentLoop.close()
+      childLoop.close()
+    }
+  })
+
+  test('does not signal a process group after the reaped leader pid is live again', async () => {
+    // If the leader has been reaped and that pid is already a live process, `-pid` is no
+    // longer our group. The hook forces that case; the descendant is stopped in finally.
+    // Windows never calls killPosixTree, so this guard cannot be exercised there. The
+    // delayed-close abort contract is covered on every OS by the test below.
+    if (process.platform === 'win32') return
+    const parentLoop = await loopback()
+    const childLoop = await loopback()
+    const work = mkdtempSync(join(tmpdir(), 'anvil-exec-stale-pgid-'))
+    const goFile = join(work, 'exit-now')
+    const descendantPidFile = join(work, 'descendant.pid')
+    const childPath = fixture(
+      'stale-pgid-child.cjs',
+      [
+        "const fs = require('node:fs')",
+        "const net = require('node:net')",
+        `fs.writeFileSync(${JSON.stringify(descendantPidFile)}, String(process.pid))`,
+        'const childPort = process.argv[2]',
+        "const socket = net.connect(Number(childPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+    )
+    const parentPath = fixture(
+      'stale-pgid-parent.cjs',
+      [
+        "const { spawn } = require('node:child_process')",
+        "const { existsSync } = require('node:fs')",
+        "const net = require('node:net')",
+        'const [parentPort, childPort] = process.argv.slice(2)',
+        // On Windows, a non-detached descendant in the hidden parent's console is torn
+        // down with process.exit(); detached + windowsHide gives it its own console so
+        // inherited pipes can stay open after the leader is gone, as they do on POSIX.
+        `const descendant = spawn(process.execPath, [${JSON.stringify(childPath)}, childPort], process.platform === 'win32' ? { stdio: 'inherit', detached: true, windowsHide: true } : { stdio: 'inherit' })`,
+        'descendant.on("error", () => {})',
+        'if (process.platform === "win32") descendant.unref()',
+        "const socket = net.connect(Number(parentPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        `const go = ${JSON.stringify(goFile)}`,
+        'const tryExit = () => { if (existsSync(go)) process.exit(0) }',
+        'tryExit()',
+        'setInterval(tryExit, 20)',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+      ].join('\n'),
+    )
+    const controller = new AbortController()
+    let leader: ChildProcess | undefined
+    const groupCalls: number[] = []
+    const stopDescendant = (): void => {
+      try {
+        const pid = Number(readFileSync(descendantPidFile, 'utf8'))
+        if (Number.isInteger(pid) && pid > 0) process.kill(pid, 'SIGKILL')
+      } catch {
+        // Already gone, or the pid file was never written.
+      }
+    }
+    try {
+      cancellationHooks.spawn = (...args) => {
+        leader = spawn(...args)
+        return leader
+      }
+      cancellationHooks.pidIsLive = () => true
+      cancellationHooks.killProcessGroup = (pid) => {
+        groupCalls.push(pid)
+        return true
+      }
+      const run = runProcess(process.execPath, [parentPath, String(parentLoop.port), String(childLoop.port)], {
+        signal: controller.signal,
+      })
+      await within(parentLoop.ready, 15_000, 'the group leader to connect')
+      await within(childLoop.ready, 15_000, 'the descendant to connect')
+      writeFileSync(goFile, 'exit')
+      await within(
+        new Promise<void>((resolve, reject) => {
+          if (leader === undefined) {
+            reject(new Error('the leader was not spawned'))
+            return
+          }
+          if (leader.exitCode !== null || leader.signalCode !== null) {
+            resolve()
+            return
+          }
+          leader.once('exit', () => resolve())
+        }),
+        10_000,
+        'the ChildProcess exit event after the leader exited',
+      )
+      controller.abort()
+      await assert.rejects(() => within(run, 10_000, 'the abort with a reused leader pid'), assertAbort)
+      assert.deepEqual(groupCalls, [], 'a reused leader pid must not be signalled as a process group')
+    } finally {
+      delete cancellationHooks.spawn
+      delete cancellationHooks.pidIsLive
+      delete cancellationHooks.killProcessGroup
+      controller.abort()
+      stopDescendant()
+      parentLoop.close()
+      childLoop.close()
+    }
+  })
+
+  test('abort wins when the child has exited but close has not fired', async () => {
+    // Production waits for close, not exit. This is the delayed-close contract on every
+    // OS, including Windows, where a real leader-exit may tear the tree down before abort.
+    let releaseClose: (() => void) | undefined
+    let child: ChildProcess | undefined
+    const controller = new AbortController()
+    try {
+      cancellationHooks.spawn = (...args) => {
+        child = spawn(...args)
+        const origOnce = child.once.bind(child)
+        child.once = ((event: string, listener: (...listenerArgs: unknown[]) => void) => {
+          if (event === 'close') {
+            origOnce('close', (...closeArgs: unknown[]) => {
+              releaseClose = () => listener(...closeArgs)
+            })
+            return child as ChildProcess
+          }
+          return origOnce(event, listener)
+        }) as typeof child.once
+        return child
+      }
+      const run = runProcess(process.execPath, ['-e', 'process.stdout.write("done"); process.exit(0)'], {
+        signal: controller.signal,
+      })
+      await within(
+        new Promise<void>((resolve, reject) => {
+          const start = Date.now()
+          const check = (): void => {
+            if (child !== undefined && (child.exitCode !== null || child.signalCode !== null)) {
+              resolve()
+              return
+            }
+            if (Date.now() - start > 10_000) {
+              reject(new Error('timed out waiting for the child to exit while close is held'))
+              return
+            }
+            setTimeout(check, 10)
+          }
+          if (child !== undefined) child.once('exit', () => resolve())
+          check()
+        }),
+        10_000,
+        'the child to exit while close is held',
+      )
+      controller.abort()
+      await assert.rejects(() => within(run, 10_000, 'the abort after exit before close'), assertAbort)
+    } finally {
+      releaseClose?.()
+      delete cancellationHooks.spawn
+    }
+  })
+
+  test('a failed process-tree kill still stops the direct child', async () => {
+    // The fallback branch differs per OS, but the invariant does not: whatever the helper
+    // does, the direct child stops and the abort rejects as cancelled.
+    if (process.platform !== 'win32') {
+      // POSIX: the process-group signal fails, so the direct child handle is the only stop.
+      const loop = await loopback()
+      const holder = holderFixture()
+      let groupCalls = 0
+      try {
+        cancellationHooks.killProcessGroup = () => {
+          groupCalls += 1
+          throw new Error('no such process group')
+        }
+        const controller = new AbortController()
+        const run = runProcess(process.execPath, [holder, String(loop.port)], { signal: controller.signal })
+        await within(loop.ready, 15_000, 'the direct child to connect')
+        controller.abort()
+        await assert.rejects(() => within(run, 10_000, 'the failed-group abort'), assertAbort)
+        assert.equal(groupCalls, 1, 'the group signal was attempted before falling back')
+        await within(loop.closed, 10_000, 'the direct child to stop after the failed group signal')
+      } finally {
+        delete cancellationHooks.killProcessGroup
+        loop.close()
+      }
+      return
+    }
+
+    {
+      const loop = await loopback()
+      const holder = holderFixture()
+      try {
+        // (a) The helper cannot launch at all.
+        let calls = 0
+        cancellationHooks.spawnTaskkill = () => {
+          calls += 1
+          throw new Error('taskkill is not available')
+        }
+        const controller = new AbortController()
+        const run = runProcess(process.execPath, [holder, String(loop.port)], { signal: controller.signal })
+        await within(loop.ready, 15_000, 'the direct child to connect')
+        controller.abort()
+        await assert.rejects(() => within(run, 10_000, 'the launch-failure abort'), assertAbort)
+        assert.equal(calls, 1, 'the system helper was attempted once')
+        await within(loop.closed, 10_000, 'the direct child to stop after a launch failure')
+
+        // (b) The helper launches but overruns its deadline.
+        const loop2 = await loopback()
+        const holder2 = holderFixture()
+        const helperArgs: string[][] = []
+        const helperFiles: string[] = []
+        let helper: ChildProcess | undefined
+        cancellationHooks.taskkillDeadlineMs = 150
+        cancellationHooks.spawnTaskkill = (file, args, options) => {
+          helperFiles.push(file)
+          helperArgs.push([...args])
+          // A real process that never finishes, so the deadline is what ends the wait.
+          helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options)
+          return helper
+        }
+        try {
+          const controller2 = new AbortController()
+          const run2 = runProcess(process.execPath, [holder2, String(loop2.port)], { signal: controller2.signal })
+          await within(loop2.ready, 15_000, 'the second direct child to connect')
+          let ticks = 0
+          const ticker = setInterval(() => {
+            ticks += 1
+          }, 10)
+          try {
+            controller2.abort()
+            await assert.rejects(() => within(run2, 10_000, 'the over-deadline abort'), assertAbort)
+            assert.ok(ticks > 0, 'the abort must not block the event loop while the helper runs')
+          } finally {
+            clearInterval(ticker)
+          }
+          assert.equal(helperFiles[0], systemTaskkillPath())
+          assert.ok(
+            win32.isAbsolute(helperFiles[0] ?? ''),
+            'taskkill must be a drive-absolute path, never something PATH could shadow',
+          )
+          assert.deepEqual(helperArgs[0]?.slice(0, 1), ['/PID'])
+          assert.deepEqual(helperArgs[0]?.slice(2), ['/T', '/F'])
+          await within(
+            new Promise<void>((resolve) => {
+              if (helper === undefined || helper.exitCode !== null || helper.signalCode !== null) resolve()
+              else helper.once('exit', () => resolve())
+            }),
+            10_000,
+            'the over-deadline helper to be stopped',
+          )
+          await within(loop2.closed, 10_000, 'the direct child to stop after the deadline')
+        } finally {
+          if (helper !== undefined && helper.exitCode === null && helper.signalCode === null) {
+            try {
+              helper.kill('SIGKILL')
+            } catch {
+              // Already gone.
+            }
+          }
+          loop2.close()
+        }
+      } finally {
+        delete cancellationHooks.spawnTaskkill
+        delete cancellationHooks.taskkillDeadlineMs
+        loop.close()
+      }
+    }
+  })
+
+  test('limit failures are not reported as cancellation', async () => {
+    const controller = new AbortController()
+    await assert.rejects(
+      () =>
+        runProcess(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], {
+          timeoutMs: 200,
+          signal: controller.signal,
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error)
+        assert.notEqual(err.name, 'AbortError', 'a timeout is not a cancellation')
+        assert.match(err.message, /timed out/)
+        return true
+      },
+    )
+
+    try {
+      // Hold the tree-kill so a second write can arrive after teardown has started.
+      // Without the capture guard, those bytes would be retained.
+      cancellationHooks.beforeKill = () => new Promise((resolve) => setTimeout(resolve, 200))
+      await assert.rejects(
+        () =>
+          runProcess(
+            process.execPath,
+            [
+              '-e',
+              'process.stdout.write("x".repeat(200000)); setInterval(() => process.stdout.write("y".repeat(200000)), 10)',
+            ],
+            {
+              maxBuffer: 1024,
+              signal: controller.signal,
+            },
+          ),
+        (err: unknown) => {
+          assert.ok(err instanceof Error)
+          assert.notEqual(err.name, 'AbortError', 'a buffer overflow is not a cancellation')
+          assert.match(err.message, /maxBuffer/)
+          assert.ok(err.cause !== undefined && typeof err.cause === 'object' && err.cause !== null)
+          const captured = (err.cause as { stdout?: string }).stdout
+          assert.ok(typeof captured === 'string' && captured.length > 0, 'the overflowing write must be captured')
+          assert.match(captured, /^x+$/)
+          assert.equal(captured.includes('y'), false, 'writes after teardown must not be retained')
+          return true
+        },
+      )
+    } finally {
+      delete cancellationHooks.beforeKill
+    }
+  })
+
+  test('timeoutMs 0 does not time out a successful run, with or without a signal', async () => {
+    // execFile treats a timeout of 0 as no timeout; the signal path must do the same.
+    const expected = { stdout: 'ok', stderr: '', exitCode: 0 }
+    assert.deepEqual(
+      await runProcess(process.execPath, ['-e', 'process.stdout.write("ok")'], { timeoutMs: 0 }),
+      expected,
+    )
+    assert.deepEqual(
+      await runProcess(process.execPath, ['-e', 'process.stdout.write("ok")'], {
+        timeoutMs: 0,
+        signal: new AbortController().signal,
+      }),
+      expected,
+    )
+  })
+
+  test('a non-integer or negative timeoutMs is rejected with or without a signal', async () => {
+    // execFile rejects these as out of range; the signal path must not treat them as "no timer".
+    for (const timeoutMs of [-1, Number.NaN, 1.5]) {
+      await assert.rejects(
+        () => runProcess(process.execPath, ['-e', 'process.stdout.write("ok")'], { timeoutMs }),
+        (err: unknown) => {
+          assert.ok(err instanceof Error)
+          assert.match(err.message, /out of range/)
+          return true
+        },
+      )
+      await assert.rejects(
+        () =>
+          runProcess(process.execPath, ['-e', 'process.stdout.write("ok")'], {
+            timeoutMs,
+            signal: new AbortController().signal,
+          }),
+        (err: unknown) => {
+          assert.ok(err instanceof Error)
+          assert.match(err.message, /out of range/)
+          return true
+        },
+      )
+    }
+  })
+
+  test('abort still cancels when another listener stops immediate propagation', async () => {
+    const loop = await loopback()
+    const holder = holderFixture()
+    const controller = new AbortController()
+    controller.signal.addEventListener('abort', (event) => event.stopImmediatePropagation())
+    try {
+      const run = runProcess(process.execPath, [holder, String(loop.port)], { signal: controller.signal })
+      await within(loop.ready, 15_000, 'the direct child to connect')
+      controller.abort()
+      await assert.rejects(() => within(run, 10_000, 'the suppressed-listener abort'), assertAbort)
+      await within(loop.closed, 10_000, 'the direct child to stop')
+    } finally {
+      controller.abort()
+      loop.close()
+    }
+  })
+
+  test('a completed run ignores a later abort', async () => {
+    const controller = new AbortController()
+    const result = await runProcess(process.execPath, ['-e', 'process.stdout.write("done")'], {
+      signal: controller.signal,
+    })
+    assert.deepEqual(result, { stdout: 'done', stderr: '', exitCode: 0 })
+    controller.abort()
+    // Nothing to observe but the absence of an unhandled rejection or throw; give the abort
+    // listener a turn to fire.
+    await new Promise((resolve) => setImmediate(resolve))
+  })
+})
+
+describe('systemTaskkillPath', () => {
+  test('names the system taskkill under SystemRoot, never a bare command', () => {
+    assert.equal(
+      systemTaskkillPath({ SystemRoot: 'C:\\Windows' } as NodeJS.ProcessEnv),
+      'C:\\Windows\\System32\\taskkill.exe',
+    )
+  })
+
+  test('falls back to C:\\Windows when the environment names no drive-absolute root', () => {
+    assert.equal(systemTaskkillPath({} as NodeJS.ProcessEnv), 'C:\\Windows\\System32\\taskkill.exe')
+    assert.equal(
+      systemTaskkillPath({ SystemRoot: 'not-a-drive-path' } as NodeJS.ProcessEnv),
+      'C:\\Windows\\System32\\taskkill.exe',
     )
   })
 })

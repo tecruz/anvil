@@ -68,18 +68,22 @@ export default Plugin.define({
      * Run the CLI and return its stdout, or the reason it failed.
      *
      * argv plus `--json`, never a shell string: `runProcess` resolves Windows `.cmd` shims
-     * itself and refuses an argument cmd would interpret.
+     * itself and refuses an argument cmd would interpret. The tool call's signal is passed
+     * through, so a cancelled call stops the child instead of orphaning it.
      */
     const runAnvil = async (
       command: string,
       args: string[],
-    ): Promise<{ ok: true; output: string } | { ok: false; output: string }> => {
+      signal: AbortSignal,
+    ): Promise<{ ok: true; output: string } | { ok: false; output: string } | { cancelled: true }> => {
       try {
-        const result = await runProcess('anvil', [command, ...args, '--json'], { cwd: root })
+        const result = await runProcess('anvil', [command, ...args, '--json'], { cwd: root, signal })
         if (result.exitCode === 0) return { ok: true, output: result.stdout }
         const detail = result.stderr.trim() === '' ? result.stdout : result.stderr
         return { ok: false, output: detail.trim() === '' ? `exit code ${result.exitCode}` : detail }
       } catch (err) {
+        // Only an abort is a cancellation. A missing binary or a crash keeps its message.
+        if (err instanceof Error && err.name === 'AbortError') return { cancelled: true }
         return { ok: false, output: err instanceof Error ? err.message : String(err) }
       }
     }
@@ -103,10 +107,11 @@ export default Plugin.define({
           required: [],
           additionalProperties: false,
         },
-        async execute(input) {
+        async execute(input, context) {
           const layer = stringField(input, 'layer')
-          const { ok, output } = await runAnvil('doctor', layer === undefined ? [] : ['--layer', layer])
-          return { content: ok ? output : `anvil doctor failed: ${output}` }
+          const result = await runAnvil('doctor', layer === undefined ? [] : ['--layer', layer], context.signal)
+          if ('cancelled' in result) return { content: 'anvil doctor was cancelled.' }
+          return { content: result.ok ? result.output : `anvil doctor failed: ${result.output}` }
         },
       })
 
@@ -130,14 +135,15 @@ export default Plugin.define({
           required: [],
           additionalProperties: false,
         },
-        async execute(input) {
+        async execute(input, context) {
           const tier = stringField(input, 'tier')
           const limit = numberField(input, 'limit')
           const args: string[] = []
           if (tier !== undefined) args.push('--tier', tier)
           if (limit !== undefined) args.push('--limit', String(limit))
-          const { ok, output } = await runAnvil('plan', args)
-          return { content: ok ? output : `anvil plan failed: ${output}` }
+          const result = await runAnvil('plan', args, context.signal)
+          if ('cancelled' in result) return { content: 'anvil plan was cancelled.' }
+          return { content: result.ok ? result.output : `anvil plan failed: ${result.output}` }
         },
       })
 
@@ -165,9 +171,10 @@ export default Plugin.define({
         description:
           'List every active anvil claim: branch, worktree, uncommitted changes and unpushed commits. Read-only.',
         input: { type: 'object', properties: {}, required: [], additionalProperties: false },
-        async execute() {
-          const { ok, output } = await runAnvil('status', [])
-          return { content: ok ? output : `anvil status failed: ${output}` }
+        async execute(_input, context) {
+          const result = await runAnvil('status', [], context.signal)
+          if ('cancelled' in result) return { content: 'anvil status was cancelled.' }
+          return { content: result.ok ? result.output : `anvil status failed: ${result.output}` }
         },
       })
     })
