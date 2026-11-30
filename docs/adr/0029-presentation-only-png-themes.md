@@ -37,7 +37,9 @@ private local PNG theme selected at startup. Themes remap visuals and display la
   Reject traversal, symlinks and junctions. Require regular files and keep the resolved
   directory and files under the resolved themes root. Check the resolved root, theme
   directory and both files for Git checkout or worktree ancestry, including nested
-  checkouts. See [ADR-0019](0019-approval-authority-is-a-user-owned-store.md) on config home.
+  checkouts. [ADR-0019](0019-approval-authority-is-a-user-owned-store.md) records why
+  `ANVIL_CONFIG_HOME` can point inside a checkout; this ADR defines the theme boundary, not
+  ADR-0019's approval-store rules.
 - `theme.json` has exactly three required keys: `version` (the number `1`), `name`
   (plain display text) and `labels` (an object). Allowed label keys are `presidency`,
   `dressingRoom`, `medical` and `youthAcademy`. Each is optional; omitted labels keep their
