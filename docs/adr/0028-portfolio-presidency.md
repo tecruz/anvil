@@ -76,19 +76,27 @@ single-repo dashboard's repository guard; it does not query the launch directory
   Do not follow symlinks in either path. An unsafe path is unavailable, not empty.
 - **Presidency** and the semantic list always show all three slots. For a validated
   checkout, show read-only plan recommendations in CLI order, or one status card:
-  “no recommendations” if the plan succeeded with none, “plan unavailable” if it failed.
+  “no recommendations” only if a complete plan succeeded with none, “plan unavailable”
+  if it failed. A plan that returns profile warnings (for example a capped file walk or a
+  failed detector) is labelled “partial” in both views, separately from the doctor's
+  audit status; its recommendations are kept, and an empty partial plan is never shown
+  as an unqualified “no recommendations”.
   A slot without a validated checkout shows one status card with its reason. Each card
   names the repo, reason and snapshot timestamp; recommendation cards also show the
   suggestion id and the read command that reproduces it in that checkout. Suggestion
   text, URLs and install hints are recommendations, not commands to run.
 - **Dressing room** shows claims and worktree state from crew status. Before probing a
   claim worktree's state or reading its session metadata, the CLI must verify that the
-  path is still that claim's registered worktree: it belongs to the slot's Git repository
-  and has the claim's branch checked out. Missing or unverified paths show as unavailable.
-  Agents at desks show process alive, not running, or liveness unknown, with a separate
-  orphaned marker when reported. Liveness comes from the PID in the claim registry; a
-  rejected session file makes only the session metadata unavailable, and a missing or
-  unverifiable PID stays “liveness unknown”. Liveness is not activity. Do not
+  path is still that claim's registered worktree: its canonical path exactly matches a
+  registered worktree root of the slot's Git repository, not a subdirectory, and that
+  worktree has the claim's branch checked out. Missing or unverified paths show as
+  unavailable. Agents at desks show process alive, not running, or liveness unknown, with
+  a separate orphaned marker when reported. Liveness comes from the PID in the claim
+  registry: the portfolio CLI accepts only a positive integer PID and reports confirmed
+  presence, confirmed absence or unknown, so a probe error is unknown rather than “not
+  running”. Presence is evidence about the recorded PID, not proof that the original
+  agent still owns it. A rejected session file makes only the session metadata
+  unavailable. Liveness is not activity. Do not
   read OpenCode session storage or show “% used” or “sleeping”; see
   [ADR-0010](0010-cost-is-read-from-the-hosts-ledger.md).
 - **Medical department** admits only repos with a reported doctor grade of D or F.
@@ -144,8 +152,9 @@ single-repo dashboard's repository guard; it does not query the launch directory
   that links into a checkout or worktree, and a lookup inside one that links out.
   Neither alias supplies settings; both show a notice.
 - Test that grades and suggestions match the CLI and that suggestion text, URLs and
-  install hints are not shown as commands. An empty plan and a failed plan show distinct
-  statuses on the board and in the list. A degraded A and a degraded F keep their grades
+  install hints are not shown as commands. An empty complete plan, a failed plan and a
+  partial plan with no suggestions show distinct statuses on the board and in the list.
+  A degraded A and a degraded F keep their grades
   and show “audit incomplete” in both views; only the F appears in Medical.
   Test that both views show “Hosted CI not checked” with no CI query or snapshot field.
 - Reuse [the setup regression](../../packages/cli/test/setup.test.ts) to test that
@@ -157,8 +166,10 @@ single-repo dashboard's repository guard; it does not query the launch directory
   or unverifiable PID stays “liveness unknown”.
 - Test that missing worktrees show as unavailable. Unknown liveness is not “not running”,
   and unqueried CI is not passing. These distinctions survive in text. Test that a claim
-  path reused by an unrelated checkout, or by another branch of the same repository,
-  shows as unavailable without a state probe or a session metadata read.
+  path reused by an unrelated checkout, by another branch of the same repository, or
+  pointing at a subdirectory of the correct worktree shows as unavailable without a state
+  probe or a session metadata read. Test that an invalid PID or a probe error shows
+  “liveness unknown”, not “not running”.
 - [ADR-0007](0007-distribution-git-install.md)'s single-file distribution still applies.
   No new runtime dependencies or native addons. MCP gets a smoke test only, not new tools.
 
