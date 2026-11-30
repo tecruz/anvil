@@ -28,9 +28,10 @@ private local PNG theme selected at startup. Themes remap visuals and display la
   source, license and modifications beside the art, for example in
   `packages/dashboard/art/PROVENANCE.md`.
 - Select the override from `--theme <id>` if the flag is given; otherwise use the `theme`
-  value from the user-global `office.json` allowed by ADR-0028. Validate only the selected
-  value. An unselected malformed file `theme` adds only a notice; do not look up files for
-  an unselected value. Do not scan for themes. Read only
+  value from the user-global `office.json` allowed by ADR-0028. A file `theme` value that
+  is present gets a type and id-syntax check; if it fails, show a notice. Resolve and read
+  theme files only for the selected id, so a syntactically valid, unselected file id whose
+  files are missing produces no notice. Do not scan for themes. Read only
   `${ANVIL_CONFIG_HOME:-~/.anvil}/themes/<id>/{theme.json,office.png}`. The id is 1-32
   characters: lowercase ASCII letters, digits and hyphens, starting with a letter or digit.
   Reject traversal, symlinks and junctions. Require regular files and keep the resolved

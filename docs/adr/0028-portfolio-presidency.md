@@ -81,12 +81,14 @@ single-repo dashboard's repository guard; it does not query the launch directory
   names the repo, reason and snapshot timestamp; recommendation cards also show the
   suggestion id and the read command that reproduces it in that checkout. Suggestion
   text, URLs and install hints are recommendations, not commands to run.
-- **Dressing room** shows claims and worktree state from crew status. The CLI must
-  verify that each claim worktree belongs to the slot's Git repository before probing
-  its state or reading session metadata. Missing or unverified paths show as unavailable.
-  Agents at desks show process alive, not running, or liveness unknown,
-  with a separate orphaned marker when reported. Liveness that depends on rejected session
-  metadata shows as “liveness unknown”. Liveness is not activity. Do not
+- **Dressing room** shows claims and worktree state from crew status. Before probing a
+  claim worktree's state or reading its session metadata, the CLI must verify that the
+  path is still that claim's registered worktree: it belongs to the slot's Git repository
+  and has the claim's branch checked out. Missing or unverified paths show as unavailable.
+  Agents at desks show process alive, not running, or liveness unknown, with a separate
+  orphaned marker when reported. Liveness comes from the PID in the claim registry; a
+  rejected session file makes only the session metadata unavailable, and a missing or
+  unverifiable PID stays “liveness unknown”. Liveness is not activity. Do not
   read OpenCode session storage or show “% used” or “sleeping”; see
   [ADR-0010](0010-cost-is-read-from-the-hosts-ledger.md).
 - **Medical department** admits only repos with a reported doctor grade of D or F.
@@ -105,8 +107,8 @@ single-repo dashboard's repository guard; it does not query the launch directory
   Render the command with shell-appropriate quoting so the root stays one argument. The
   operator runs it, opens the printed startup URL and selects Work. The single-repo
   dashboard must clear the same Git repository-selection environment overrides for its CLI
-  subprocesses, including the Work action runner. This hardens the existing command without
-  changing ADR-0026's actions.
+  subprocesses, including the Work action runner, and for its startup revision probe. This
+  hardens the existing command without changing ADR-0026's actions.
   A clickable cross-listener link is deferred until a later change provides a trusted
   listener-to-root binding; portfolio pages must never embed or forward another
   listener's token or cookie. Accepting this proposed ADR is the maintainer's approval
@@ -134,8 +136,8 @@ single-repo dashboard's repository guard; it does not query the launch directory
   commands or offers a handoff. Test that the hand-off shows a root containing spaces
   separately, labels it “validated at snapshot time” and passes it as one argument in
   the rendered command. Test the hand-off with `--repo` pointing to one checkout and
-  inherited `GIT_DIR` and `GIT_WORK_TREE` pointing to another; both snapshot and action
-  subprocesses must use the `--repo` checkout.
+  inherited `GIT_DIR` and `GIT_WORK_TREE` pointing to another; the startup revision
+  probe, snapshot and action subprocesses must all use the `--repo` checkout.
   Test startup from an unlisted checkout and from outside Git, in both cases with all
   three slots unavailable and no launch-directory repo query.
 - Test per-slot flag precedence and both `office.json` aliases: a lookup outside Git
@@ -150,12 +152,13 @@ single-repo dashboard's repository guard; it does not query the launch directory
   portfolio reads do not run a configured clean filter. In both views, test that a failed
   status probe shows an unknown uncommitted count and a corrupt claim registry shows as
   unavailable. Test that neither state reader follows symlinks in the file or parent path
-  or accepts non-regular files: the registry shows as unavailable, and liveness that depends
-  on rejected session metadata shows as “liveness unknown”.
+  or accepts non-regular files: the registry shows as unavailable and session metadata as
+  unavailable, while a verified PID result survives a rejected session file and a missing
+  or unverifiable PID stays “liveness unknown”.
 - Test that missing worktrees show as unavailable. Unknown liveness is not “not running”,
   and unqueried CI is not passing. These distinctions survive in text. Test that a claim
-  path reused by an unrelated checkout shows as unavailable without a state probe or a
-  session metadata read.
+  path reused by an unrelated checkout, or by another branch of the same repository,
+  shows as unavailable without a state probe or a session metadata read.
 - [ADR-0007](0007-distribution-git-install.md)'s single-file distribution still applies.
   No new runtime dependencies or native addons. MCP gets a smoke test only, not new tools.
 
