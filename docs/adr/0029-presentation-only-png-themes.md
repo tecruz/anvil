@@ -3,7 +3,8 @@
 - Status: proposed
 - Date: 2026-11-30
 - Companion to [ADR-0028](0028-portfolio-presidency.md)
-- Amends [ADR-0025](0025-local-dashboard.md) for one image asset and the `img-src` exception
+- Amends [ADR-0025](0025-local-dashboard.md) for one image route and an `img-src` exception,
+  both limited to the portfolio listener
 - Milestone: Office MVP (#112)
 
 ## Context
@@ -12,8 +13,9 @@ The isometric office needs a small atlas for its rooms and desks. The public rep
 cannot ship someone else's club identity. Operators can choose local art, but a skin
 must not change what the board knows or does.
 
-ADR-0025 fixes the loopback routes and sends `img-src 'none'`. The atlas needs one
-narrow exception, not a general-purpose asset server.
+ADR-0025 requires a strict CSP. The current policy in
+[`packages/dashboard/src/server.ts`](../../packages/dashboard/src/server.ts) sets
+`img-src 'none'`. The atlas needs one narrow exception, not a general-purpose asset server.
 
 ## Decision
 
@@ -25,7 +27,7 @@ private local PNG theme selected at startup. Themes remap visuals and display la
   club names, crests or trademarks, or look-alike colours or kits. Record the author,
   source, license and modifications beside the art, for example in
   `packages/dashboard/art/PROVENANCE.md`.
-- Select an override with `--theme <id>` or the unmerged global config allowed by
+- Select an override with `--theme <id>` or the user-global `office.json` allowed by
   ADR-0028; the flag wins. Do not scan for themes. Read only
   `${ANVIL_CONFIG_HOME:-~/.anvil}/themes/<id>/{theme.json,office.png}`. The id is a
   bounded plain token, not a path. Reject traversal, symlinks and junctions. Require
@@ -40,19 +42,21 @@ private local PNG theme selected at startup. Themes remap visuals and display la
   wrong types and markup. Render display text as text, never markup. Accept no SVG,
   HTML, JavaScript, CSS, fonts or URLs from a theme.
 - Cap `theme.json` at 16 KiB and `office.png` at 2 MiB. Require a PNG signature and
-  valid IHDR, at most 4096 pixels per dimension and 8 megapixels total. Tests pin
-  these limits; tightening is allowed, loosening requires an amendment. The application
-  owns the tile layout and documents it with the default atlas.
+  valid IHDR, at most 4096 pixels per dimension and 8 megapixels total. At startup
+  the server checks that the IHDR dimensions cover the tile layout and rejects an
+  undersized atlas. The application owns the tile layout and documents it with the
+  default atlas. Tests pin these limits; tightening is allowed, loosening requires
+  an amendment.
 - A theme cannot change repositories, evidence, room assignments, status meanings,
   routes, action availability or targets, confirmation copy, or CLI argv. Labels
   are presentation metadata in the authenticated portfolio snapshot, not repo facts
   or a separate manifest route.
-- If startup validation rejects a selected override, including missing files, show
-  a visible notice and use the full default theme. The browser uses override labels
-  only after the PNG decodes and its natural dimensions cover the tile layout. If
-  decoding fails or the image is too small, use default labels, hide the office art
-  and show a visible notice. The semantic list carries all facts. Default art returns
-  on the next start without an override.
+- If startup validation rejects a selected override, including missing files or an
+  undersized atlas, show a visible notice and use the full default theme. The browser
+  applies override labels only after successful PNG decode. Only a browser-side decode
+  failure of an atlas that passed startup checks uses the text-only fallback: default
+  labels, hidden art and a visible notice. This is a narrow exception to #112's
+  default-theme fallback because the fixed route serves only the startup-selected bytes.
 - Only portfolio responses use `img-src 'self'`; single-repo listeners keep
   `img-src 'none'`. Other CSP directives stay unchanged. The sole image route is
   `GET/HEAD /assets/office.png`, with the same token or session cookie and Host checks
@@ -65,23 +69,25 @@ private local PNG theme selected at startup. Themes remap visuals and display la
   [ADR-0007](0007-distribution-git-install.md); the registry package `@anvil-workflows/cli`
   ships `dist/cli.js` with the staged `README.md` and `LICENSE` per
   [ADR-0012](0012-versioned-prebuilt-distribution.md) and
-  [ADR-0023](0023-npm-package-name-is-anvil-workflows.md). Put attribution and notices
-  in files both artifacts ship. No package allowlist or workflow changes, new runtime
+  [ADR-0023](0023-npm-package-name-is-anvil-workflows.md). Cap the bundled default atlas
+  at 256 KiB of PNG bytes and check that budget in the existing build bundle-size report.
+  Tightening is allowed; loosening requires an amendment. Put attribution and notices in
+  files both artifacts ship. No package allowlist or workflow changes, new runtime
   dependencies or native addons.
 - Private themes stay local. Never commit or publish them, include them in fixtures
   or screenshots, or pack their files or bytes into either artifact.
 
 ## Consequences
 
-- The semantic list works without images and stays keyboard-reachable. With either
-  theme, contrast and visible focus must hold, the layout must work at 200% zoom, and
-  no fact may depend on colour, hover or animation alone.
+- The semantic list carries all facts without images and stays keyboard-reachable. With
+  either theme, contrast and visible focus must hold, the layout must work at 200% zoom,
+  and no fact may depend on colour, hover or animation alone.
 - Use an injected `ANVIL_CONFIG_HOME` and synthetic skins. Startup rejection tests
-  cover traversal, links, nested checkouts, byte and image limits, non-PNG bytes,
-  unknown keys and markup; expect a notice and default art and labels. Browser tests
-  cover a broken payload with a valid PNG header and a valid but undersized PNG;
-  expect a notice, default labels, hidden art and all facts in the list. Restart
-  without the override to verify default art returns.
+  cover traversal, links, nested checkouts, byte and image limits, undersized atlases,
+  non-PNG bytes, unknown keys and markup; expect a notice and default art and labels.
+  Browser tests use a broken PNG payload that passes startup checks; expect a notice,
+  default labels, hidden art and all facts in the list. Restart without the override
+  to verify default art returns.
 - A valid synthetic skin changes only art and labels; evidence, actions, confirmation
   copy and argv stay identical. HTTP tests pin the exact CSP, including `img-src 'self'`
   on portfolio responses and `img-src 'none'` on single-repo responses. Both asset

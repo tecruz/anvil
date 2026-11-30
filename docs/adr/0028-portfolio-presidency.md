@@ -19,38 +19,45 @@ does not require a GitHub inventory, a live agent monitor, or a way to retarget 
 ## Decision
 
 **Add an opt-in, view-only portfolio whose home is the Presidency board: what I need to
-do next.** The single-repo dashboard remains the default.
+do next.** Opt in with a dashboard startup flag; the single-repo dashboard remains the
+default.
 
 - The MVP has three fixed GitHub slots, in board order: `tecruz/anvil`,
-  `tecruz/CountryTracker` and `tecruz/cannon-clash`. The operator names one checkout
-  root per slot at startup. Pin each available checkout's canonical root at startup.
-  At startup and before every snapshot load, use local Git metadata to verify that
-  the Git top-level matches the pinned root and the configured `origin` URL matches
-  the slot's GitHub host, owner and repo. On mismatch, show “identity mismatch”, run
-  no snapshot commands and offer no handoff command for that slot. Missing checkouts
-  show as unavailable without blocking startup or hiding the others. Do not scan
-  siblings, enumerate GitHub or clone.
-- Slot roots and theme id come from startup flags or unmerged user-global config.
-  Youth academy marks come only from user-global config read at startup. No office
-  settings come from repo config, merged config or HTTP. Use the global config file
-  for office settings only if both its lookup and resolved paths have no symlink
-  components and lie outside every Git checkout and worktree. Otherwise ignore it
-  for office settings and show a visible notice.
+  `tecruz/CountryTracker` and `tecruz/cannon-clash`. Each configured root must be the
+  canonical main worktree, not a linked worktree. Pin each available root at startup.
+  At startup and before every snapshot load, use local Git metadata to verify that the
+  Git top-level and main worktree root both match the pinned root and that the configured
+  `origin` URL matches the slot's GitHub host, owner and repo. Show a top-level or origin
+  mismatch as “identity mismatch”. Missing checkouts and linked worktrees show as
+  unavailable with a reason; do not redirect a linked worktree to its main root. An
+  unvalidated slot runs no snapshot commands and offers no handoff. Do not scan siblings,
+  enumerate GitHub or clone.
+- Only the office reads the separate, closed-schema
+  `${ANVIL_CONFIG_HOME:-~/.anvil}/office.json` at startup. It holds slot roots, a theme id
+  and Youth academy marks. The existing config parser and its consumers stay unchanged;
+  no repo-local or merged config or HTTP input supplies office settings. A per-slot
+  startup flag overrides that slot's file entry; a slot with no root from either source
+  shows a “not configured” status card. Youth academy marks come only from this file.
+  Both the lookup and resolved paths to `office.json` must have no symlink components
+  and lie outside every Git checkout and worktree. Otherwise ignore the file and show a
+  visible notice.
 - The portfolio listener serves `/`, `/api/snapshot`, `/app.js` and `/app.css` with GET
   and HEAD only, plus the fixed image route in [ADR-0029](0029-presentation-only-png-themes.md).
   It follows ADR-0025's loopback, token, session cookie, Host and CSP rules, apart from
   ADR-0029's image exception. It accepts no POST and exposes neither `/api/brief` nor
   `/api/action`. No instruction or chat box in the MVP; see #114 and future ADR-0030.
 - Repository facts come only from `anvil doctor --json`, `anvil plan --offline --json`
-  and `anvil crew status --json`, run in the validated checkout. Show source failures
+  and `anvil crew status --json`. Crew status resolves the claim registry from the main
+  worktree, so all three sources run in the same validated root. Show source failures
   beside successful results. Timestamp the snapshot and refresh it on demand; it is not
   live state.
-- **Presidency** shows each available slot's plan suggestions as read-only
-  recommendations, in CLI order within the repo. An unavailable or mismatched slot
-  shows one status card instead. Each card names the repo, reason and snapshot
-  timestamp; recommendation cards also show the suggestion id and the read command
-  that reproduces the suggestion in that checkout. Suggestion text, URLs and install
-  hints are recommendations, not commands to run.
+- **Presidency** and the semantic list always show all three slots. For a validated
+  checkout, show read-only plan recommendations in CLI order, or one status card:
+  “no recommendations” if the plan succeeded with none, “plan unavailable” if it failed.
+  A slot without a validated checkout shows one status card with its reason. Each card
+  names the repo, reason and snapshot timestamp; recommendation cards also show the
+  suggestion id and the read command that reproduces it in that checkout. Suggestion
+  text, URLs and install hints are recommendations, not commands to run.
 - **Dressing room** shows claims and worktree state from crew status. A missing
   worktree is unavailable. Never show a zero uncommitted count as verified “clean”;
   a clean verdict waits until the CLI distinguishes a failed status probe from a
@@ -68,15 +75,15 @@ do next.** The single-repo dashboard remains the default.
   [ADR-0027](0027-3d-comparison-postponed.md). A semantic list carries the same cards,
   rooms, statuses and evidence without images. Rooms and cards are keyboard-reachable;
   nothing depends on colour, hover or animation alone.
-- Available checkout cards show `anvil dashboard --repo <root>` for the validated root.
-  The operator runs it, opens the ordinary single-repo dashboard's token-bearing startup
-  URL, and selects Work. Portfolio pages never embed or forward another listener's
-  token or cookie. A clickable cross-listener deep link needs a trusted listener-to-root
-  binding and is deferred, deliberately narrowing #112's “deep-link” wording pending
-  maintainer approval. Claim, Verify and Ship in Work remain unchanged under
-  [ADR-0026](0026-dashboard-gated-actions.md).
-- **No portfolio actions in the MVP.** A later ADR for office-initiated or office-targeted
-  Claim, Verify or Ship must keep destination resolution and enforcement in the CLI.
+- The MVP meets #112's Work hand-off by showing `anvil dashboard --repo <root>` for each
+  validated root; the operator runs it, opens the printed startup URL and selects Work.
+  A clickable cross-listener link is deferred until a later change provides a trusted
+  listener-to-root binding; portfolio pages must never embed or forward another
+  listener's token or cookie. Accepting this proposed ADR is the maintainer's approval
+  of that narrowing.
+- **No portfolio actions in the MVP.** Claim, Verify and Ship stay in single-repo Work
+  under [ADR-0026](0026-dashboard-gated-actions.md). A later ADR for office-initiated or
+  office-targeted actions must keep destination resolution and enforcement in the CLI.
   Portfolio Ship may update tickets only in the three named repos, including comments,
   transitions and PR auto-close directives. The CLI must pin effective push and PR
   destinations to the slot's repo and refuse on mismatch or uncertainty. The ticket
@@ -87,15 +94,17 @@ do next.** The single-repo dashboard remains the default.
 - Loading or refreshing the board never claims, verifies, ships or starts an agent.
   Test that portfolio credentials alone cannot authorize requests on any other dashboard
   listener.
-- Fixtures produce a deterministic board, leave a fourth sibling unqueried, and keep
-  missing slots visible. Test an unrelated checkout and a checkout whose origin changes
-  to another repo after startup: each shows “identity mismatch” with no snapshot commands
-  or handoff for that slot.
-- Test both config aliases: a lookup outside Git that links into a checkout or worktree,
-  and a lookup inside one that links out. Neither supplies office settings; both show a notice.
-- Test that grades and suggestions match the CLI and that suggestion text, URLs and install
-  hints are not shown as commands. A degraded A and a degraded F both keep their grades and
-  show “audit incomplete” in the office and list; only the F appears in Medical.
+- Fixtures produce a deterministic board and leave a fourth sibling unqueried. Test
+  that missing, unconfigured and linked-worktree slots stay visible with their reasons.
+  An unrelated checkout or an origin changed to another repo after startup shows
+  “identity mismatch”. No unvalidated slot runs snapshot commands or offers a handoff.
+- Test per-slot flag precedence and both `office.json` aliases: a lookup outside Git
+  that links into a checkout or worktree, and a lookup inside one that links out.
+  Neither alias supplies settings; both show a notice.
+- Test that grades and suggestions match the CLI and that suggestion text, URLs and
+  install hints are not shown as commands. An empty plan and a failed plan show distinct
+  statuses on the board and in the list. A degraded A and a degraded F keep their grades
+  and show “audit incomplete” in both views; only the F appears in Medical.
 - Test that missing worktrees show as unavailable and a failed status probe's zero
   does not show as clean. Unknown liveness is not “not running”, and unqueried CI is
   not passing. These distinctions survive in text.
