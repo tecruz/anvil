@@ -64,7 +64,11 @@ single-repo dashboard's repository guard; it does not query the launch directory
   results. Timestamp the snapshot and refresh it on demand; it is not live state.
 - Every repository read in portfolio mode, including validation, is helper-free (no
   configured filters, fsmonitor, hooks or other repo-configured helpers), no-fetch and
-  no-write. Any value that cannot be sampled or verified that way shows as unknown or
+  no-write, and stays within the validated checkout or a separately verified claim
+  worktree: it does not descend into nested checkouts or follow links outside them. A
+  failed in-scope read, such as an unreadable directory the profile walker skips today,
+  must surface as a plan warning and a doctor degradation rather than be silently
+  omitted. Any value that cannot be sampled or verified that way shows as unknown or
   unavailable, never as zero, an empty list or “no claims”. A failed status probe gives
   an unknown uncommitted count; an unreadable or corrupt claim registry is unavailable.
   The current CLI turns these failures into empty results in
@@ -87,12 +91,14 @@ single-repo dashboard's repository guard; it does not query the launch directory
   suggestion id and the read command that reproduces it in that checkout. Suggestion
   text, URLs and install hints are recommendations, not commands to run.
 - **Dressing room** shows claims and worktree state from crew status. Before probing a
-  claim worktree's state or reading its session metadata, the CLI must verify that the
-  path is still that claim's registered worktree: its canonical path exactly matches a
+  claim worktree's state or reading its session metadata, the CLI must verify current
+  membership: its canonical path exactly matches a
   registered worktree root of the slot's Git repository, not a subdirectory; a check run
   from that directory finds that its actual Git top-level is that path and its common Git
-  directory is the slot's; and that worktree has the claim's branch checked out. Missing or unverified paths show as
-  unavailable. Agents at desks show process alive, not running, or liveness unknown, with
+  directory is the slot's; and that worktree has the claim's branch checked out. The
+  registry has no stable worktree instance id, so a worktree recreated at the same path on
+  the same branch of the same repository passes by design. Missing or unverified paths
+  show as unavailable. Agents at desks show process alive, not running, or liveness unknown, with
   a separate orphaned marker when reported. Liveness comes from the PID in the claim
   registry: the portfolio CLI validates the whole value, including the legacy decimal
   string ADR-0010 preserves, as a decimal PID within the supported range, treats any
@@ -103,15 +109,17 @@ single-repo dashboard's repository guard; it does not query the launch directory
   unavailable. Liveness is not activity. Do not
   read OpenCode session storage or show “% used” or “sleeping”; see
   [ADR-0010](0010-cost-is-read-from-the-hosts-ledger.md).
-- **Medical department** admits only repos with a reported doctor grade of D or F.
+- Every slot shows its reported doctor grade, or an explicit unavailable state, in both
+  the office and the semantic list. **Medical department** admits only repos with a
+  reported doctor grade of D or F.
   Any non-empty degraded report adds an “audit incomplete” marker in the office and
   semantic list without changing the grade or room membership. Always show a static
   “Hosted CI not checked” label in both the office and the semantic list, with no CI
   query or snapshot field. Hosted CI evidence needs a later ADR with an official read command.
 - **Youth academy** shows only repos explicitly marked new. It never runs a
   new-project command or clones anything.
-- The office is **isometric 2D only**, with no WebGL, per
-  [ADR-0027](0027-3d-comparison-postponed.md). A semantic list carries the same cards,
+- This ADR chooses **isometric 2D only** for the office, with no WebGL;
+  [ADR-0027](0027-3d-comparison-postponed.md)'s 3D deferral stays in force. A semantic list carries the same cards,
   rooms, statuses and evidence without images. Rooms and cards are keyboard-reachable;
   nothing depends on colour, hover or animation alone.
 - The MVP meets #112's Work hand-off by showing each validated root, labeled
@@ -161,6 +169,10 @@ single-repo dashboard's repository guard; it does not query the launch directory
   A degraded A and a degraded F keep their grades
   and show “audit incomplete” in both views; only the F appears in Medical.
   Test that both views show “Hosted CI not checked” with no CI query or snapshot field.
+- Test that a nested checkout inside a slot and a link from a slot into the fourth
+  sibling supply no evidence, and that an unreadable directory makes the plan partial and
+  the audit incomplete instead of yielding “no recommendations” or a complete audit.
+  Test that A, B and C grades appear for their slots in both views.
 - Reuse [the setup regression](../../packages/cli/test/setup.test.ts) to test that
   portfolio reads do not run a configured clean filter. In both views, test that a failed
   status probe shows an unknown uncommitted count and a corrupt claim registry shows as
@@ -171,8 +183,8 @@ single-repo dashboard's repository guard; it does not query the launch directory
 - Test that missing worktrees show as unavailable. Unknown liveness is not “not running”,
   and unqueried CI is not passing. These distinctions survive in text. Test that a claim
   path reused by an unrelated checkout, by another branch of the same repository, or
-  pointing at a subdirectory of the correct worktree, or replaced by another checkout on
-  the same branch name, shows as unavailable without a state
+  pointing at a subdirectory of the correct worktree, or replaced by a checkout of a
+  different repository on the same branch name, shows as unavailable without a state
   probe or a session metadata read. Test that an invalid or numeric-prefix PID, or a
   probe error, shows
   “liveness unknown”, not “not running”.
