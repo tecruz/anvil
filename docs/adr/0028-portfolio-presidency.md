@@ -77,8 +77,9 @@ single-repo dashboard's repository guard; it does not query the launch directory
 - **Presidency** and the semantic list always show all three slots. For a validated
   checkout, show read-only plan recommendations in CLI order, or one status card:
   “no recommendations” only if a complete plan succeeded with none, “plan unavailable”
-  if it failed. A plan that returns profile warnings (for example a capped file walk or a
-  failed detector) is labelled “partial” in both views, separately from the doctor's
+  if it failed. Because `plan --json` reports profile, playbook and discovery warnings in
+  one untyped `warnings` array, any non-empty `warnings` array marks the plan “partial” in
+  both views, separately from the doctor's
   audit status; its recommendations are kept, and an empty partial plan is never shown
   as an unqualified “no recommendations”.
   A slot without a validated checkout shows one status card with its reason. Each card
@@ -88,11 +89,14 @@ single-repo dashboard's repository guard; it does not query the launch directory
 - **Dressing room** shows claims and worktree state from crew status. Before probing a
   claim worktree's state or reading its session metadata, the CLI must verify that the
   path is still that claim's registered worktree: its canonical path exactly matches a
-  registered worktree root of the slot's Git repository, not a subdirectory, and that
-  worktree has the claim's branch checked out. Missing or unverified paths show as
+  registered worktree root of the slot's Git repository, not a subdirectory; a check run
+  from that directory finds that its actual Git top-level is that path and its common Git
+  directory is the slot's; and that worktree has the claim's branch checked out. Missing or unverified paths show as
   unavailable. Agents at desks show process alive, not running, or liveness unknown, with
   a separate orphaned marker when reported. Liveness comes from the PID in the claim
-  registry: the portfolio CLI accepts only a positive integer PID and reports confirmed
+  registry: the portfolio CLI validates the whole value, including the legacy decimal
+  string ADR-0010 preserves, as a decimal PID within the supported range, treats any
+  malformed value as “liveness unknown”, and reports confirmed
   presence, confirmed absence or unknown, so a probe error is unknown rather than “not
   running”. Presence is evidence about the recorded PID, not proof that the original
   agent still owns it. A rejected session file makes only the session metadata
@@ -153,7 +157,7 @@ single-repo dashboard's repository guard; it does not query the launch directory
   Neither alias supplies settings; both show a notice.
 - Test that grades and suggestions match the CLI and that suggestion text, URLs and
   install hints are not shown as commands. An empty complete plan, a failed plan and a
-  partial plan with no suggestions show distinct statuses on the board and in the list.
+  partial plan (any non-empty `warnings`) with no suggestions show distinct statuses on the board and in the list.
   A degraded A and a degraded F keep their grades
   and show “audit incomplete” in both views; only the F appears in Medical.
   Test that both views show “Hosted CI not checked” with no CI query or snapshot field.
@@ -167,8 +171,10 @@ single-repo dashboard's repository guard; it does not query the launch directory
 - Test that missing worktrees show as unavailable. Unknown liveness is not “not running”,
   and unqueried CI is not passing. These distinctions survive in text. Test that a claim
   path reused by an unrelated checkout, by another branch of the same repository, or
-  pointing at a subdirectory of the correct worktree shows as unavailable without a state
-  probe or a session metadata read. Test that an invalid PID or a probe error shows
+  pointing at a subdirectory of the correct worktree, or replaced by another checkout on
+  the same branch name, shows as unavailable without a state
+  probe or a session metadata read. Test that an invalid or numeric-prefix PID, or a
+  probe error, shows
   “liveness unknown”, not “not running”.
 - [ADR-0007](0007-distribution-git-install.md)'s single-file distribution still applies.
   No new runtime dependencies or native addons. MCP gets a smoke test only, not new tools.
