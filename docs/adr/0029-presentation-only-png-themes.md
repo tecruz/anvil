@@ -57,10 +57,11 @@ private local PNG theme selected at startup. Themes remap visuals and display la
   or rejected theme id selected from `office.json` gets the same fallback without
   discarding valid slot roots or Youth academy marks. Reject the whole file only for
   an unsafe `office.json` path or an unreadable or invalid document. The browser
-  applies override labels only after successful PNG decode. Only a browser-side decode
-  failure of an atlas that passed startup checks uses the text-only fallback: default
-  labels, hidden art and a visible notice. This is a narrow exception to #112's
-  default-theme fallback because the fixed route serves only the startup-selected bytes.
+  applies override labels only after successful PNG decode. A browser-side asset load
+  or decode failure, including an HTTP error such as an authorization failure, uses one
+  text-only fallback: canonical labels, no art, a visible notice and a complete semantic
+  list. This is a narrow exception to #112's default-theme fallback because the fixed
+  route serves only the startup-selected bytes.
 - Only portfolio responses use `img-src 'self'`; single-repo listeners keep
   `img-src 'none'`. Other CSP directives stay unchanged. The sole image route is
   `GET/HEAD /assets/office.png`, with the same token or session cookie and Host checks
@@ -92,9 +93,9 @@ private local PNG theme selected at startup. Themes remap visuals and display la
   cover traversal, links, nested checkouts, byte and image limits, undersized atlases,
   non-PNG bytes, unknown keys, markup, blank or whitespace-only labels and control
   characters; expect a notice and default art and labels.
-  Browser tests use a broken PNG payload that passes startup checks; expect a notice,
-  default labels, hidden art and all facts in the list. Restart without the override
-  to verify default art returns.
+  Browser tests cover an asset authorization error and a broken PNG payload that passes
+  startup checks; in both cases expect a notice, canonical labels, no art and all facts
+  in the list. Restart without the override to verify default art returns.
 - A valid synthetic skin changes only art and labels; evidence, actions, confirmation
   copy and argv stay identical. HTTP tests pin the exact CSP, including `img-src 'self'`
   on portfolio responses and `img-src 'none'` on single-repo responses. Both asset
