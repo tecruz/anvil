@@ -39,7 +39,8 @@ private local PNG theme selected at startup. Themes remap visuals and display la
   (plain display text) and `labels` (an object). Allowed label keys are `presidency`,
   `dressingRoom`, `medical` and `youthAcademy`. Each is optional and takes plain text
   of at most 40 characters; omitted labels keep their defaults. Reject unknown keys,
-  wrong types and markup. Render display text as text, never markup. Accept no SVG,
+  wrong types and markup. Reject blank or whitespace-only labels and control characters.
+  Render display text as text, never markup. Accept no SVG,
   HTML, JavaScript, CSS, fonts or URLs from a theme.
 - Cap `theme.json` at 16 KiB and `office.png` at 2 MiB. Require a PNG signature and
   valid IHDR, at most 4096 pixels per dimension and 8 megapixels total. At startup
@@ -50,9 +51,12 @@ private local PNG theme selected at startup. Themes remap visuals and display la
 - A theme cannot change repositories, evidence, room assignments, status meanings,
   routes, action availability or targets, confirmation copy, or CLI argv. Labels
   are presentation metadata in the authenticated portfolio snapshot, not repo facts
-  or a separate manifest route.
+  or a separate manifest route. The semantic list keeps canonical room names.
 - If startup validation rejects a selected override, including missing files or an
-  undersized atlas, show a visible notice and use the full default theme. The browser
+  undersized atlas, show a visible notice and use the full default theme. An invalid
+  or rejected theme id selected from `office.json` gets the same fallback without
+  discarding valid slot roots or Youth academy marks. Reject the whole file only for
+  an unsafe `office.json` path or an unreadable or invalid document. The browser
   applies override labels only after successful PNG decode. Only a browser-side decode
   failure of an atlas that passed startup checks uses the text-only fallback: default
   labels, hidden art and a visible notice. This is a narrow exception to #112's
@@ -81,10 +85,13 @@ private local PNG theme selected at startup. Themes remap visuals and display la
 
 - The semantic list carries all facts without images and stays keyboard-reachable. With
   either theme, contrast and visible focus must hold, the layout must work at 200% zoom,
-  and no fact may depend on colour, hover or animation alone.
+  and no fact may depend on colour, hover or animation alone. Test that valid overrides
+  leave every control with a visible or accessible name and keep canonical room names
+  in the list.
 - Use an injected `ANVIL_CONFIG_HOME` and synthetic skins. Startup rejection tests
   cover traversal, links, nested checkouts, byte and image limits, undersized atlases,
-  non-PNG bytes, unknown keys and markup; expect a notice and default art and labels.
+  non-PNG bytes, unknown keys, markup, blank or whitespace-only labels and control
+  characters; expect a notice and default art and labels.
   Browser tests use a broken PNG payload that passes startup checks; expect a notice,
   default labels, hidden art and all facts in the list. Restart without the override
   to verify default art returns.

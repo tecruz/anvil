@@ -20,7 +20,8 @@ does not require a GitHub inventory, a live agent monitor, or a way to retarget 
 
 **Add an opt-in, view-only portfolio whose home is the Presidency board: what I need to
 do next.** Opt in with a dashboard startup flag; the single-repo dashboard remains the
-default.
+default. Portfolio mode skips the CLI's launch-directory repo discovery and the
+single-repo dashboard's repository guard; it does not query the launch directory for a repo.
 
 - The MVP has three fixed GitHub slots, in board order: `tecruz/anvil`,
   `tecruz/CountryTracker` and `tecruz/cannon-clash`. Each configured root must be the
@@ -39,8 +40,10 @@ default.
   startup flag overrides that slot's file entry; a slot with no root from either source
   shows a “not configured” status card. Youth academy marks come only from this file.
   Both the lookup and resolved paths to `office.json` must have no symlink components
-  and lie outside every Git checkout and worktree. Otherwise ignore the file and show a
-  visible notice.
+  and lie outside every Git checkout and worktree. Reject the whole file with a visible
+  notice only for an unsafe file path or an unreadable or invalid document. An invalid
+  or rejected theme id selected from the file is a field-level failure: show a notice
+  and use the default theme without discarding valid slot roots or Youth academy marks.
 - The portfolio listener serves `/`, `/api/snapshot`, `/app.js` and `/app.css` with GET
   and HEAD only, plus the fixed image route in [ADR-0029](0029-presentation-only-png-themes.md).
   It follows ADR-0025's loopback, token, session cookie, Host and CSP rules, apart from
@@ -58,17 +61,20 @@ default.
   names the repo, reason and snapshot timestamp; recommendation cards also show the
   suggestion id and the read command that reproduces it in that checkout. Suggestion
   text, URLs and install hints are recommendations, not commands to run.
-- **Dressing room** shows claims and worktree state from crew status. A missing
-  worktree is unavailable. Never show a zero uncommitted count as verified “clean”;
-  a clean verdict waits until the CLI distinguishes a failed status probe from a
-  real zero. Agents at desks show process alive, not running, or liveness unknown,
+- **Dressing room** shows claims and worktree state from crew status. The CLI must
+  verify that each claim worktree belongs to the slot's Git repository before probing
+  its state or reading session metadata. Missing or unverified paths show as unavailable.
+  Never show a zero uncommitted count as verified “clean”; a clean verdict waits until
+  the CLI distinguishes a failed status probe from a real zero.
+  Agents at desks show process alive, not running, or liveness unknown,
   with a separate orphaned marker when reported. Liveness is not activity. Do not
   read OpenCode session storage or show “% used” or “sleeping”; see
   [ADR-0010](0010-cost-is-read-from-the-hosts-ledger.md).
 - **Medical department** admits only repos with a reported doctor grade of D or F.
   Any non-empty degraded report adds an “audit incomplete” marker in the office and
-  semantic list without changing the grade or room membership. Hosted CI is not
-  queried or included; it needs a later ADR with an official read command.
+  semantic list without changing the grade or room membership. Always show a static
+  “Hosted CI not checked” label in both the office and the semantic list, with no CI
+  query or snapshot field. Hosted CI evidence needs a later ADR with an official read command.
 - **Youth academy** shows only repos explicitly marked new. It never runs a
   new-project command or clones anything.
 - The office is **isometric 2D only**, with no WebGL, per
@@ -98,16 +104,22 @@ default.
   that missing, unconfigured and linked-worktree slots stay visible with their reasons.
   An unrelated checkout or an origin changed to another repo after startup shows
   “identity mismatch”. No unvalidated slot runs snapshot commands or offers a handoff.
+  Test startup from an unlisted checkout and from outside Git, in both cases with all
+  three slots unavailable and no launch-directory repo query.
 - Test per-slot flag precedence and both `office.json` aliases: a lookup outside Git
   that links into a checkout or worktree, and a lookup inside one that links out.
-  Neither alias supplies settings; both show a notice.
+  Neither alias supplies settings; both show a notice. Test that an invalid or rejected
+  theme id shows a notice and the default theme without losing valid slot roots or
+  Youth academy marks.
 - Test that grades and suggestions match the CLI and that suggestion text, URLs and
   install hints are not shown as commands. An empty plan and a failed plan show distinct
   statuses on the board and in the list. A degraded A and a degraded F keep their grades
   and show “audit incomplete” in both views; only the F appears in Medical.
+  Test that both views show “Hosted CI not checked” with no CI query or snapshot field.
 - Test that missing worktrees show as unavailable and a failed status probe's zero
   does not show as clean. Unknown liveness is not “not running”, and unqueried CI is
-  not passing. These distinctions survive in text.
+  not passing. These distinctions survive in text. Test that a claim path reused by an
+  unrelated checkout shows as unavailable without a state probe or a session metadata read.
 - [ADR-0007](0007-distribution-git-install.md)'s single-file distribution still applies.
   No new runtime dependencies or native addons. MCP gets a smoke test only, not new tools.
 
