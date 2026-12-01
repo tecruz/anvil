@@ -79,8 +79,10 @@ private local PNG theme selected at startup. Themes remap visuals and display la
   ships `dist/cli.js` with the staged `README.md` and `LICENSE` per
   [ADR-0012](0012-versioned-prebuilt-distribution.md) and
   [ADR-0023](0023-npm-package-name-is-anvil-workflows.md). Cap the bundled default atlas
-  at 256 KiB of PNG bytes. The build reports the atlas's own byte count beside the existing
-  aggregate bundle size and fails when the atlas exceeds that budget.
+  at 48 KiB of PNG bytes, in line with a compact pixel spritesheet in the low tens of
+  kilobytes. The build reports the atlas's own byte count beside the existing aggregate
+  bundle size and fails when the atlas exceeds that budget, and a test checks the bundled
+  PNG's byte count.
   Tightening is allowed; loosening requires an amendment. Put attribution and notices in
   files both artifacts ship. No package allowlist or workflow changes, new runtime
   dependencies or native addons.
