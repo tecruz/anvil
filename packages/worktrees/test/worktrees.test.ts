@@ -1351,7 +1351,9 @@ describe('claims', () => {
 
   test('a missing claim registry is a verified empty registry', async () => {
     const repo = makeRepo()
+    assert.equal(existsSync(join(repo, '.anvil')), false)
     assert.deepEqual(readClaims(repo), { schemaVersion: 1, claims: [] })
+    assert.equal(existsSync(join(repo, '.anvil')), false, 'a missing .anvil stays missing')
   })
 
   test('a corrupt claims file is an error, not an empty registry', async () => {

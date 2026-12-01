@@ -295,7 +295,14 @@ export function readClaims(repoRoot: string): ClaimRegistry {
   const path = claimsPath(repoRoot)
   const stateDir = join(repoRoot, '.anvil')
   const dirStat = lstatSync(stateDir, { throwIfNoEntry: false })
-  if (dirStat === undefined) return { schemaVersion: 1, claims: [] }
+  if (dirStat === undefined) {
+    // A missing directory is a verified-empty registry only if it is still absent at the
+    // second check. If `.anvil` appears in between, including as a symlink, fail closed
+    // rather than report "no claims".
+    const again = lstatSync(stateDir, { throwIfNoEntry: false })
+    if (again !== undefined) throw unsafeStateDirectory(stateDir)
+    return { schemaVersion: 1, claims: [] }
+  }
   if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) throw unsafeStateDirectory(stateDir)
   const expectedStateDir = join(realpathSync(repoRoot), '.anvil')
   verifyStateDirectory(stateDir, expectedStateDir, dirStat)
