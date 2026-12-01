@@ -424,8 +424,13 @@ and the text output says `unknown` instead of `0`. A successful empty probe stay
 numeric `0` with `statusProbe: "ok"`. A missing `.anvil/claims.json` is a successful empty
 registry; a corrupt, unreadable or unsafe registry is a command failure, so a damaged
 registry is never shown as "no claims". The supported `schemaVersion` (1) and every claim's
-required fields are checked (a legacy `agent.sessionId` string is still accepted), and the
-file is read through a no-follow descriptor after its parent directory is verified.
+required fields are checked (a legacy `agent.sessionId` string is still accepted). `.anvil`
+must be a real directory at `<repo>/.anvil`; `claims.json` is opened without following links,
+its descriptor must still name the regular file that was just inspected, and the directory is
+checked again after the read. That refuses a link, a non-regular file, a file swapped around
+its open, or a directory swapped before or after the read. Node offers no handle-relative
+open, so a swap-and-restore entirely between checks is not detectable, and whoever can do
+that can already write the registry directly.
 
 ## Reviewing setup plans: `anvil setup`
 

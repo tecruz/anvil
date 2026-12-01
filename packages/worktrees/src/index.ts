@@ -27,7 +27,9 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  type Stats,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -218,22 +220,72 @@ function unsafeStateDirectory(stateDir: string): AnvilError {
   )
 }
 
+/** Compare resolved paths, accepting the case-insensitive drive and name rules of Windows. */
+function samePath(left: string, right: string): boolean {
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+}
+
+/**
+ * Re-prove that `.anvil` is still the same real directory at the expected location.
+ *
+ * The descriptor-based open below pins the file, but the directory is only reachable by
+ * path. Comparing both dev/ino and the resolved path catches a directory replaced by a
+ * link, or a real directory moved somewhere else, when either change is visible at a check.
+ */
+function verifyStateDirectory(stateDir: string, expected: string, before: Stats): void {
+  const after = lstatSync(stateDir, { throwIfNoEntry: false })
+  if (
+    after === undefined ||
+    after.isSymbolicLink() ||
+    !after.isDirectory() ||
+    after.dev !== before.dev ||
+    after.ino !== before.ino
+  ) {
+    throw unsafeStateDirectory(stateDir)
+  }
+
+  let resolved: string
+  try {
+    resolved = realpathSync(stateDir)
+  } catch {
+    throw unsafeStateDirectory(stateDir)
+  }
+  if (!samePath(resolved, expected)) throw unsafeStateDirectory(stateDir)
+}
+
 export function readClaims(repoRoot: string): ClaimRegistry {
   const path = claimsPath(repoRoot)
   const stateDir = join(repoRoot, '.anvil')
   const dirStat = lstatSync(stateDir, { throwIfNoEntry: false })
   if (dirStat === undefined) return { schemaVersion: 1, claims: [] }
   if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) throw unsafeStateDirectory(stateDir)
+  const expectedStateDir = join(realpathSync(repoRoot), '.anvil')
+  verifyStateDirectory(stateDir, expectedStateDir, dirStat)
 
   const stat = lstatSync(path, { throwIfNoEntry: false })
-  if (stat === undefined) return { schemaVersion: 1, claims: [] }
+  if (stat === undefined) {
+    // A missing file is a verified-empty registry only if the directory and the absence are
+    // still true at the second check. Otherwise the emptiness came from a path swap, not
+    // from an absent registry, and must fail closed.
+    verifyStateDirectory(stateDir, expectedStateDir, dirStat)
+    if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) {
+      throw unsafeRegistry(path, 'the file appeared while the registry was being read')
+    }
+    return { schemaVersion: 1, claims: [] }
+  }
   if (stat.isSymbolicLink() || !stat.isFile()) throw unsafeRegistry(path, 'the path is not a regular file')
 
-  // lstat and readFile are two path lookups, so a file swapped between them would be read
-  // from a different inode than the one that passed the link check. Open through a
-  // descriptor instead: O_NOFOLLOW refuses a link on platforms that provide it (it is
-  // undefined on Windows), then fstat proves the descriptor still names the same regular
-  // file. The parent directory is checked again after the read for the same reason.
+  // lstat and open are two path lookups, so a file swapped between them would be read from
+  // a different inode than the one that passed the link check. Open through a descriptor
+  // instead: O_NOFOLLOW refuses a link on platforms that provide it (it is undefined on
+  // Windows), then fstat proves the descriptor still names the same regular file. The
+  // parent directory is checked again after the read for the same reason.
+  //
+  // Node has no openat or handle-relative open, so every check is still a path lookup. This
+  // refuses links and non-regular files, detects a file swapped between the pre-open lstat
+  // and the descriptor check, and detects a directory swapped before or after the read. A
+  // swap-and-restore entirely between two checks is not detectable; an actor able to do
+  // that can already write the registry directly.
   let text: string
   let fd: number | undefined
   const noFollow = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0
@@ -259,16 +311,7 @@ export function readClaims(repoRoot: string): ClaimRegistry {
     if (fd !== undefined) closeSync(fd)
   }
 
-  const afterDir = lstatSync(stateDir, { throwIfNoEntry: false })
-  if (
-    afterDir === undefined ||
-    afterDir.isSymbolicLink() ||
-    !afterDir.isDirectory() ||
-    afterDir.dev !== dirStat.dev ||
-    afterDir.ino !== dirStat.ino
-  ) {
-    throw unsafeStateDirectory(stateDir)
-  }
+  verifyStateDirectory(stateDir, expectedStateDir, dirStat)
 
   let parsed: unknown
   try {

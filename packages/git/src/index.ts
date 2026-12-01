@@ -79,10 +79,19 @@ export const GIT_REPOSITORY_OVERRIDE_VARS = [
   'GIT_DISCOVERY_ACROSS_FILESYSTEM',
 ] as const
 
-/** A copy of `env` with repository-selection overrides removed. */
+/**
+ * A copy of `env` with repository-selection overrides removed.
+ *
+ * Windows environment names are case-insensitive, so `git_dir` selects the same repository
+ * as `GIT_DIR`. Match every key by its upper-case form rather than deleting only the exact
+ * spelling; a mixed-case selector left behind would still redirect the process.
+ */
 export function clearGitRepositoryOverrides(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const copy = { ...env }
-  for (const name of GIT_REPOSITORY_OVERRIDE_VARS) delete copy[name]
+  const overrides = new Set<string>(GIT_REPOSITORY_OVERRIDE_VARS)
+  for (const key of Object.keys(copy)) {
+    if (overrides.has(key.toUpperCase())) delete copy[key]
+  }
   return copy
 }
 
