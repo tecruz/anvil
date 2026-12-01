@@ -254,6 +254,28 @@ function verifyStateDirectory(stateDir: string, expected: string, before: Stats)
 }
 
 /**
+ * Re-prove that the registry path still names the same regular file the open descriptor held.
+ *
+ * After the descriptor is closed, later mutators use the path again. If that path now
+ * points at a different file, a symlink, or is missing, returning the bytes already
+ * read would let a later write overwrite the replacement. On Windows, `O_NOFOLLOW` is
+ * unavailable, so a symlink that was followed at open time is also refused here by
+ * `lstat`. Exported so the identity check can be tested without racing the read itself.
+ */
+export function verifyRegistryFile(path: string, opened: Pick<Stats, 'dev' | 'ino'>): void {
+  const after = lstatSync(path, { throwIfNoEntry: false })
+  if (
+    after === undefined ||
+    after.isSymbolicLink() ||
+    !after.isFile() ||
+    after.dev !== opened.dev ||
+    after.ino !== opened.ino
+  ) {
+    throw unsafeRegistry(path, 'the file changed while it was being read')
+  }
+}
+
+/**
  * Flags for opening the claim registry.
  *
  * `O_NOFOLLOW` refuses a link swapped in after the `lstat`. `O_NONBLOCK` stops a FIFO
@@ -296,18 +318,21 @@ export function readClaims(repoRoot: string): ClaimRegistry {
   // instead: O_NOFOLLOW refuses a link on platforms that provide it (it is undefined on
   // Windows), then fstat proves the descriptor still names the same regular file. O_NONBLOCK
   // keeps a FIFO swapped in at the same point from blocking the open before fstat can reject
-  // it. The parent directory is checked again after the read for the same reason.
+  // it. The parent directory and the registry path are both checked again after the read:
+  // the path must still be a non-symlink regular file with the same device and inode as
+  // the descriptor.
   //
   // Node has no openat or handle-relative open, so every check is still a path lookup. This
   // refuses links and non-regular files, detects a file swapped between the pre-open lstat
-  // and the descriptor check, and detects a directory swapped before or after the read. A
-  // swap-and-restore entirely between two checks is not detectable; an actor able to do
-  // that can already write the registry directly.
+  // and the descriptor check, and detects a directory or file swapped before or after the
+  // read. A swap-and-restore entirely between two checks is not detectable; an actor able
+  // to do that can already write the registry directly.
   let text: string
   let fd: number | undefined
+  let opened: Stats | undefined
   try {
     fd = openSync(path, claimRegistryOpenFlags())
-    const opened = fstatSync(fd)
+    opened = fstatSync(fd)
     if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
       throw unsafeRegistry(path, 'the file changed while it was being opened')
     }
@@ -328,6 +353,10 @@ export function readClaims(repoRoot: string): ClaimRegistry {
   }
 
   verifyStateDirectory(stateDir, expectedStateDir, dirStat)
+  if (opened === undefined) {
+    throw unsafeRegistry(path, 'the file changed while it was being read')
+  }
+  verifyRegistryFile(path, opened)
 
   let parsed: unknown
   try {

@@ -4,6 +4,7 @@ import {
   chmodSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -46,6 +47,7 @@ import {
   readClaims,
   releaseClaim,
   updateClaims,
+  verifyRegistryFile,
   writeClaims,
 } from '@anvil/worktrees'
 
@@ -1447,6 +1449,33 @@ describe('claims', () => {
     if (typeof constants.O_NONBLOCK === 'number') {
       assert.notEqual(flags & constants.O_NONBLOCK, 0, 'a FIFO swapped in before open must not block')
     }
+  })
+
+  test('the post-read registry check refuses a replaced, missing or linked file', () => {
+    const repo = makeRepo()
+    mkdirSync(join(repo, '.anvil'), { recursive: true })
+    const path = join(repo, '.anvil', 'claims.json')
+    writeFileSync(path, JSON.stringify({ schemaVersion: 1, claims: [] }), 'utf8')
+    const opened = lstatSync(path)
+    assert.doesNotThrow(() => verifyRegistryFile(path, opened))
+
+    const other = join(repo, '.anvil', 'other.json')
+    writeFileSync(other, JSON.stringify({ schemaVersion: 1, claims: [] }), 'utf8')
+    assert.throws(() => verifyRegistryFile(path, lstatSync(other)), /unsafe claim registry/)
+
+    rmSync(path)
+    assert.throws(() => verifyRegistryFile(path, opened), /unsafe claim registry/)
+
+    writeFileSync(path, JSON.stringify({ schemaVersion: 1, claims: [] }), 'utf8')
+    const current = lstatSync(path)
+    try {
+      rmSync(path)
+      symlinkSync(other, path, 'file')
+    } catch {
+      // File symlinks need elevation or Developer Mode on some Windows runners.
+      return
+    }
+    assert.throws(() => verifyRegistryFile(path, current), /unsafe claim registry/)
   })
 })
 

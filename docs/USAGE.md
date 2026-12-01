@@ -427,8 +427,8 @@ registry is never shown as "no claims". The supported `schemaVersion` (1) and ev
 required fields are checked (a legacy `agent.sessionId` string is still accepted). `.anvil`
 must be a real directory at `<repo>/.anvil`; `claims.json` is opened without following links
 or blocking on a non-regular file, its descriptor must still name the regular file that was just
-inspected, and the directory is checked again after the read. That refuses a link, a non-regular
-file, a file swapped around its open, or a directory swapped before or after the read. Node offers
+inspected, and both the directory and the registry path are checked again after the read. That refuses a link, a non-regular
+file, a file swapped around its open, or a directory or file swapped before or after the read. Node offers
 no handle-relative open, so a swap-and-restore entirely between checks is not detectable, and
 whoever can do that can already write the registry directly.
 
