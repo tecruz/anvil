@@ -21,7 +21,12 @@ not require a GitHub inventory, a live agent monitor, or a way to retarget a lis
 ## Decision
 
 **Add an opt-in, view-only portfolio whose home is the Presidency board: what I need to do
-next.** Opt in with a dashboard startup flag; the single-repo dashboard remains the default.
+next.** Opt in with a new dashboard startup flag, `--office`; the single-repo dashboard
+remains the default. Per-slot roots use `--office-slot <slot>=<root>`, where `<slot>` is
+`anvil`, `CountryTracker` or `cannon-clash`; it may be given once per slot, and a repeated
+slot or an unknown slot name is a startup error. `--office` cannot be combined with `--repo`;
+`--office-slot` and `--theme` are valid only with `--office`. These flag names are part of
+this proposal.
 Portfolio mode skips the CLI's launch-directory repo discovery and the single-repo
 dashboard's repository guard; it does not query the launch directory for a repo.
 
@@ -97,8 +102,9 @@ dashboard's repository guard; it does not query the launch directory for a repo.
   reason. Each card names the repo, reason and snapshot timestamp; recommendation cards also
   show the suggestion id and the read command behind it, shown as the exact argv and checkout
   root the office ran, noting that the office clears Git repository-selection overrides and
-  applies the read restrictions above; run with that context, it returns the displayed
-  suggestion id. Suggestion text, URLs and install hints are recommendations, not commands to
+  applies the read restrictions above. Rerun with that context, it returns the displayed
+  suggestion id only while the checkout and the user-global guidance inputs are unchanged;
+  the card's snapshot timestamp marks when that held. Suggestion text, URLs and install hints are recommendations, not commands to
   run.
 - **Dressing room** shows claims and worktree state from crew status. Before probing a claim
   worktree's state or reading its session metadata, the CLI must verify current membership:
@@ -178,8 +184,10 @@ dashboard's repository guard; it does not query the launch directory for a repo.
   checked” with no CI query or snapshot field.
 - Test that `ANVIL_PLAYBOOKS` or `ANVIL_CONFIG_HOME` pointing into the fourth sibling
   supplies no guidance and shows a notice, that a rule the plan's audit caught as degraded
-  makes the plan partial, and that running a card's shown argv in its shown context returns
-  the displayed suggestion id.
+  makes the plan partial, and that running a card's shown argv in its shown context, with
+  unchanged inputs, returns the displayed suggestion id. Test that `--office` with `--repo`,
+  a repeated or unknown `--office-slot`, and `--office-slot` or `--theme` without `--office`
+  are startup errors.
 - Test that a nested checkout inside a slot and a link from a slot into the fourth sibling
   supply no evidence, and that an unreadable directory makes the plan partial and the audit
   incomplete instead of yielding “no recommendations” or a complete audit. Test that A, B and
