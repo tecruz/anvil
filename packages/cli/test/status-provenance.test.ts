@@ -146,6 +146,40 @@ describe('status provenance', () => {
     assert.equal(readFileSync(registry, 'utf8'), corrupt, 'a failed read must not replace the registry')
   })
 
+  test('a mutating release refuses an invalid registry without rewriting it', () => {
+    const repo = makeRepo()
+    const registry = join(repo, '.anvil', 'claims.json')
+    mkdirSync(join(repo, '.anvil'), { recursive: true })
+    const invalid = `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        claims: [
+          {
+            key: 'local-1',
+            ticket: { provider: 'local', id: '1', key: 'local-1' },
+            branch: 'feat/local-1',
+            baseBranch: 'main',
+            baseRef: 'main',
+            worktreePath: join(repo, 'wt'),
+            worktreeId: null,
+            state: 'not-a-state',
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`
+    writeFileSync(registry, invalid, 'utf8')
+
+    const result = runAnvil(repo, ['release', 'local-1', '--json'])
+    assert.notEqual(result.status, 0, result.stdout + result.stderr)
+    const json = jsonOf(result)
+    assert.equal(json.ok, false)
+    assert.match(json.error?.message ?? '', /corrupt: claims\[0\] state/)
+    assert.equal(readFileSync(registry, 'utf8'), invalid, 'a failed read must not rewrite the registry')
+  })
+
   test('a missing registry stays a successful empty crew status', () => {
     const repo = makeRepo()
     const result = runAnvil(repo, ['crew', 'status', '--json'])

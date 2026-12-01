@@ -737,8 +737,10 @@ export interface PreflightInput {
   root: string
   targetPath: string
   branch: string
-  /** True when the main worktree has uncommitted changes. */
-  baseDirty: boolean
+  /** True when the main worktree has uncommitted changes; null when its status could not be read. */
+  baseDirty: boolean | null
+  /** Why the base status could not be read, when baseDirty is null. */
+  baseStatusError?: string | null
   platform?: NodeJS.Platform
 }
 
@@ -754,8 +756,19 @@ export function preflightClaim(input: PreflightInput): PreflightResult {
 
   // 1. Dirty base worktree. Claiming does not switch the base worktree's branch, so a
   //    dirty tree is not fatal -- but it is worth saying, because a user who switches
-  //    branches next will lose work and blame anvil.
-  if (input.baseDirty) {
+  //    branches next will lose work and blame anvil. A failed probe is not clean: the
+  //    claim is refused rather than claiming a state anvil could not verify.
+  if (input.baseDirty === null) {
+    const reason =
+      input.baseStatusError === null || input.baseStatusError === undefined ? '' : `: ${input.baseStatusError}`
+    checks.push({
+      name: 'base-worktree-clean',
+      ok: false,
+      level: 'block',
+      detail: `Cannot read the main worktree status${reason}`,
+      hint: 'Inspect the main worktree with `git status`, repair the problem, then retry the claim.',
+    })
+  } else if (input.baseDirty) {
     checks.push({
       name: 'base-worktree-clean',
       ok: false,

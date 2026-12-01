@@ -352,7 +352,7 @@ describe('crew up', () => {
         claims: [
           {
             key: 'local-1',
-            ticket: { provider: 'local', id: '1' },
+            ticket: { provider: 'local', id: '1', key: 'local-1' },
             branch: 'feat/one',
             baseBranch: 'main',
             baseRef: 'main',

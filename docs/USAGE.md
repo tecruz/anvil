@@ -366,7 +366,8 @@ What each step does:
   override the repository's `AGENTS.md`. Lines that look like instructions are quoted in
   the bundle and reported by `claim` and `issue pull` rather than silently removed. A
   claim that cannot succeed is refused before anything is created — a colliding branch,
-  an occupied path, a dirty base or a path over the Windows budget all stop it. A GitHub
+  an occupied path, an unreadable main-worktree status, a dirty base or a path over the
+  Windows budget all stop it. A GitHub
   claim runs `gh auth status` first, so an unauthenticated machine is refused before the
   branch exists.
 - **The claim installs a `pre-push` hook** in its worktree that refuses every push unless
@@ -422,7 +423,9 @@ A failed worktree status probe is not an empty worktree: `anvil status --json` a
 and the text output says `unknown` instead of `0`. A successful empty probe stays a
 numeric `0` with `statusProbe: "ok"`. A missing `.anvil/claims.json` is a successful empty
 registry; a corrupt, unreadable or unsafe registry is a command failure, so a damaged
-registry is never shown as "no claims".
+registry is never shown as "no claims". The supported `schemaVersion` (1) and every claim's
+required fields are checked (a legacy `agent.sessionId` string is still accepted), and the
+file is read through a no-follow descriptor after its parent directory is verified.
 
 ## Reviewing setup plans: `anvil setup`
 

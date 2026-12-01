@@ -18,7 +18,19 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { AnvilError, type DeclaredCommand, ErrorCode, probeCommandVersion } from '@anvil/core'
 import {
@@ -27,6 +39,7 @@ import {
   currentBranch,
   deleteBranch,
   environmentNotes,
+  type GitRunner,
   git,
   listWorktrees,
   normalizeGitPath,
@@ -103,41 +116,158 @@ export function claimsPath(repoRoot: string): string {
   return join(repoRoot, '.anvil', 'claims.json')
 }
 
+const CLAIM_STATES = ['active', 'shipped', 'released', 'stale'] as const
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** A required string field, rejecting empty values that cannot name a branch or path. */
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value !== ''
+}
+
+/**
+ * Validate one claim without rejecting the shapes earlier versions wrote.
+ *
+ * `agent.sessionId` is the legacy name for the recorded pid and is still a string; the
+ * current `agent.pid` is a number. Everything else is the current Claim shape, so a
+ * registry that cannot be safely acted on fails before a command mutates anything.
+ */
+function claimIssue(value: unknown): string | null {
+  if (!isRecord(value)) return 'the claim must be an object'
+  for (const field of ['key', 'branch', 'baseBranch', 'baseRef', 'worktreePath', 'createdAt']) {
+    if (!isNonEmptyString(value[field])) return `${field} must be a non-empty string`
+  }
+  if (value.worktreeId !== null && typeof value.worktreeId !== 'string') {
+    return 'worktreeId must be a string or null'
+  }
+  if (!CLAIM_STATES.includes(value.state as (typeof CLAIM_STATES)[number])) {
+    return `state must be one of ${CLAIM_STATES.join(', ')}`
+  }
+
+  const ticket = value.ticket
+  if (!isRecord(ticket)) return 'ticket must be an object'
+  for (const field of ['provider', 'id', 'key']) {
+    if (!isNonEmptyString(ticket[field])) return `ticket.${field} must be a non-empty string`
+  }
+  if (ticket.url !== undefined && typeof ticket.url !== 'string') return 'ticket.url must be a string'
+
+  const agent = value.agent
+  if (agent !== undefined) {
+    if (!isRecord(agent)) return 'agent must be an object'
+    if (!isNonEmptyString(agent.runner)) return 'agent.runner must be a non-empty string'
+    for (const field of ['version', 'sessionId', 'launchedAt']) {
+      if (agent[field] !== undefined && typeof agent[field] !== 'string') return `agent.${field} must be a string`
+    }
+    if (agent.pid !== undefined && (typeof agent.pid !== 'number' || !Number.isFinite(agent.pid))) {
+      return 'agent.pid must be a finite number'
+    }
+  }
+
+  const pr = value.pr
+  if (pr !== undefined) {
+    if (!isRecord(pr)) return 'pr must be an object'
+    if (typeof pr.number !== 'number' || !Number.isFinite(pr.number)) return 'pr.number must be a finite number'
+    for (const field of ['url', 'state']) {
+      if (!isNonEmptyString(pr[field])) return `pr.${field} must be a non-empty string`
+    }
+  }
+
+  if (value.lastVerifiedAt !== undefined && typeof value.lastVerifiedAt !== 'string') {
+    return 'lastVerifiedAt must be a string'
+  }
+  return null
+}
+
+function registryIssue(value: unknown): string | null {
+  if (!isRecord(value)) return 'the registry must be a JSON object'
+  if (value.schemaVersion !== 1) {
+    return `schemaVersion must be 1 (the only supported version), got ${String(value.schemaVersion)}`
+  }
+  if (!Array.isArray(value.claims)) return 'claims must be an array'
+  for (const [index, claim] of value.claims.entries()) {
+    const issue = claimIssue(claim)
+    if (issue !== null) return `claims[${index}] ${issue}`
+  }
+  return null
+}
+
+function unsafeRegistry(path: string, reason: string): AnvilError {
+  return new AnvilError(ErrorCode.PreflightFailed, `Refusing to read an unsafe claim registry: ${path}`, {
+    hint: 'The claim registry must be a regular file; links and other file types are not followed.',
+    details: { path, reason },
+  })
+}
+
+function corruptRegistry(path: string, reason: string): AnvilError {
+  return new AnvilError(ErrorCode.PreflightFailed, `The claim registry at ${path} is corrupt: ${reason}`, {
+    hint: 'The file must be a schemaVersion 1 object with a valid claims array. Repair it or restore it from a backup.',
+    details: { path },
+  })
+}
+
+function unsafeStateDirectory(stateDir: string): AnvilError {
+  return new AnvilError(
+    ErrorCode.PreflightFailed,
+    `Refusing to read the claim registry through an unsafe path: ${stateDir}`,
+    {
+      hint: 'The .anvil directory must be a real directory, not a link or another file type, and it must not change while the registry is read.',
+      details: { path: stateDir },
+    },
+  )
+}
+
 export function readClaims(repoRoot: string): ClaimRegistry {
   const path = claimsPath(repoRoot)
   const stateDir = join(repoRoot, '.anvil')
   const dirStat = lstatSync(stateDir, { throwIfNoEntry: false })
   if (dirStat === undefined) return { schemaVersion: 1, claims: [] }
-  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-    throw new AnvilError(
-      ErrorCode.PreflightFailed,
-      `Refusing to read the claim registry through an unsafe path: ${stateDir}`,
-      {
-        hint: 'The .anvil directory must be a real directory, not a link or another file type.',
-        details: { path: stateDir },
-      },
-    )
-  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) throw unsafeStateDirectory(stateDir)
 
   const stat = lstatSync(path, { throwIfNoEntry: false })
   if (stat === undefined) return { schemaVersion: 1, claims: [] }
-  if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new AnvilError(ErrorCode.PreflightFailed, `Refusing to read an unsafe claim registry: ${path}`, {
-      hint: 'The claim registry must be a regular file; links and other file types are not followed.',
-      details: { path },
-    })
-  }
+  if (stat.isSymbolicLink() || !stat.isFile()) throw unsafeRegistry(path, 'the path is not a regular file')
 
+  // lstat and readFile are two path lookups, so a file swapped between them would be read
+  // from a different inode than the one that passed the link check. Open through a
+  // descriptor instead: O_NOFOLLOW refuses a link on platforms that provide it (it is
+  // undefined on Windows), then fstat proves the descriptor still names the same regular
+  // file. The parent directory is checked again after the read for the same reason.
   let text: string
+  let fd: number | undefined
+  const noFollow = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0
   try {
-    text = readFileSync(path, 'utf8')
+    fd = openSync(path, constants.O_RDONLY | noFollow)
+    const opened = fstatSync(fd)
+    if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
+      throw unsafeRegistry(path, 'the file changed while it was being opened')
+    }
+    text = readFileSync(fd, 'utf8')
   } catch (err) {
+    if (err instanceof AnvilError) throw err
+    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+      throw unsafeRegistry(path, 'the path is a symbolic link')
+    }
     const detail = err instanceof Error ? err.message : String(err)
     throw new AnvilError(ErrorCode.PreflightFailed, `Cannot read the claim registry at ${path}: ${detail}`, {
       hint: 'Repair or remove .anvil/claims.json, or restore it from a backup.',
       cause: err,
       details: { path },
     })
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+
+  const afterDir = lstatSync(stateDir, { throwIfNoEntry: false })
+  if (
+    afterDir === undefined ||
+    afterDir.isSymbolicLink() ||
+    !afterDir.isDirectory() ||
+    afterDir.dev !== dirStat.dev ||
+    afterDir.ino !== dirStat.ino
+  ) {
+    throw unsafeStateDirectory(stateDir)
   }
 
   let parsed: unknown
@@ -151,12 +281,8 @@ export function readClaims(repoRoot: string): ClaimRegistry {
       details: { path },
     })
   }
-  if (typeof parsed !== 'object' || parsed === null || !Array.isArray((parsed as ClaimRegistry).claims)) {
-    throw new AnvilError(ErrorCode.PreflightFailed, `The claim registry at ${path} is corrupt`, {
-      hint: 'The file must be a JSON object with a claims array. Repair it or restore it from a backup.',
-      details: { path },
-    })
-  }
+  const issue = registryIssue(parsed)
+  if (issue !== null) throw corruptRegistry(path, issue)
   return parsed as ClaimRegistry
 }
 
@@ -334,6 +460,8 @@ export interface ClaimOptions {
   recommend?: (worktreePath: string) => readonly RecommendedResource[]
   /** Owner-declared commands, so the ticket bundle shows the same plan the runners use. */
   declared?: readonly DeclaredCommand[]
+  /** Injected git runner for the base-worktree status probe; tests use it to force a failure. */
+  statusRunner?: GitRunner
 }
 
 export interface ClaimResult {
@@ -373,13 +501,14 @@ export async function claimTicket(options: ClaimOptions): Promise<ClaimResult> {
   const safeKey = ticket.ref.key.toLowerCase().replace(/[^a-z0-9._-]+/g, '-')
   const worktreePath = join(root, safeKey)
 
-  // 4. Preflight, before any mutation.
-  const baseStatus = await worktreeStatus(repoRoot)
+  // 4. Preflight, before any mutation. A failed base-status probe is unknown, never clean.
+  const baseStatus = await worktreeStatus(repoRoot, options.statusRunner)
   const pre = preflightClaim({
     root: repoRoot,
     targetPath: worktreePath,
     branch,
-    baseDirty: baseStatus.dirty,
+    baseDirty: baseStatus.statusReadOk ? baseStatus.dirty : null,
+    baseStatusError: baseStatus.statusReadError,
   })
   if (!pre.ok) {
     const blocking = pre.checks.filter((c) => !c.ok && c.level === 'block')
