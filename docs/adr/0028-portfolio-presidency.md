@@ -5,6 +5,8 @@
 - Companion to [ADR-0025](0025-local-dashboard.md)
 - Amends [ADR-0025](0025-local-dashboard.md) for the portfolio listener's routes and its
   three-source snapshot, separate from the single-repo refresh and staging view
+- Amends [ADR-0027](0027-3d-comparison-postponed.md) only to add the opt-in office as another
+  2D view; its 3D deferral and evidence gate are unchanged
 - Milestone: Office MVP (#112)
 
 ## Context
@@ -124,8 +126,10 @@ dashboard's repository guard; it does not query the launch directory for a repo.
   command.
 - **Youth academy** shows only repos explicitly marked new. It never runs a new-project
   command or clones anything.
-- This ADR chooses **isometric 2D only** for the office, with no WebGL;
-  [ADR-0027](0027-3d-comparison-postponed.md)'s 3D deferral stays in force. A semantic list
+- This ADR chooses **isometric 2D only** for the office, with no WebGL. The office is another
+  2D rendering of the same semantic cards, added to the list and task-centred 2D map that
+  [ADR-0027](0027-3d-comparison-postponed.md) names as the supported views; ADR-0027's 3D
+  deferral and evidence gate stay in force. A semantic list
   carries the same cards, rooms, statuses and evidence without images. Rooms and cards are
   keyboard-reachable; nothing depends on colour, hover or animation alone.
 - The MVP meets #112's Work hand-off by showing each validated root, labeled “validated at
