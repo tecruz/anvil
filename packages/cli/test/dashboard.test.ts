@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { describe, test } from 'node:test'
@@ -16,6 +16,21 @@ import {
 } from '../src/verification-evidence.ts'
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * Compare two existing paths as the same file, even when Windows reports one as an 8.3 short
+ * name (`RUNNER~1`) and the other as the long name (`runneradmin`). `realpathSync` alone
+ * does not always expand short names on Windows; the native realpath and the inode do.
+ */
+function sameResolvedPath(left: string, right: string): boolean {
+  const a = realpathSync.native(left)
+  const b = realpathSync.native(right)
+  if (a === b) return true
+  if (process.platform === 'win32' && a.toLowerCase() === b.toLowerCase()) return true
+  const sa = statSync(a)
+  const sb = statSync(b)
+  return sa.dev === sb.dev && sa.ino === sb.ino
+}
 
 /** Read an environment variable by name, ignoring case: Windows spells the inherited `PATH` as `Path`. */
 function envVar(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -474,10 +489,9 @@ describe('the dashboard through the real CLI', () => {
         }
         assert.equal(data.verification.currentRevision, targetHead, 'the startup probe uses --repo, not GIT_DIR')
         assert.equal(data.repository.profile.ok, true)
-        assert.equal(
-          realpathSync(data.repository.profile.data?.root ?? ''),
-          realpathSync(target),
-          'snapshot sources run in the requested repository',
+        assert.ok(
+          sameResolvedPath(data.repository.profile.data?.root ?? '', target),
+          `snapshot sources run in the requested repository: ${data.repository.profile.data?.root} vs ${target}`,
         )
       } finally {
         await stopDashboard(started)

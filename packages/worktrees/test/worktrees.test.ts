@@ -64,6 +64,25 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' })
 }
 
+/** Replace a worktree's `.git` metadata so `git status` fails.
+ *
+ * A linked worktree's `.git` is a file, and on Windows it may be hidden or read-only, so a
+ * direct overwrite can raise EPERM. Remove it first (clearing those attributes on Windows)
+ * and write a regular file in its place.
+ */
+function breakWorktreeGit(worktreePath: string): void {
+  const gitPath = join(worktreePath, '.git')
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('attrib', ['-R', '-H', '-S', gitPath], { stdio: 'ignore' })
+    } catch {
+      // Clearing attributes is best-effort; rmSync may still succeed.
+    }
+  }
+  rmSync(gitPath, { recursive: true, force: true })
+  writeFileSync(gitPath, 'not a gitdir\n', 'utf8')
+}
+
 function fakeLock(repo: string, name: string, pid: number): string {
   const path = join(repo, '.git', 'anvil-locks', `${name}.lock`, `${pid}-00000000-0000-0000-0000-000000000001`)
   mkdirSync(path, { recursive: true })
@@ -1058,7 +1077,7 @@ describe('claims', () => {
       worktreeRoot: join(temp('anvil-m3-st3-'), 'wt'),
     })
     // The directory exists but its Git metadata does not resolve, so `git status` fails.
-    writeFileSync(join(result.claim.worktreePath, '.git'), 'not a gitdir\n', 'utf8')
+    breakWorktreeGit(result.claim.worktreePath)
 
     const [status] = await claimStatuses(repo)
     assert.equal(status?.present, true)
@@ -1089,7 +1108,7 @@ describe('claims', () => {
       worktreeRoot: join(temp('anvil-m3-rel-unreadable-'), 'wt'),
     })
     const path = result.claim.worktreePath
-    writeFileSync(join(path, '.git'), 'not a gitdir\n', 'utf8')
+    breakWorktreeGit(path)
 
     const rel = await releaseClaim({ repoRoot: repo, key: 'local-1' })
     assert.equal(rel.worktreeRemoved, false)
