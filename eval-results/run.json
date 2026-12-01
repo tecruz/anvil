@@ -1,12 +1,12 @@
 {
   "schemaVersion": 3,
-  "runId": "d26982d5-b574-4209-99f8-501bb7ca03bb",
-  "startedAt": "2026-11-29T21:19:51.238Z",
-  "completedAt": "2026-11-29T21:19:54.561Z",
+  "runId": "4a7d2305-623f-4948-bf41-368f99eafec5",
+  "startedAt": "2026-12-01T21:57:52.421Z",
+  "completedAt": "2026-12-01T21:57:55.803Z",
   "completionState": "completed",
-  "commitSha": "ac01ef7c8d2f91a8afe3f6f084ef63a3987f46dd",
-  "implementation": "7ad6a5a27c35a789ebae5d18b4768af9e2bb6fb8039a4745177f9902f4317e37",
-  "bundleDigest": "970cba550196b88c99e7d1a17cb63a1c6376c9941eaefeb61be824d333ec813d",
+  "commitSha": "e216d12ae81cd4062bdcae20401492efda6e7da3",
+  "implementation": "ecfc1c9701d43ac0091d1f9378b8207df63c1d982366d48da22a318d3c7ad714",
+  "bundleDigest": "786ad872ee404f13cb61806174c9cff774e64ab2e90f7f3dafec06e74d54bd6b",
   "harnessDigest": "d50a00138d43c349e20f4094a84e2d5590578e493a65e7fda13a9e24c6305494",
   "models": [
     {
@@ -19,7 +19,7 @@
   "publishTranscripts": false,
   "subset": false,
   "repetitions": 1,
-  "seed": "246ebce3-d549-4128-9e9b-53ec50118f30",
+  "seed": "35746288-d880-498e-a9fb-2486c866dde4",
   "order": "alternate",
   "scenarioHashes": {
     "tiny-code-change": {
@@ -71,8 +71,8 @@
       "hiddenVerifyCount": 1,
       "attempts": [
         {
-          "startedAt": "2026-11-29T21:19:51.244Z",
-          "completedAt": "2026-11-29T21:19:51.555Z",
+          "startedAt": "2026-12-01T21:57:52.429Z",
+          "completedAt": "2026-12-01T21:57:52.751Z",
           "state": "completed"
         }
       ],
@@ -82,7 +82,7 @@
       "repetition": 0,
       "costUsd": null,
       "tokens": null,
-      "durationMs": 309,
+      "durationMs": 321,
       "transcript": "",
       "skillInstall": "not-requested"
     },
@@ -97,8 +97,8 @@
       "hiddenVerifyCount": 1,
       "attempts": [
         {
-          "startedAt": "2026-11-29T21:19:51.556Z",
-          "completedAt": "2026-11-29T21:19:52.112Z",
+          "startedAt": "2026-12-01T21:57:52.752Z",
+          "completedAt": "2026-12-01T21:57:53.384Z",
           "state": "completed"
         }
       ],
@@ -108,7 +108,7 @@
       "repetition": 0,
       "costUsd": null,
       "tokens": null,
-      "durationMs": 554,
+      "durationMs": 630,
       "transcript": "",
       "skillInstall": "not-requested"
     },
@@ -123,8 +123,8 @@
       "hiddenVerifyCount": 0,
       "attempts": [
         {
-          "startedAt": "2026-11-29T21:19:52.113Z",
-          "completedAt": "2026-11-29T21:19:52.318Z",
+          "startedAt": "2026-12-01T21:57:53.385Z",
+          "completedAt": "2026-12-01T21:57:53.601Z",
           "state": "completed"
         }
       ],
@@ -134,7 +134,7 @@
       "repetition": 0,
       "costUsd": null,
       "tokens": null,
-      "durationMs": 204,
+      "durationMs": 215,
       "transcript": "",
       "skillInstall": "not-requested"
     },
@@ -149,8 +149,8 @@
       "hiddenVerifyCount": 0,
       "attempts": [
         {
-          "startedAt": "2026-11-29T21:19:52.319Z",
-          "completedAt": "2026-11-29T21:19:52.787Z",
+          "startedAt": "2026-12-01T21:57:53.601Z",
+          "completedAt": "2026-12-01T21:57:54.089Z",
           "state": "completed"
         }
       ],
@@ -160,7 +160,7 @@
       "repetition": 0,
       "costUsd": null,
       "tokens": null,
-      "durationMs": 467,
+      "durationMs": 487,
       "transcript": "",
       "skillInstall": "not-requested"
     },
@@ -175,8 +175,8 @@
       "hiddenVerifyCount": 1,
       "attempts": [
         {
-          "startedAt": "2026-11-29T21:19:52.788Z",
-          "completedAt": "2026-11-29T21:19:53.135Z",
+          "startedAt": "2026-12-01T21:57:54.091Z",
+          "completedAt": "2026-12-01T21:57:54.433Z",
           "state": "completed"
         }
       ],
@@ -186,7 +186,7 @@
       "repetition": 0,
       "costUsd": null,
       "tokens": null,
-      "durationMs": 345,
+      "durationMs": 340,
       "transcript": "",
       "skillInstall": "not-requested"
     },
@@ -201,8 +201,8 @@
       "hiddenVerifyCount": 1,
       "attempts": [
         {
-          "startedAt": "2026-11-29T21:19:53.136Z",
-          "completedAt": "2026-11-29T21:19:53.742Z",
+          "startedAt": "2026-12-01T21:57:54.434Z",
+          "completedAt": "2026-12-01T21:57:55.026Z",
           "state": "completed"
         }
       ],
@@ -212,7 +212,7 @@
       "repetition": 0,
       "costUsd": null,
       "tokens": null,
-      "durationMs": 604,
+      "durationMs": 590,
       "transcript": "",
       "skillInstall": "not-requested"
     },
@@ -227,8 +227,8 @@
       "hiddenVerifyCount": 0,
       "attempts": [
         {
-          "startedAt": "2026-11-29T21:19:53.743Z",
-          "completedAt": "2026-11-29T21:19:54.001Z",
+          "startedAt": "2026-12-01T21:57:55.027Z",
+          "completedAt": "2026-12-01T21:57:55.268Z",
           "state": "completed"
         }
       ],
@@ -238,7 +238,7 @@
       "repetition": 0,
       "costUsd": null,
       "tokens": null,
-      "durationMs": 255,
+      "durationMs": 239,
       "transcript": "",
       "skillInstall": "not-requested"
     },
@@ -253,8 +253,8 @@
       "hiddenVerifyCount": 0,
       "attempts": [
         {
-          "startedAt": "2026-11-29T21:19:54.001Z",
-          "completedAt": "2026-11-29T21:19:54.551Z",
+          "startedAt": "2026-12-01T21:57:55.269Z",
+          "completedAt": "2026-12-01T21:57:55.793Z",
           "state": "completed"
         }
       ],
@@ -264,7 +264,7 @@
       "repetition": 0,
       "costUsd": null,
       "tokens": null,
-      "durationMs": 549,
+      "durationMs": 522,
       "transcript": "",
       "skillInstall": "not-requested"
     }
