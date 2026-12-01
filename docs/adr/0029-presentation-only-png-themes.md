@@ -42,9 +42,10 @@ private local PNG theme selected at startup. Themes remap visuals and display la
   ADR-0019's approval-store rules.
 - `theme.json` has exactly three required keys: `version` (the number `1`), `name`
   (plain display text) and `labels` (an object). Allowed label keys are `presidency`,
-  `dressingRoom`, `medical` and `youthAcademy`. Each is optional; omitted labels keep their
-  defaults. Both `name` and labels must be non-blank, contain no control characters and be
-  at most 40 characters. Reject unknown keys, wrong types and markup. Render display text
+  `dressingRoom`, `medical` and `youthAcademy`. Each is optional, and `labels` may be an
+  empty object; omitted labels keep their defaults. `name` and each provided label value
+  must be a string that is non-blank, contains no control characters and is at most 40
+  characters. Reject unknown keys, wrong types and markup. Render display text
   as text, never markup. Accept no SVG, HTML, JavaScript, CSS, fonts or URLs from a theme.
 - Cap `theme.json` at 16 KiB and `office.png` at 2 MiB. Require a PNG signature and
   valid IHDR, at most 4096 pixels per dimension and 8 megapixels total. At startup
