@@ -58,6 +58,34 @@ export function readOnlyGitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Pro
   return { ...env, GIT_NO_LAZY_FETCH: '1' }
 }
 
+/**
+ * Environment variables that select or redirect the repository Git operates on.
+ *
+ * A dashboard started from a shell that exports one of these would otherwise read a
+ * different checkout than `--repo` names, including for its action runners. Clearing this
+ * targeted list keeps ordinary values such as `PATH`, `HOME` and `ANVIL_CONFIG_HOME`, and
+ * leaves the no-lazy-fetch guard in {@link readOnlyGitEnv} intact.
+ */
+export const GIT_REPOSITORY_OVERRIDE_VARS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_COMMON_DIR',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_NAMESPACE',
+  'GIT_PREFIX',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+] as const
+
+/** A copy of `env` with repository-selection overrides removed. */
+export function clearGitRepositoryOverrides(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const copy = { ...env }
+  for (const name of GIT_REPOSITORY_OVERRIDE_VARS) delete copy[name]
+  return copy
+}
+
 /** Run a git subcommand with an argument array. Never invokes a shell. */
 export async function git(args: string[], options: RunOptions = {}): Promise<RunResult> {
   const argv = options.noLazyFetch === true ? ['--no-lazy-fetch', ...args] : args
@@ -283,24 +311,24 @@ export interface GitRepoInfo {
   worktreeId: string | null
 }
 
-export async function discoverRepo(cwd: string): Promise<GitRepoInfo | null> {
-  const env = readOnlyGitEnv()
-  const toplevel = await git(['rev-parse', '--show-toplevel'], { cwd, env })
+export async function discoverRepo(cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<GitRepoInfo | null> {
+  const readEnv = readOnlyGitEnv(env)
+  const toplevel = await git(['rev-parse', '--show-toplevel'], { cwd, env: readEnv })
   if (toplevel.exitCode !== 0) return null
   const root = normalizeGitPath(toplevel.stdout)
   if (root === '') return null
 
   const [branchRes, remoteRes, headRes, commonRes, gitDirRes] = await Promise.all([
-    git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, env }),
-    git(['remote', 'get-url', 'origin'], { cwd, env }),
+    git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, env: readEnv }),
+    git(['remote', 'get-url', 'origin'], { cwd, env: readEnv }),
     git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], {
       cwd,
-      env,
+      env: readEnv,
     }),
-    git(['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd, env }),
+    git(['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd, env: readEnv }),
     git(['rev-parse', '--path-format=absolute', '--absolute-git-dir'], {
       cwd,
-      env,
+      env: readEnv,
     }),
   ])
 
@@ -528,8 +556,12 @@ export async function pruneWorktrees(cwd: string): Promise<void> {
 export interface WorktreeStatus {
   /** Uncommitted changes in the worktree. */
   dirty: boolean
-  /** Lines from `git status --porcelain`. */
+  /** Lines from `git status --porcelain`, empty when a successful probe found nothing. */
   changes: string[]
+  /** False when `git status --porcelain` failed, so `changes` is unknown rather than empty. */
+  statusReadOk: boolean
+  /** Why the status probe failed, or null when it succeeded. */
+  statusReadError: string | null
   /** Commits present locally but not on the upstream branch. */
   unpushed: number | null
   /** True when the branch has an upstream configured. */
@@ -545,16 +577,24 @@ export interface WorktreeStatus {
  * Collapsing them into one `dirty` flag is a real trap: uncommitted changes and unpushed
  * commits need different handling, and a crew that reports "clean" while commits sit
  * unpushed will happily release a worktree and lose them.
+ *
+ * A failed status probe is not a clean worktree: `statusReadOk` is false and
+ * `statusReadError` explains why. The injected runner lets tests force that failure without
+ * making a broken repository.
  */
-export async function worktreeStatus(cwd: string): Promise<WorktreeStatus> {
+export async function worktreeStatus(cwd: string, run: GitRunner = git): Promise<WorktreeStatus> {
   // The dashboard calls this on every load/refresh, so every probe must be read-only: no index
   // refresh, no fsmonitor/filter helpers, no lazy fetch. On Git older than 2.45 the unknown
   // --no-lazy-fetch option fails closed rather than silently fetching.
   const options = { cwd, env: readOnlyGitEnv() }
   const call = (args: string[]) =>
-    git(['--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false', ...args], options)
+    run(['--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false', ...args], options)
   const statusRes = await call(['status', '--porcelain'])
-  const changes = statusRes.exitCode === 0 ? statusRes.stdout.split('\n').filter((l) => l.trim() !== '') : []
+  const statusReadOk = statusRes.exitCode === 0
+  const changes = statusReadOk ? statusRes.stdout.split('\n').filter((l) => l.trim() !== '') : []
+  const statusReadError = statusReadOk
+    ? null
+    : statusRes.stderr.trim() || statusRes.stdout.trim() || `git status exited ${statusRes.exitCode}`
 
   const upstreamRes = await call(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])
   const hasUpstream = upstreamRes.exitCode === 0
@@ -580,6 +620,8 @@ export async function worktreeStatus(cwd: string): Promise<WorktreeStatus> {
   return {
     dirty: changes.length > 0,
     changes,
+    statusReadOk,
+    statusReadError,
     unpushed,
     hasUpstream,
     lastCommitAgeSeconds,

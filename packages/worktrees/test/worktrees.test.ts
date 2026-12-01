@@ -21,6 +21,7 @@ import {
   currentBranch,
   discoverRepo,
   estimateWorktreePathLength,
+  type GitRunner,
   isValidBranchName,
   listWorktrees,
   mainWorktreeRoot,
@@ -411,13 +412,40 @@ describe('worktree lifecycle', () => {
     })
 
     const clean = await worktreeStatus(wt)
+    assert.equal(clean.statusReadOk, true)
+    assert.equal(clean.statusReadError, null)
     assert.equal(clean.dirty, false)
+    assert.deepEqual(clean.changes, [], 'a successful empty status is verified clean')
     assert.equal(clean.unpushed, null, 'no upstream, so no unpushed count')
 
     writeFileSync(join(wt, 'new.txt'), 'x', 'utf8')
     const dirty = await worktreeStatus(wt)
+    assert.equal(dirty.statusReadOk, true)
     assert.equal(dirty.dirty, true)
     assert.equal(dirty.changes.length, 1)
+  })
+
+  test('worktreeStatus reports a failed status probe instead of a clean worktree', async () => {
+    const repo = makeRepo()
+    const wt = join(temp('anvil-m3-status-fail-'), 'local-1')
+    await addWorktree({
+      cwd: repo,
+      path: wt,
+      branch: 'feat/status-fail',
+      baseRef: 'main',
+    })
+    const failing: GitRunner = async (args) => {
+      if (args.includes('status')) {
+        return { stdout: '', stderr: 'fatal: index file is unreadable', exitCode: 128 }
+      }
+      return { stdout: '', stderr: '', exitCode: 0 }
+    }
+
+    const status = await worktreeStatus(wt, failing)
+    assert.equal(status.statusReadOk, false)
+    assert.match(status.statusReadError ?? '', /index file is unreadable/)
+    assert.deepEqual(status.changes, [])
+    assert.equal(status.dirty, false, 'dirty stays a valid-read field, guarded by statusReadOk')
   })
 
   test('unpushed commits are counted once an upstream exists', async () => {
@@ -860,8 +888,9 @@ describe('claims', () => {
 
     assert.equal(existsSync(join(wtRoot, 'local-1')), false, 'the half-warm worktree must be gone')
     assert.equal(await branchExists(repo, 'feat/local-1-add-login-redirect'), false)
-    assert.equal(readClaims(repo).claims.length, 0, 'a failed claim must register nothing')
-    assert.deepEqual(await findOrphanWorktrees(repo), [], 'no unregistered worktree may survive')
+    // The state path is a file, so the registry is unreadable rather than verifiably empty.
+    assert.throws(() => readClaims(repo), /unsafe path/)
+    await assert.rejects(() => findOrphanWorktrees(repo), /unsafe path/)
   })
 
   test('a claim that cannot record itself removes the worktree and branch', async () => {
@@ -878,8 +907,9 @@ describe('claims', () => {
 
     assert.equal(existsSync(join(wtRoot, 'local-1')), false)
     assert.equal(await branchExists(repo, 'feat/local-1-add-login-redirect'), false)
-    assert.equal(readClaims(repo).claims.length, 0)
-    assert.deepEqual(await findOrphanWorktrees(repo), [])
+    // The registry path is a directory, so the read fails loudly instead of looking empty.
+    assert.throws(() => readClaims(repo), /unsafe claim registry/)
+    await assert.rejects(() => findOrphanWorktrees(repo), /unsafe claim registry/)
   })
 
   test('the registry writer refuses a linked .anvil instead of writing through it', (t) => {
@@ -913,7 +943,8 @@ describe('claims', () => {
     assert.deepEqual(readdirSync(outside), [], 'the claim wrote nothing outside the repository')
     assert.equal(existsSync(join(wtRoot, 'local-1')), false)
     assert.equal(await branchExists(repo, 'feat/local-1-add-login-redirect'), false)
-    assert.deepEqual(await findOrphanWorktrees(repo), [])
+    assert.throws(() => readClaims(repo), /unsafe path/)
+    await assert.rejects(() => findOrphanWorktrees(repo), /unsafe path/)
   })
 
   test('concurrent registrations from separate processes do not lose a claim', async () => {
@@ -972,6 +1003,24 @@ describe('claims', () => {
     const [status] = await claimStatuses(repo)
     assert.equal(status?.present, false)
     assert.equal(status?.orphaned, true, 'an active claim with no worktree is orphaned')
+    assert.equal(status?.uncommitted, null, 'an absent worktree has no verified count')
+    assert.equal(status?.statusProbe, 'unavailable')
+  })
+
+  test('status reports a failed worktree probe as unknown, not zero', async () => {
+    const repo = makeRepo()
+    const result = await claimTicket({
+      repoRoot: repo,
+      ticket: ticket(),
+      worktreeRoot: join(temp('anvil-m3-st3-'), 'wt'),
+    })
+    // The directory exists but its Git metadata does not resolve, so `git status` fails.
+    writeFileSync(join(result.claim.worktreePath, '.git'), 'not a gitdir\n', 'utf8')
+
+    const [status] = await claimStatuses(repo)
+    assert.equal(status?.present, true)
+    assert.equal(status?.uncommitted, null)
+    assert.equal(status?.statusProbe, 'unavailable')
   })
 
   test('release refuses to discard uncommitted work, and says why', async () => {
@@ -987,6 +1036,22 @@ describe('claims', () => {
     assert.equal(rel.worktreeRemoved, false)
     assert.match(rel.retainedBecause ?? '', /uncommitted/)
     assert.ok(existsSync(result.claim.worktreePath), 'the worktree must survive')
+  })
+
+  test('release refuses a worktree whose status could not be read', async () => {
+    const repo = makeRepo()
+    const result = await claimTicket({
+      repoRoot: repo,
+      ticket: ticket(),
+      worktreeRoot: join(temp('anvil-m3-rel-unreadable-'), 'wt'),
+    })
+    const path = result.claim.worktreePath
+    writeFileSync(join(path, '.git'), 'not a gitdir\n', 'utf8')
+
+    const rel = await releaseClaim({ repoRoot: repo, key: 'local-1' })
+    assert.equal(rel.worktreeRemoved, false)
+    assert.match(rel.retainedBecause ?? '', /status could not be read/)
+    assert.ok(existsSync(path), 'an unreadable worktree must survive')
   })
 
   test('release refuses to discard a commit on a branch with no upstream', async () => {
@@ -1220,13 +1285,58 @@ describe('claims', () => {
     assert.ok((orphans[0] ?? '').endsWith('stray'))
   })
 
-  test('a corrupt claims file does not block status', async () => {
+  test('a missing claim registry is a verified empty registry', async () => {
+    const repo = makeRepo()
+    assert.deepEqual(readClaims(repo), { schemaVersion: 1, claims: [] })
+  })
+
+  test('a corrupt claims file is an error, not an empty registry', async () => {
+    const repo = makeRepo()
+    const registry = join(repo, '.anvil', 'claims.json')
+    mkdirSync(join(repo, '.anvil'), { recursive: true })
+    writeFileSync(registry, 'not json at all', 'utf8')
+    assert.throws(() => readClaims(repo), /not valid JSON/)
+    assert.equal(readFileSync(registry, 'utf8'), 'not json at all', 'the corrupt file is not overwritten')
+  })
+
+  test('a claims file without a claims array is a corrupt registry', async () => {
     const repo = makeRepo()
     mkdirSync(join(repo, '.anvil'), { recursive: true })
-    writeFileSync(join(repo, '.anvil', 'claims.json'), 'not json at all', 'utf8')
-    // Losing the registry means an orphaned worktree, which status can find. Refusing to
-    // run would mean nothing gets done at all.
-    assert.deepEqual(readClaims(repo).claims, [])
+    writeFileSync(join(repo, '.anvil', 'claims.json'), JSON.stringify({ schemaVersion: 1, claims: 'nope' }), 'utf8')
+    assert.throws(() => readClaims(repo), /corrupt/)
+  })
+
+  test('a symlinked .anvil directory is an unsafe registry path', async (t) => {
+    const repo = makeRepo()
+    const outside = temp('anvil-claims-outside-')
+    writeFileSync(join(outside, 'claims.json'), JSON.stringify({ schemaVersion: 1, claims: [] }), 'utf8')
+    if (!canCreateDirectoryLink()) {
+      t.skip('directory links unavailable without elevation')
+      return
+    }
+    symlinkSync(outside, join(repo, '.anvil'), directoryLinkType)
+    assert.throws(() => readClaims(repo), /unsafe path/)
+  })
+
+  test('a symlinked claims file is an unsafe registry path', async (t) => {
+    const repo = makeRepo()
+    const outside = temp('anvil-claims-file-outside-')
+    const target = join(outside, 'claims.json')
+    writeFileSync(target, JSON.stringify({ schemaVersion: 1, claims: [] }), 'utf8')
+    mkdirSync(join(repo, '.anvil'), { recursive: true })
+    try {
+      symlinkSync(target, join(repo, '.anvil', 'claims.json'), 'file')
+    } catch {
+      t.skip('file symlinks unavailable without elevation')
+      return
+    }
+    assert.throws(() => readClaims(repo), /unsafe claim registry/)
+  })
+
+  test('a non-regular claims file is an unsafe registry path', async () => {
+    const repo = makeRepo()
+    mkdirSync(join(repo, '.anvil', 'claims.json'), { recursive: true })
+    assert.throws(() => readClaims(repo), /unsafe claim registry/)
   })
 })
 

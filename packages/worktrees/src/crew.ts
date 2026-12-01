@@ -27,7 +27,7 @@ import { mainWorktreeRoot } from '@anvil/git'
 import { buildProfile, type ProjectProfile } from '@anvil/profile'
 import type { Ticket } from '@anvil/tickets'
 import type { RecommendedResource } from '@anvil/tickets/context'
-import { type Claim, claimTicket, readClaims, updateClaims } from './index.ts'
+import { type Claim, claimTicket, MAX_AGENT_PID, readClaims, updateClaims } from './index.ts'
 
 // ---------------------------------------------------------------------------
 // Concurrency policy
@@ -471,15 +471,36 @@ export async function launchOpencodeAgent(options: {
   }
 }
 
-/** Is a launched agent still running? */
+/** Is a launched agent still running? Preserved for callers that need the boolean contract. */
 export function isProcessAlive(pid: number): boolean {
+  return probeProcessLiveness(pid) === 'alive'
+}
+
+export type ProcessLiveness = 'alive' | 'not-running' | 'unknown'
+
+/**
+ * Tri-state process liveness.
+ *
+ * A successful probe and `EPERM` prove the process exists. `ESRCH` proves it does not.
+ * Anything else -- an invalid PID, a platform error, a permission failure without a code --
+ * is unknown, never "not running": reporting absence we did not observe would let a crew
+ * hide a live agent.
+ */
+export function probeProcessLiveness(
+  pid: number,
+  probe: (pid: number, signal: 0) => void = (target, signal) => process.kill(target, signal),
+): ProcessLiveness {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > MAX_AGENT_PID) return 'unknown'
   try {
     // Signal 0 tests for existence without signalling.
-    process.kill(pid, 0)
-    return true
+    probe(pid, 0)
+    return 'alive'
   } catch (err) {
+    const code = (err as { code?: unknown }).code
     // EPERM means it exists but is owned by someone else.
-    return (err as { code?: string }).code === 'EPERM'
+    if (code === 'EPERM') return 'alive'
+    if (code === 'ESRCH') return 'not-running'
+    return 'unknown'
   }
 }
 

@@ -242,6 +242,35 @@ describe('the dashboard action runner', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  test('both invokers use a sanitized environment and the requested cwd', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'anvil-dashboard-env-'))
+    try {
+      const inspect = join(root, 'inspect.mjs')
+      writeFileSync(inspect, 'process.stdout.write(JSON.stringify({ cwd: process.cwd(), env: process.env }))\n')
+      const runners = dashboardInvokers({
+        entry: inspect,
+        env: {
+          ...process.env,
+          GIT_DIR: '/decoy/.git',
+          GIT_WORK_TREE: '/decoy',
+          ANVIL_TEST_SENTINEL: 'kept',
+        },
+      })
+      for (const run of [runners.invoke, runners.invokeAction]) {
+        const result = await run(['doctor'], root)
+        assert.equal(result.exitCode, 0, result.stderr)
+        const seen = JSON.parse(result.stdout) as { cwd: string; env: NodeJS.ProcessEnv }
+        assert.equal(realpathSync(seen.cwd), realpathSync(root))
+        assert.equal(seen.env.GIT_DIR, undefined)
+        assert.equal(seen.env.GIT_WORK_TREE, undefined)
+        assert.equal(seen.env.ANVIL_TEST_SENTINEL, 'kept')
+        assert.equal(seen.env.PATH, process.env.PATH)
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })
 
 interface StartedDashboard {
@@ -394,6 +423,61 @@ describe('the dashboard through the real CLI', () => {
       }
     } finally {
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('startup revision and snapshot sources ignore inherited Git repository overrides', {
+    timeout: 120_000,
+  }, async () => {
+    const bundle = resolve(TEST_DIR, '..', 'dist', 'cli.js')
+    const entry = existsSync(bundle) ? bundle : resolve(TEST_DIR, '..', 'src', 'main.ts')
+    const target = mkdtempSync(join(tmpdir(), 'anvil-dashboard-target-'))
+    const decoy = mkdtempSync(join(tmpdir(), 'anvil-dashboard-decoy-'))
+    try {
+      const makeRepo = (dir: string, file: string): string => {
+        spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir, stdio: 'pipe' })
+        spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'pipe' })
+        spawnSync('git', ['config', 'user.name', 'Test'], { cwd: dir, stdio: 'pipe' })
+        writeFileSync(join(dir, file), `${file}\n`)
+        spawnSync('git', ['add', '.'], { cwd: dir, stdio: 'pipe' })
+        spawnSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir, stdio: 'pipe' })
+        return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim()
+      }
+      const targetHead = makeRepo(target, 'target.txt')
+      const decoyHead = makeRepo(decoy, 'decoy.txt')
+      assert.notEqual(targetHead, decoyHead)
+
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        GIT_DIR: join(decoy, '.git'),
+        GIT_WORK_TREE: decoy,
+      }
+      const started = await startDashboard(entry, target, env)
+      try {
+        const boot = await fetch(started.url, { redirect: 'manual' })
+        assert.equal(boot.status, 302)
+        const cookie = (boot.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+        assert.notEqual(cookie, '')
+
+        const snapshot = await fetch(new URL('/api/snapshot', started.url), { headers: { cookie } })
+        assert.equal(snapshot.status, 200, await snapshot.clone().text())
+        const data = (await snapshot.json()) as {
+          repository: { profile: { ok: boolean; data: { root?: string } | null } }
+          verification: { currentRevision: string | null }
+        }
+        assert.equal(data.verification.currentRevision, targetHead, 'the startup probe uses --repo, not GIT_DIR')
+        assert.equal(data.repository.profile.ok, true)
+        assert.equal(
+          realpathSync(data.repository.profile.data?.root ?? ''),
+          realpathSync(target),
+          'snapshot sources run in the requested repository',
+        )
+      } finally {
+        await stopDashboard(started)
+      }
+    } finally {
+      rmSync(target, { recursive: true, force: true })
+      rmSync(decoy, { recursive: true, force: true })
     }
   })
 

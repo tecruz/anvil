@@ -26,7 +26,7 @@ import {
   toAnvilError,
   VERSION,
 } from '@anvil/core'
-import { discoverRepo, type GitRepoInfo } from '@anvil/git'
+import { clearGitRepositoryOverrides, discoverRepo, type GitRepoInfo } from '@anvil/git'
 import { configCommand } from './commands/config.ts'
 import { crewCommand } from './commands/crew.ts'
 import { dashboardCommand } from './commands/dashboard.ts'
@@ -135,8 +135,10 @@ export async function run(argv: string[]): Promise<number> {
   // Best-effort repo discovery. A missing repo is not an error until a command needs it,
   // and neither is git itself being absent: `anvil version --json` must not require a git
   // install. Commands that do need a repository discover it again inside their own `run`,
-  // where the failure is funnelled into an envelope with the real exit code.
-  const repo = await discoverRepoBestEffort()
+  // where the failure is funnelled into an envelope with the real exit code. The dashboard
+  // alone clears repository-selection overrides so its `--repo` and current directory cannot
+  // be redirected by an inherited GIT_DIR or GIT_WORK_TREE.
+  const repo = await discoverRepoBestEffort(command.name === 'dashboard' ? clearGitRepositoryOverrides() : undefined)
 
   const colorEnabled = shouldUseColor({
     noColor,
@@ -219,9 +221,9 @@ function renderFailureText(err: AnvilError, style: ReturnType<typeof makeStyle>)
  * rejection: a raw stack trace and exit 1 on every command, contradicting this file's own
  * claim that `--json` is the only mode that writes on failure.
  */
-async function discoverRepoBestEffort(): Promise<GitRepoInfo | null> {
+async function discoverRepoBestEffort(env?: NodeJS.ProcessEnv): Promise<GitRepoInfo | null> {
   try {
-    return await discoverRepo(process.cwd())
+    return await discoverRepo(process.cwd(), env)
   } catch {
     return null
   }

@@ -309,6 +309,7 @@ export const statusCommand: Command = {
         worktree: s.claim.worktreePath,
         present: s.present,
         uncommitted: s.uncommitted,
+        statusProbe: s.statusProbe,
         unpushed: s.unpushed,
         hasUpstream: s.hasUpstream,
         lastCommitAgeSeconds: s.lastCommitAgeSeconds,
@@ -333,7 +334,11 @@ export const statusCommand: Command = {
               st.claim.key,
               st.claim.branch,
               st.present ? s.green('ok') : s.red('gone'),
-              st.uncommitted === 0 ? s.dim('0') : s.yellow(String(st.uncommitted)),
+              st.uncommitted === null
+                ? s.yellow('unknown')
+                : st.uncommitted === 0
+                  ? s.dim('0')
+                  : s.yellow(String(st.uncommitted)),
               st.unpushed === null ? s.dim('-') : st.unpushed === 0 ? s.dim('0') : s.yellow(String(st.unpushed)),
               age(st.lastCommitAgeSeconds),
               st.orphaned ? s.red('orphaned') : st.branchMismatch ? s.yellow('moved') : st.claim.state,
@@ -341,13 +346,13 @@ export const statusCommand: Command = {
             s,
           ),
         )
-        const risky = statuses.filter((st) => st.uncommitted > 0 || (st.unpushed ?? 0) > 0)
+        const risky = statuses.filter((st) => (st.uncommitted ?? 0) > 0 || (st.unpushed ?? 0) > 0)
         if (risky.length > 0) {
           out.push('')
           out.push(s.yellow(`${risky.length} claim(s) hold work that a release would discard`))
           for (const st of risky) {
             const parts: string[] = []
-            if (st.uncommitted > 0) parts.push(`${st.uncommitted} uncommitted`)
+            if ((st.uncommitted ?? 0) > 0) parts.push(`${st.uncommitted} uncommitted`)
             if ((st.unpushed ?? 0) > 0) parts.push(`${st.unpushed} unpushed`)
             out.push(`  ${st.claim.key}: ${parts.join(', ')}`)
           }

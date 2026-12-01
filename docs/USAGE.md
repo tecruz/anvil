@@ -398,8 +398,9 @@ What each step does:
 - **`ship`** runs the pipeline in a deliberate order: refuse, verify, diff, push, pull
   request, ticket. The stages that could lose work or leave debris on the remote run
   last, so a failed verification means nothing reached the remote at all. It refuses
-  before pushing when the worktree has uncommitted changes or the branch has no commits
-  beyond its base. `ship` needs `gh` and a GitHub remote for the pull request; the ticket
+  before pushing when the worktree has uncommitted changes, its status cannot be read, or
+  the branch has no commits beyond its base. `ship` needs `gh` and a GitHub remote for the
+  pull request; the ticket
   update goes back to the provider the claim came from, so a local ticket is advanced
   locally instead of being looked for on GitHub. When
   `features.requireCurrentVerification` is enabled, `ship` also refuses before the push
@@ -409,11 +410,19 @@ What each step does:
   remote.
 - **`release`** removes the worktree, and refuses to remove one holding uncommitted
   changes or unpushed commits unless `--force` is passed — and says which of the two it
-  found.
+  found. It also refuses a worktree whose status could not be read, because an unreadable
+  tree is not a clean one.
 
 `anvil status` shows every claim: branch, worktree, uncommitted changes and unpushed
 commits, reported separately because they need different handling. `anvil status
 --orphans` also lists worktrees git knows about that no claim references.
+
+A failed worktree status probe is not an empty worktree: `anvil status --json` and
+`anvil crew status --json` report `uncommitted: null` with `statusProbe: "unavailable"`,
+and the text output says `unknown` instead of `0`. A successful empty probe stays a
+numeric `0` with `statusProbe: "ok"`. A missing `.anvil/claims.json` is a successful empty
+registry; a corrupt, unreadable or unsafe registry is a command failure, so a damaged
+registry is never shown as "no claims".
 
 ## Reviewing setup plans: `anvil setup`
 
@@ -775,7 +784,9 @@ clean one. The commands are printed, never run.
 verified brief gaps and a read-only view of the staged diff; **Work** covers claims, worktrees,
 uncommitted and unpushed changes, and agent liveness. Each value names the CLI command behind
 it, and every refresh re-reads those commands in offline mode. A failed command appears as an
-error beside the other views; it never renders as an empty result.
+error beside the other views; it never renders as an empty result. A worktree status that
+could not be read is shown as unknown, never as zero, and a corrupt claim registry is an error
+rather than "no claims".
 
 When the pasted text states an approval gate — "the audit and proposal are approved before
 implementation" — the brief quotes that sentence and separates *start now* from *wait for
@@ -1098,7 +1109,7 @@ which is the command whose whole job is to write three of them.
 | --- | --- | --- |
 | `<repo>/.anvil/staging/` | the `init` bundle and its manifest | no |
 | `<repo>/.anvil/tickets/` | local markdown tickets | no |
-| `<repo>/.anvil/claims.json` | the claim registry, in the main worktree | no |
+| `<repo>/.anvil/claims.json` | the claim registry, in the main worktree; read as a regular file without following links | no |
 | `<worktree>/.anvil/ticket.md` | the ticket context bundle for the agent | no |
 | `<worktree>/.anvil/AGENTS.md` | the worktree's rule overlay | no |
 | `<worktree>/.anvil/hooks/` | the worktree's `pre-push` guard, and wrappers for the repository's own hooks | no |

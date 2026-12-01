@@ -189,6 +189,8 @@ export interface CliInvokerOptions {
   entry?: string
   /** Process timeout in milliseconds. Defaults to the short snapshot limit. */
   timeoutMs?: number
+  /** Environment for the child process. Defaults to this process's environment. */
+  env?: NodeJS.ProcessEnv
 }
 
 export function createCliInvoker(options: CliInvokerOptions = {}): McpInvoke {
@@ -201,6 +203,7 @@ export function createCliInvoker(options: CliInvokerOptions = {}): McpInvoke {
     }
     const result = await runProcess(process.execPath, [target, ...args], {
       cwd,
+      ...(options.env === undefined ? {} : { env: options.env }),
       maxBuffer: 32 * 1024 * 1024,
       timeoutMs,
     })

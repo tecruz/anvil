@@ -12,6 +12,7 @@ import { resolve } from 'node:path'
 import { AnvilError, ErrorCode, parseCliArgs } from '@anvil/core'
 import { createDashboardServer, type DashboardInvoke, type StagedFileView, type StagedView } from '@anvil/dashboard'
 import { diffFile, inspectStaging, readRepoFile, readStaged, renderUnifiedDiff, summarize } from '@anvil/derive'
+import { clearGitRepositoryOverrides } from '@anvil/git'
 import { createCliInvoker, DASHBOARD_ACTION_TIMEOUT_MS } from '../mcp.ts'
 import { evidenceStore, headRevision, readVerificationEvidence } from './crew.ts'
 import type { Command } from './types.ts'
@@ -88,13 +89,14 @@ export interface DashboardInvokers {
  * tests can prove a slow check survives on the action runner with a short wait.
  */
 export function dashboardInvokers(
-  options: { entry?: string; snapshotTimeoutMs?: number; actionTimeoutMs?: number } = {},
+  options: { entry?: string; snapshotTimeoutMs?: number; actionTimeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
 ): DashboardInvokers {
   const { entry, snapshotTimeoutMs, actionTimeoutMs = DASHBOARD_ACTION_TIMEOUT_MS } = options
   // exactOptionalPropertyTypes: omit undefined keys rather than passing them through.
   const invokeOptions = {
     ...(entry === undefined ? {} : { entry }),
     ...(snapshotTimeoutMs === undefined ? {} : { timeoutMs: snapshotTimeoutMs }),
+    env: clearGitRepositoryOverrides(options.env ?? process.env),
   }
   return {
     invoke: createCliInvoker(invokeOptions),
@@ -157,7 +159,7 @@ export const dashboardCommand: Command = {
     // leave currentRevision null so the snapshot reports verification as explicitly unknown.
     let currentRevision: string | null = null
     try {
-      currentRevision = await headRevision(repoRoot)
+      currentRevision = await headRevision(repoRoot, clearGitRepositoryOverrides())
     } catch {
       currentRevision = null
     }

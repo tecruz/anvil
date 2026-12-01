@@ -511,6 +511,13 @@ async function checkRefusals(options: ShipOptions): Promise<Refusal> {
   }
 
   const status: WorktreeStatus = await worktreeStatus(options.worktreePath)
+  if (!status.statusReadOk) {
+    return {
+      ok: false,
+      detail: `Cannot read worktree status in ${options.worktreePath}: ${status.statusReadError ?? 'unknown error'}. Ship ships a verified commit, not a guess.`,
+      hint: 'Inspect the worktree with `git status`, repair it, then run `anvil ship` again.',
+    }
+  }
   if (status.changes.length > 0) {
     return {
       ok: false,

@@ -18,7 +18,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { AnvilError, type DeclaredCommand, ErrorCode, probeCommandVersion } from '@anvil/core'
 import {
@@ -105,18 +105,59 @@ export function claimsPath(repoRoot: string): string {
 
 export function readClaims(repoRoot: string): ClaimRegistry {
   const path = claimsPath(repoRoot)
-  if (!existsSync(path)) return { schemaVersion: 1, claims: [] }
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    if (typeof parsed !== 'object' || parsed === null) return { schemaVersion: 1, claims: [] }
-    const reg = parsed as ClaimRegistry
-    return Array.isArray(reg.claims) ? reg : { schemaVersion: 1, claims: [] }
-  } catch {
-    // A corrupt registry must not block work. Losing the registry means an orphaned
-    // worktree, which `anvil status --orphan` can find; refusing to run means nothing
-    // gets done at all.
-    return { schemaVersion: 1, claims: [] }
+  const stateDir = join(repoRoot, '.anvil')
+  const dirStat = lstatSync(stateDir, { throwIfNoEntry: false })
+  if (dirStat === undefined) return { schemaVersion: 1, claims: [] }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new AnvilError(
+      ErrorCode.PreflightFailed,
+      `Refusing to read the claim registry through an unsafe path: ${stateDir}`,
+      {
+        hint: 'The .anvil directory must be a real directory, not a link or another file type.',
+        details: { path: stateDir },
+      },
+    )
   }
+
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (stat === undefined) return { schemaVersion: 1, claims: [] }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new AnvilError(ErrorCode.PreflightFailed, `Refusing to read an unsafe claim registry: ${path}`, {
+      hint: 'The claim registry must be a regular file; links and other file types are not followed.',
+      details: { path },
+    })
+  }
+
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    throw new AnvilError(ErrorCode.PreflightFailed, `Cannot read the claim registry at ${path}: ${detail}`, {
+      hint: 'Repair or remove .anvil/claims.json, or restore it from a backup.',
+      cause: err,
+      details: { path },
+    })
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    throw new AnvilError(ErrorCode.PreflightFailed, `The claim registry at ${path} is not valid JSON: ${detail}`, {
+      hint: 'Repair or remove .anvil/claims.json, or restore it from a backup.',
+      cause: err,
+      details: { path },
+    })
+  }
+  if (typeof parsed !== 'object' || parsed === null || !Array.isArray((parsed as ClaimRegistry).claims)) {
+    throw new AnvilError(ErrorCode.PreflightFailed, `The claim registry at ${path} is corrupt`, {
+      hint: 'The file must be a JSON object with a claims array. Repair it or restore it from a backup.',
+      details: { path },
+    })
+  }
+  return parsed as ClaimRegistry
 }
 
 /**
@@ -215,20 +256,39 @@ export function readAgentSession(worktreePath: string): AgentSession | null {
 }
 
 /**
+ * The largest PID anvil accepts. Linux's pid_max can be raised to 2^22, macOS and Windows
+ * stay well below this, and the JSON/process APIs this value feeds are 32-bit signed. Any
+ * larger value is malformed rather than a very large process.
+ */
+export const MAX_AGENT_PID = 2_147_483_647
+
+function validAgentPid(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value > 0 && value <= MAX_AGENT_PID ? value : null
+  }
+  // The legacy field is a string, but only a complete decimal is a PID; `parseInt` used to
+  // accept `123abc` as 123, which turns a malformed registry into a probe of an unrelated
+  // process.
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    const parsed = Number(value)
+    return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= MAX_AGENT_PID ? parsed : null
+  }
+  return null
+}
+
+/**
  * The pid of a claim's agent, whether it was recorded as a pid or as the legacy string.
  *
  * Two field names for one value, because the registry is written on disk and read back by
- * versions that disagree about the name.
+ * versions that disagree about the name. Only a positive integer in the supported range is a
+ * PID; anything else is unknown, never a numeric prefix or a fractional value.
  */
 export function claimAgentPid(claim: Claim): number | null {
   const agent = claim.agent
   if (agent === undefined) return null
-  if (typeof agent.pid === 'number' && Number.isFinite(agent.pid)) return agent.pid
-  if (typeof agent.sessionId === 'string') {
-    const parsed = Number.parseInt(agent.sessionId, 10)
-    if (Number.isFinite(parsed)) return parsed
-  }
-  return null
+  const current = validAgentPid(agent.pid)
+  if (current !== null) return current
+  return validAgentPid(agent.sessionId)
 }
 
 /**
@@ -604,7 +664,11 @@ export async function releaseClaim(options: ReleaseOptions): Promise<ReleaseResu
   }
 
   const losing: string[] = []
-  if (status?.dirty === true) losing.push(`${status.changes.length} uncommitted change(s)`)
+  if (status !== null && !status.statusReadOk) {
+    losing.push(`worktree status could not be read (${status.statusReadError ?? 'unknown error'})`)
+  } else if (status?.dirty === true) {
+    losing.push(`${status.changes.length} uncommitted change(s)`)
+  }
   if (unpushedCount > 0) {
     losing.push(`${unpushedCount} unpushed commit(s)`)
   } else if (unpushedUnknown) {
@@ -695,12 +759,16 @@ export async function releaseClaim(options: ReleaseOptions): Promise<ReleaseResu
 // Status
 // ---------------------------------------------------------------------------
 
+export type StatusProbe = 'ok' | 'unavailable'
+
 export interface ClaimStatus {
   claim: Claim
   /** The worktree directory still exists. */
   present: boolean
-  /** Uncommitted changes, counted. */
-  uncommitted: number
+  /** Uncommitted changes, counted; null when the worktree is absent or its probe failed. */
+  uncommitted: number | null
+  /** Whether the uncommitted count could be sampled. */
+  statusProbe: StatusProbe
   /** Commits not on an upstream. */
   unpushed: number | null
   hasUpstream: boolean
@@ -723,7 +791,8 @@ export async function claimStatuses(repoRoot: string): Promise<ClaimStatus[]> {
       out.push({
         claim,
         present: false,
-        uncommitted: 0,
+        uncommitted: null,
+        statusProbe: 'unavailable',
         unpushed: null,
         hasUpstream: false,
         lastCommitAgeSeconds: null,
@@ -739,7 +808,8 @@ export async function claimStatuses(repoRoot: string): Promise<ClaimStatus[]> {
     out.push({
       claim,
       present: true,
-      uncommitted: status.changes.length,
+      uncommitted: status.statusReadOk ? status.changes.length : null,
+      statusProbe: status.statusReadOk ? 'ok' : 'unavailable',
       unpushed: status.unpushed,
       hasUpstream: status.hasUpstream,
       lastCommitAgeSeconds: status.lastCommitAgeSeconds,

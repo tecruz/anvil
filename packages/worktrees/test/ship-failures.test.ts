@@ -177,6 +177,22 @@ describe('ship: shared verification plan', () => {
   })
 })
 
+describe('ship: unreadable worktree status', () => {
+  test('refuses instead of inferring a clean worktree', async () => {
+    const { repo } = makeRepoWithOrigin()
+    const transport = recordingTransport({})
+    const { worktreePath } = await claimAndCommit(repo)
+    writeFileSync(join(worktreePath, '.git'), 'not a gitdir\n', 'utf8')
+
+    const result = await ship(shipOptions(repo, worktreePath, transport))
+
+    assert.equal(result.ok, false)
+    assert.equal(result.stages[0]?.name, 'refuse')
+    assert.match(result.stages[0]?.detail ?? '', /Cannot read worktree status/)
+    assert.equal(transport.calls.filter((call) => call.startsWith('push')).length, 0)
+  })
+})
+
 describe('ship: required current verification', () => {
   test('missing evidence refuses before the push, even with --skip-verify', async () => {
     const { repo } = makeRepoWithOrigin()
