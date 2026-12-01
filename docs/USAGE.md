@@ -411,8 +411,8 @@ What each step does:
   remote.
 - **`release`** removes the worktree, and refuses to remove one holding uncommitted
   changes or unpushed commits unless `--force` is passed — and says which of the two it
-  found. It also refuses a worktree whose status could not be read, because an unreadable
-  tree is not a clean one.
+  found. It also refuses a worktree whose status could not be read unless `--force` is
+  passed, because an unreadable tree is not a clean one; `--force` discards it too.
 
 `anvil status` shows every claim: branch, worktree, uncommitted changes and unpushed
 commits, reported separately because they need different handling. `anvil status
@@ -425,12 +425,12 @@ numeric `0` with `statusProbe: "ok"`. A missing `.anvil/claims.json` is a succes
 registry; a corrupt, unreadable or unsafe registry is a command failure, so a damaged
 registry is never shown as "no claims". The supported `schemaVersion` (1) and every claim's
 required fields are checked (a legacy `agent.sessionId` string is still accepted). `.anvil`
-must be a real directory at `<repo>/.anvil`; `claims.json` is opened without following links,
-its descriptor must still name the regular file that was just inspected, and the directory is
-checked again after the read. That refuses a link, a non-regular file, a file swapped around
-its open, or a directory swapped before or after the read. Node offers no handle-relative
-open, so a swap-and-restore entirely between checks is not detectable, and whoever can do
-that can already write the registry directly.
+must be a real directory at `<repo>/.anvil`; `claims.json` is opened without following links
+or blocking on a non-regular file, its descriptor must still name the regular file that was just
+inspected, and the directory is checked again after the read. That refuses a link, a non-regular
+file, a file swapped around its open, or a directory swapped before or after the read. Node offers
+no handle-relative open, so a swap-and-restore entirely between checks is not detectable, and
+whoever can do that can already write the registry directly.
 
 ## Reviewing setup plans: `anvil setup`
 

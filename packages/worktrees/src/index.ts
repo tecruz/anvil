@@ -253,6 +253,22 @@ function verifyStateDirectory(stateDir: string, expected: string, before: Stats)
   if (!samePath(resolved, expected)) throw unsafeStateDirectory(stateDir)
 }
 
+/**
+ * Flags for opening the claim registry.
+ *
+ * `O_NOFOLLOW` refuses a link swapped in after the `lstat`. `O_NONBLOCK` stops a FIFO
+ * swapped in at the same point from blocking the open: a FIFO opened read-only normally
+ * waits for a writer, which would hang before `fstat` can reject it. Both are undefined
+ * on Windows, where `0` is a no-op. Reading a regular file with `O_NONBLOCK` is unaffected.
+ *
+ * Exported so the platform-dependent flag mapping can be tested without racing the
+ * filesystem between its `lstat` and `open`.
+ */
+export function claimRegistryOpenFlags(): number {
+  const optional = (flag: number | undefined): number => (typeof flag === 'number' ? flag : 0)
+  return constants.O_RDONLY | optional(constants.O_NOFOLLOW) | optional(constants.O_NONBLOCK)
+}
+
 export function readClaims(repoRoot: string): ClaimRegistry {
   const path = claimsPath(repoRoot)
   const stateDir = join(repoRoot, '.anvil')
@@ -278,8 +294,9 @@ export function readClaims(repoRoot: string): ClaimRegistry {
   // lstat and open are two path lookups, so a file swapped between them would be read from
   // a different inode than the one that passed the link check. Open through a descriptor
   // instead: O_NOFOLLOW refuses a link on platforms that provide it (it is undefined on
-  // Windows), then fstat proves the descriptor still names the same regular file. The
-  // parent directory is checked again after the read for the same reason.
+  // Windows), then fstat proves the descriptor still names the same regular file. O_NONBLOCK
+  // keeps a FIFO swapped in at the same point from blocking the open before fstat can reject
+  // it. The parent directory is checked again after the read for the same reason.
   //
   // Node has no openat or handle-relative open, so every check is still a path lookup. This
   // refuses links and non-regular files, detects a file swapped between the pre-open lstat
@@ -288,9 +305,8 @@ export function readClaims(repoRoot: string): ClaimRegistry {
   // that can already write the registry directly.
   let text: string
   let fd: number | undefined
-  const noFollow = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0
   try {
-    fd = openSync(path, constants.O_RDONLY | noFollow)
+    fd = openSync(path, claimRegistryOpenFlags())
     const opened = fstatSync(fd)
     if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
       throw unsafeRegistry(path, 'the file changed while it was being opened')

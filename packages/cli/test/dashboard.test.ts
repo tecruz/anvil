@@ -17,6 +17,13 @@ import {
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url))
 
+/** Read an environment variable by name, ignoring case: Windows spells the inherited `PATH` as `Path`. */
+function envVar(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const wanted = name.toLowerCase()
+  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === wanted)
+  return key === undefined ? undefined : env[key]
+}
+
 /** A staged manifest whose staged file has disappeared must not look like a deletion. */
 describe('the dashboard staging view', () => {
   test('a missing staged file stays an error instead of becoming an empty diff', () => {
@@ -265,7 +272,7 @@ describe('the dashboard action runner', () => {
         assert.equal(seen.env.GIT_DIR, undefined)
         assert.equal(seen.env.GIT_WORK_TREE, undefined)
         assert.equal(seen.env.ANVIL_TEST_SENTINEL, 'kept')
-        assert.equal(seen.env.PATH, process.env.PATH)
+        assert.equal(envVar(seen.env, 'PATH'), envVar(process.env, 'PATH'))
       }
     } finally {
       rmSync(root, { recursive: true, force: true })

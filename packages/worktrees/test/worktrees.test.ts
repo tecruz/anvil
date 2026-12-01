@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import {
   chmodSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -37,6 +38,7 @@ import { LocalTicketProvider, parseTicketFile, renderTicketFile } from '@anvil/p
 import { branchNameFor, parseRef, slugify, type Ticket } from '@anvil/tickets'
 import { AGENTS_OVERLAY, CONTEXT_FILE, renderAgentsOverlay, renderContextBundle } from '@anvil/tickets/context'
 import {
+  claimRegistryOpenFlags,
   claimStatuses,
   claimTicket,
   defaultWorktreeRoot,
@@ -1415,6 +1417,17 @@ describe('claims', () => {
     const repo = makeRepo()
     mkdirSync(join(repo, '.anvil', 'claims.json'), { recursive: true })
     assert.throws(() => readClaims(repo), /unsafe claim registry/)
+  })
+
+  test('the registry open never waits on a swapped-in FIFO and still refuses a link', () => {
+    const flags = claimRegistryOpenFlags()
+    assert.equal(flags & (constants.O_WRONLY | constants.O_RDWR), 0, 'the registry is opened read-only')
+    if (typeof constants.O_NOFOLLOW === 'number') {
+      assert.notEqual(flags & constants.O_NOFOLLOW, 0, 'a link swapped in before open must be refused')
+    }
+    if (typeof constants.O_NONBLOCK === 'number') {
+      assert.notEqual(flags & constants.O_NONBLOCK, 0, 'a FIFO swapped in before open must not block')
+    }
   })
 })
 

@@ -347,14 +347,22 @@ export const statusCommand: Command = {
           ),
         )
         const risky = statuses.filter((st) => (st.uncommitted ?? 0) > 0 || (st.unpushed ?? 0) > 0)
-        if (risky.length > 0) {
+        const unknown = statuses.filter((st) => st.present && st.statusProbe === 'unavailable')
+        if (risky.length > 0 || unknown.length > 0) {
           out.push('')
-          out.push(s.yellow(`${risky.length} claim(s) hold work that a release would discard`))
-          for (const st of risky) {
-            const parts: string[] = []
-            if ((st.uncommitted ?? 0) > 0) parts.push(`${st.uncommitted} uncommitted`)
-            if ((st.unpushed ?? 0) > 0) parts.push(`${st.unpushed} unpushed`)
-            out.push(`  ${st.claim.key}: ${parts.join(', ')}`)
+          if (risky.length > 0) {
+            out.push(s.yellow(`${risky.length} claim(s) hold work that a release would discard`))
+            for (const st of risky) {
+              const parts: string[] = []
+              if ((st.uncommitted ?? 0) > 0) parts.push(`${st.uncommitted} uncommitted`)
+              if ((st.unpushed ?? 0) > 0) parts.push(`${st.unpushed} unpushed`)
+              out.push(`  ${st.claim.key}: ${parts.join(', ')}`)
+            }
+          }
+          if (unknown.length > 0) {
+            if (risky.length > 0) out.push('')
+            out.push(s.yellow(`${unknown.length} claim(s) with unknown worktree status`))
+            for (const st of unknown) out.push(`  ${st.claim.key}: status could not be read`)
           }
         }
       }

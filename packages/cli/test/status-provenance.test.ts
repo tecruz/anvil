@@ -101,6 +101,8 @@ describe('status provenance', () => {
     const text = runAnvil(repo, ['status'])
     assert.equal(text.status, 0, text.stderr)
     assert.match(text.stdout, /unknown/)
+    assert.match(text.stdout, /1 claim\(s\) with unknown worktree status/)
+    assert.doesNotMatch(text.stdout, /hold work that a release would discard/)
   })
 
   test('a successful empty probe keeps a numeric zero in status and crew status', () => {
