@@ -478,7 +478,7 @@ describe('office global guidance boundary', () => {
 })
 
 describe('office guidance physical resolution', () => {
-  test('an absolute link-then-.. alias inside a checkout is ignored', (t) => {
+  test('an absolute link-then-.. alias is judged by the path the platform will read', (t) => {
     const { env, git } = isolated()
     const root = temp('anvil-office-alias-')
     const repo = makeRepo(git, join(root, 'repo'))
@@ -494,10 +494,39 @@ describe('office guidance physical resolution', () => {
       return
     }
 
-    // Lexically this is <root>/playbooks (outside the checkout); physically it is
-    // <repo>/playbooks because the link is resolved before `..`.
     const alias = `${link}/../playbooks`
     const base = portfolioEnv(withoutGuidanceOverrides(env))
+
+    if (process.platform === 'win32') {
+      // Win32 collapses `link/..` lexically before the link is resolved, so this alias is
+      // <root>/playbooks, not <repo>/playbooks. The lexical target is outside every
+      // checkout, so the policy allows it, and the loader reads that same lexical path.
+      mkdirSync(join(root, 'playbooks'))
+      writeFileSync(join(root, 'playbooks', 'lexical-probe.yaml'), playbookYaml('lexical-probe'), 'utf8')
+      writeFileSync(join(repo, 'lexical-probe.txt'), 'fixture\n', 'utf8')
+      const json = jsonOf(run(repo, ['plan', '--offline', '--json'], { ...base, ANVIL_PLAYBOOKS: alias }))
+      const playbooks = (json.data?.playbooks ?? []) as Array<{ id?: string }>
+      const warnings = (json.data?.warnings ?? []) as string[]
+      assert.equal(
+        playbooks.some((playbook) => playbook.id === 'lexical-probe'),
+        true,
+        'the alias must be read as its lexical path',
+      )
+      assert.equal(
+        playbooks.some((playbook) => playbook.id === 'boundary-probe'),
+        false,
+        'the checkout copy behind the link must not be read',
+      )
+      assert.equal(
+        warnings.some((warning) => warning.includes('Global guidance ignored')),
+        false,
+        JSON.stringify(warnings),
+      )
+      return
+    }
+
+    // POSIX resolves the link first: lexically this is <root>/playbooks (outside the
+    // checkout), but physically it is <repo>/playbooks.
     const json = jsonOf(run(repo, ['plan', '--offline', '--json'], { ...base, ANVIL_PLAYBOOKS: alias }))
     const playbooks = (json.data?.playbooks ?? []) as Array<{ id?: string }>
     const warnings = (json.data?.warnings ?? []) as string[]
@@ -511,7 +540,7 @@ describe('office guidance physical resolution', () => {
     )
   })
 
-  test('a cwd-relative link-then-.. alias is rejected before it is read', (t) => {
+  test('a cwd-relative link-then-.. alias is rejected before it is read when the read path is inside', (t) => {
     const { git } = isolated()
     const root = temp('anvil-office-alias-relative-')
     const repo = makeRepo(git, join(root, 'repo'))
@@ -531,7 +560,44 @@ describe('office guidance physical resolution', () => {
         ANVIL_PLAYBOOKS: 'link/../playbooks',
       },
     })
+
+    if (process.platform === 'win32') {
+      // Win32 collapses `link/..` lexically, so the read path is <root>/playbooks, which is
+      // outside every checkout and therefore allowed. A lexical path inside the checkout is
+      // still rejected.
+      assert.equal(policy.isAllowedPath('link/../playbooks', root), true)
+      assert.equal(
+        policy.notices.some((notice) => notice.includes('ANVIL_PLAYBOOKS')),
+        false,
+        JSON.stringify(policy.notices),
+      )
+      assert.equal(policy.isAllowedPath(join('repo', 'nested', '..', 'playbooks'), root), false)
+      return
+    }
+
     assert.equal(policy.isAllowedPath('link/../playbooks', root), false)
+    assert.ok(
+      policy.notices.some((notice) => notice.includes('ANVIL_PLAYBOOKS')),
+      JSON.stringify(policy.notices),
+    )
+  })
+
+  test('a lexical .. path inside a checkout is rejected with a notice', () => {
+    const { git } = isolated()
+    const root = temp('anvil-office-alias-lexical-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    mkdirSync(join(repo, 'nested'))
+    mkdirSync(join(repo, 'playbooks'))
+    const alias = join('repo', 'nested', '..', 'playbooks')
+
+    const policy = createPortfolioGuidancePolicy({
+      cwd: root,
+      env: {
+        ANVIL_CONFIG_HOME: join(root, 'config-home'),
+        ANVIL_PLAYBOOKS: alias,
+      },
+    })
+    assert.equal(policy.isAllowedPath(alias, root), false)
     assert.ok(
       policy.notices.some((notice) => notice.includes('ANVIL_PLAYBOOKS')),
       JSON.stringify(policy.notices),
