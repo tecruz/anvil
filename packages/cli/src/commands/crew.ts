@@ -34,7 +34,13 @@ import { buildProfile, verificationPlan } from '@anvil/profile'
 import { requireCapability } from '@anvil/providers'
 import type { Ticket, TicketRef } from '@anvil/tickets'
 import { claimAgentPid, claimStatuses, readAgentSession, readClaims } from '@anvil/worktrees'
-import { type CrewVerifyResult, crewUp, crewVerify, isProcessAlive, mapWithConcurrency } from '@anvil/worktrees/crew'
+import {
+  type CrewVerifyResult,
+  crewUp,
+  crewVerify,
+  mapWithConcurrency,
+  probeProcessLiveness,
+} from '@anvil/worktrees/crew'
 import { formatCost, lookupSessionCosts } from '../cost.ts'
 import { ticketProviderFor } from '../tickets.ts'
 import {
@@ -354,13 +360,13 @@ export async function worktreeRevision(worktree: string): Promise<string | null>
  * page load must not call it. The same read-only guards the setup probe uses are applied here; the
  * result is a commit id, never a dirty-state claim.
  */
-export async function headRevision(worktree: string): Promise<string | null> {
+export async function headRevision(worktree: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
   const head = await runProcess(
     'git',
     // --no-lazy-fetch keeps a promisor repository from fetching a missing commit; on older Git
     // the unknown option makes the probe fail closed and the revision is reported as unknown.
     ['--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false', 'rev-parse', '--verify', 'HEAD^{commit}'],
-    { cwd: worktree, env: readOnlyGitEnv() },
+    { cwd: worktree, env: readOnlyGitEnv(env) },
   )
   return head.exitCode === 0 ? head.stdout.trim() : null
 }
@@ -680,7 +686,8 @@ async function crewStatusFlow(
   const rows = await mapWithConcurrency(statuses, 8, async (st) => {
     const claim = st.claim
     const pid = claimAgentPid(claim)
-    const alive = pid !== null ? isProcessAlive(pid) : null
+    const liveness = pid === null ? null : probeProcessLiveness(pid)
+    const alive = liveness === null ? null : liveness === 'unknown' ? null : liveness === 'alive'
     // The session the agent opened, as the opencode plugin recorded it in the worktree.
     // Absent when the plugin is not installed, which is a fact about the machine rather
     // than an error.
@@ -707,6 +714,7 @@ async function crewStatusFlow(
         worktree: r.status.claim.worktreePath,
         present: r.status.present,
         uncommitted: r.status.uncommitted,
+        statusProbe: r.status.statusProbe,
         unpushed: r.status.unpushed,
         lastCommitAgeSeconds: r.status.lastCommitAgeSeconds,
         agentPid: r.pid,
@@ -745,7 +753,11 @@ async function crewStatusFlow(
           const base = [
             r.status.claim.key,
             r.status.present ? s.green('ok') : s.red('gone'),
-            r.status.uncommitted === 0 ? s.dim('0') : s.yellow(String(r.status.uncommitted)),
+            r.status.uncommitted === null
+              ? s.yellow('unknown')
+              : r.status.uncommitted === 0
+                ? s.dim('0')
+                : s.yellow(String(r.status.uncommitted)),
             r.status.unpushed === null
               ? s.dim('-')
               : r.status.unpushed === 0

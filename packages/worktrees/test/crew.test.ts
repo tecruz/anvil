@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { buildProfile, type ProjectProfile } from '@anvil/profile'
 import type { Ticket } from '@anvil/tickets'
-import { claimAgentPid, readAgentSession, readClaims, writeClaims } from '@anvil/worktrees'
+import { type Claim, claimAgentPid, readAgentSession, readClaims, writeClaims } from '@anvil/worktrees'
 import {
   agentPrompt,
   concurrencyFor,
@@ -18,6 +18,7 @@ import {
   launchOpencodeAgent,
   mapWithConcurrency,
   PROMPT_FILE,
+  probeProcessLiveness,
 } from '@anvil/worktrees/crew'
 
 const temps: string[] = []
@@ -351,7 +352,7 @@ describe('crew up', () => {
         claims: [
           {
             key: 'local-1',
-            ticket: { provider: 'local', id: '1' },
+            ticket: { provider: 'local', id: '1', key: 'local-1' },
             branch: 'feat/one',
             baseBranch: 'main',
             baseRef: 'main',
@@ -367,6 +368,47 @@ describe('crew up', () => {
     )
     const claim = readClaims(dir).claims[0]
     assert.equal(claimAgentPid(claim!), 4321)
+  })
+
+  test('claimAgentPid accepts only a complete in-range decimal PID', () => {
+    const claimWith = (agent: NonNullable<Claim['agent']>): Claim => ({
+      key: 'local-1',
+      ticket: { provider: 'local', id: '1', key: 'local-1' },
+      branch: 'feat/one',
+      baseBranch: 'main',
+      baseRef: 'main',
+      worktreePath: '/tmp/wt',
+      worktreeId: null,
+      state: 'active',
+      createdAt: new Date().toISOString(),
+      agent,
+    })
+    assert.equal(claimAgentPid(claimWith({ runner: 'opencode', pid: 4321 })), 4321)
+    assert.equal(claimAgentPid(claimWith({ runner: 'opencode', sessionId: '4321' })), 4321)
+    for (const value of [
+      '4321abc',
+      ' 4321',
+      '4321 ',
+      '0',
+      '-1',
+      '1.5',
+      'Infinity',
+      '2147483648',
+      '99999999999999999999',
+    ]) {
+      assert.equal(
+        claimAgentPid(claimWith({ runner: 'opencode', sessionId: value })),
+        null,
+        `legacy value ${JSON.stringify(value)} is not a PID`,
+      )
+    }
+    for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31, Number.MAX_SAFE_INTEGER]) {
+      assert.equal(
+        claimAgentPid(claimWith({ runner: 'opencode', pid: value })),
+        null,
+        `numeric value ${String(value)} is not a supported PID`,
+      )
+    }
   })
 })
 
@@ -1011,5 +1053,40 @@ describe('isProcessAlive', () => {
   test('reports a pid that cannot exist as dead', () => {
     // Above the usual pid_max on Linux; on Windows a huge pid is simply not found.
     assert.equal(isProcessAlive(2 ** 30), false)
+  })
+})
+
+describe('probeProcessLiveness', () => {
+  const failWith = (code: string) => {
+    return (): void => {
+      throw Object.assign(new Error(code), { code })
+    }
+  }
+
+  test('a successful probe and EPERM mean alive', () => {
+    assert.equal(
+      probeProcessLiveness(123, () => {}),
+      'alive',
+    )
+    assert.equal(probeProcessLiveness(123, failWith('EPERM')), 'alive')
+  })
+
+  test('ESRCH means confirmed not running', () => {
+    assert.equal(probeProcessLiveness(123, failWith('ESRCH')), 'not-running')
+  })
+
+  test('any other probe error is unknown, not absence', () => {
+    assert.equal(probeProcessLiveness(123, failWith('EINVAL')), 'unknown')
+    assert.equal(
+      probeProcessLiveness(123, () => {
+        throw new Error('the probe itself broke')
+      }),
+      'unknown',
+    )
+    assert.equal(
+      probeProcessLiveness(0, () => {}),
+      'unknown',
+      'an invalid PID is never a live process',
+    )
   })
 })

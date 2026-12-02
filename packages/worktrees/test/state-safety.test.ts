@@ -93,6 +93,28 @@ test('registry refusal preserves a multiply-linked registry and leaves no tempor
   assert.deepEqual(readdirSync(join(repo, '.anvil')), ['claims.json'])
 })
 
+test('read refuses a .anvil directory replaced by a link to an external registry', (t) => {
+  const { root, repo } = fixture()
+  const outside = join(root, 'outside')
+  mkdirSync(outside)
+  const external = join(outside, 'claims.json')
+  writeFileSync(external, JSON.stringify({ schemaVersion: 1, claims: [] }), 'utf8')
+  try {
+    symlinkSync(outside, join(repo, '.anvil'), process.platform === 'win32' ? 'junction' : 'dir')
+  } catch {
+    t.skip('directory links unavailable without elevation')
+    return
+  }
+  assert.throws(() => readClaims(repo), /unsafe path/)
+  assert.equal(readFileSync(external, 'utf8'), JSON.stringify({ schemaVersion: 1, claims: [] }))
+})
+
+test('read returns a verified empty registry when the claims file is absent', () => {
+  const { repo } = fixture()
+  mkdirSync(join(repo, '.anvil'))
+  assert.deepEqual(readClaims(repo), { schemaVersion: 1, claims: [] })
+})
+
 test('hook installation refuses a linked hooks directory without writing outside', async (t) => {
   const { root, repo } = fixture()
   const outside = join(root, 'outside')

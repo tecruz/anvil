@@ -5,7 +5,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 
-import { discoverRepo, type GitRunner, git, gitOrThrow, hasPromisorRemote, probePromisorRemote } from '@anvil/git'
+import {
+  clearGitRepositoryOverrides,
+  discoverRepo,
+  GIT_REPOSITORY_OVERRIDE_VARS,
+  type GitRunner,
+  git,
+  gitOrThrow,
+  hasPromisorRemote,
+  probePromisorRemote,
+} from '@anvil/git'
 
 const roots: string[] = []
 
@@ -132,6 +141,55 @@ describe('hasPromisorRemote', () => {
     const dir = tempDir()
     initRepoWithCommit(dir)
     assert.deepEqual(await probePromisorRemote(dir), { present: false, complete: true })
+  })
+})
+
+describe('clearGitRepositoryOverrides', () => {
+  test('removes repository selectors and preserves the ordinary environment', () => {
+    const env: NodeJS.ProcessEnv = {
+      PATH: '/bin',
+      HOME: '/home/tester',
+      ANVIL_CONFIG_HOME: '/tmp/anvil-config',
+      GIT_NO_LAZY_FETCH: '1',
+    }
+    for (const name of GIT_REPOSITORY_OVERRIDE_VARS) env[name] = `/tmp/${name}`
+    const cleared = clearGitRepositoryOverrides(env)
+
+    for (const name of GIT_REPOSITORY_OVERRIDE_VARS) {
+      assert.equal(Object.hasOwn(cleared, name), false, `${name} must be removed`)
+    }
+    assert.equal(cleared.PATH, '/bin')
+    assert.equal(cleared.HOME, '/home/tester')
+    assert.equal(cleared.ANVIL_CONFIG_HOME, '/tmp/anvil-config')
+    assert.equal(cleared.GIT_NO_LAZY_FETCH, '1', 'the no-lazy-fetch guard is not a repository selector')
+    assert.equal(Object.hasOwn(env, 'GIT_DIR'), true, 'the caller environment is not mutated')
+  })
+
+  test('removes mixed-case repository selectors while preserving the ordinary environment', () => {
+    // Windows treats environment names case-insensitively, so a selector spelled `git_dir`
+    // or `Git_Work_Tree` still redirects Git and must not survive the filter.
+    const env: NodeJS.ProcessEnv = {
+      PATH: '/bin',
+      Path: 'C:\\Windows\\System32',
+      HOME: '/home/tester',
+      ANVIL_CONFIG_HOME: '/tmp/anvil-config',
+      GIT_NO_LAZY_FETCH: '1',
+      git_dir: '/tmp/git-dir',
+      Git_Work_Tree: '/tmp/git-work-tree',
+      Git_Common_Dir: '/tmp/git-common-dir',
+      gIt_InDeX_fIlE: '/tmp/git-index',
+    }
+    const cleared = clearGitRepositoryOverrides(env)
+
+    for (const name of ['git_dir', 'Git_Work_Tree', 'Git_Common_Dir', 'gIt_InDeX_fIlE']) {
+      assert.equal(Object.hasOwn(cleared, name), false, `${name} must be removed`)
+    }
+    assert.equal(cleared.PATH, '/bin')
+    assert.equal(cleared.Path, 'C:\\Windows\\System32')
+    assert.equal(cleared.HOME, '/home/tester')
+    assert.equal(cleared.ANVIL_CONFIG_HOME, '/tmp/anvil-config')
+    assert.equal(cleared.GIT_NO_LAZY_FETCH, '1', 'the no-lazy-fetch guard is not a repository selector')
+    assert.equal(Object.hasOwn(env, 'git_dir'), true, 'the caller environment is not mutated')
   })
 })
 

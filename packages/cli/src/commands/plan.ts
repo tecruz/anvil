@@ -43,6 +43,26 @@ async function loadProfile(ctx: CommandContext, target: string | undefined): Pro
   }).profile
 }
 
+/**
+ * Plan warnings: profile warnings plus this run's lost audit coverage.
+ *
+ * `report.degraded` already carries the profile warnings, so only rule failures that are not
+ * represented there are added. A partial plan keeps its suggestions and grade; the warning
+ * makes the missing audit coverage visible instead of letting a partial result look complete.
+ */
+export function planWarnings(
+  report: ReadinessReport,
+  profileWarningsList: readonly string[],
+  otherWarnings: readonly string[] = [],
+): string[] {
+  const represented = new Set(profileWarningsList)
+  const auditWarnings = report.degraded
+    .map((entry) => entry.reason)
+    .filter((reason) => !represented.has(reason))
+    .map((reason) => `Audit incomplete: ${reason}`)
+  return [...profileWarningsList, ...auditWarnings, ...otherWarnings]
+}
+
 export const planCommand: Command = {
   name: 'plan',
   summary: 'Rank fixes as derived / official / community.',
@@ -117,11 +137,12 @@ export const planCommand: Command = {
       { offline, refresh, cwd: ctx.cwd },
     )
 
+    const profileWarningList = profileWarnings(profile)
     const plan = buildPlan(
       report,
       profile,
       matches,
-      [...profileWarnings(profile), ...warnings, ...liveWarnings],
+      planWarnings(report, profileWarningList, [...warnings, ...liveWarnings]),
       live,
       { includeSatisfied },
     )

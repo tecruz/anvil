@@ -24,6 +24,25 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' })
 }
 
+/** Replace a worktree's `.git` metadata so `git status` fails.
+ *
+ * A linked worktree's `.git` is a file, and on Windows it may be hidden or read-only, so a
+ * direct overwrite can raise EPERM. Remove it first (clearing those attributes on Windows)
+ * and write a regular file in its place.
+ */
+function breakWorktreeGit(worktreePath: string): void {
+  const gitPath = join(worktreePath, '.git')
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('attrib', ['-R', '-H', '-S', gitPath], { stdio: 'ignore' })
+    } catch {
+      // Clearing attributes is best-effort; rmSync may still succeed.
+    }
+  }
+  rmSync(gitPath, { recursive: true, force: true })
+  writeFileSync(gitPath, 'not a gitdir\n', 'utf8')
+}
+
 const ticket = (over: Partial<Ticket> = {}): Ticket => ({
   ref: { provider: 'local', id: '1', key: 'local-1' },
   title: 'Add login redirect',
@@ -174,6 +193,22 @@ describe('ship: shared verification plan', () => {
     assert.ok(calls[0]?.cwd.replace(/\\/g, '/').endsWith('/ci'), `declared directory wins: ${calls[0]?.cwd}`)
     assert.ok(!calls[1]?.cwd.replace(/\\/g, '/').endsWith('/ci'))
     assert.match(result.stages.find((stage) => stage.name === 'verify')?.detail ?? '', /declared by owner/)
+  })
+})
+
+describe('ship: unreadable worktree status', () => {
+  test('refuses instead of inferring a clean worktree', async () => {
+    const { repo } = makeRepoWithOrigin()
+    const transport = recordingTransport({})
+    const { worktreePath } = await claimAndCommit(repo)
+    breakWorktreeGit(worktreePath)
+
+    const result = await ship(shipOptions(repo, worktreePath, transport))
+
+    assert.equal(result.ok, false)
+    assert.equal(result.stages[0]?.name, 'refuse')
+    assert.match(result.stages[0]?.detail ?? '', /Cannot read worktree status/)
+    assert.equal(transport.calls.filter((call) => call.startsWith('push')).length, 0)
   })
 })
 
