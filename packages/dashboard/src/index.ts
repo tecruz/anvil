@@ -16,6 +16,18 @@ export {
   parseAction,
 } from './actions.ts'
 export { CSS, HTML, JS } from './assets.ts'
+export {
+  type LoadOfficeSnapshotOptions,
+  loadOfficeSnapshot,
+  OFFICE_SLOT_NAMES,
+  type OfficeSlotName,
+  type OfficeSlotStatus,
+  type OfficeSlotValidation,
+  type OfficeSnapshot,
+  type OfficeSnapshotSlot,
+  type OfficeSourceResult,
+  type OfficeSourceStatus,
+} from './office-snapshot.ts'
 export { createDashboardServer, type DashboardServerHandle, type DashboardServerOptions } from './server.ts'
 export {
   type DashboardInvoke,

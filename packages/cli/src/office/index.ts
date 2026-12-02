@@ -1,0 +1,11 @@
+/**
+ * Internal Office modules.
+ *
+ * This barrel is for tests and future CLI wiring only. It does not register anything with
+ * the CLI, the dashboard server, a route or an MCP tool.
+ */
+
+export * from './config.ts'
+export * from './environment.ts'
+export * from './portfolio-snapshot.ts'
+export * from './slots.ts'
