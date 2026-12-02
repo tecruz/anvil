@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import type { DashboardInvoke } from '@anvil/dashboard'
+import { readOfficeConfig } from '../src/office/config.ts'
 import { createOfficePortfolio, loadOfficePortfolio } from '../src/office/portfolio-snapshot.ts'
 import { createOfficeGitFixture, type OfficeGitFixture } from './helpers/office-git.ts'
 
@@ -93,7 +94,7 @@ describe('office portfolio join', () => {
     assert.equal(load.snapshot.snapshotAt, '2026-12-02T08:00:00.000Z')
   })
 
-  test('a reusable office portfolio keeps its pin across loads', async () => {
+  test('a reusable office portfolio keeps its startup config across loads', async () => {
     const { env, git } = isolated()
     const root = temp('anvil-office-portfolio-pin-')
     const first = makeRepo(git, join(root, 'first'), 'https://github.com/tecruz/anvil')
@@ -113,5 +114,79 @@ describe('office portfolio join', () => {
     writeOffice(configHome, { version: 1, slots: { anvil: second } })
     const secondLoad = await portfolio.load()
     assert.equal(secondLoad.snapshot.slots[0]?.canonicalRoot, realpathSync.native(first))
+  })
+
+  test('a reusable office portfolio reads office.json once and keeps roots, marks, theme and notices', async () => {
+    const { env, git } = isolated()
+    const root = temp('anvil-office-portfolio-config-')
+    const checkout = makeRepo(git, join(root, 'anvil'), 'https://github.com/tecruz/anvil.git')
+    const replacement = join(root, 'replacement')
+    const configHome = join(root, 'config')
+    writeOffice(configHome, {
+      version: 1,
+      slots: { anvil: checkout },
+      youthAcademy: ['anvil'],
+      theme: 'Bad_Theme',
+    })
+
+    let reads = 0
+    const portfolio = createOfficePortfolio({
+      configHome,
+      env,
+      readConfig: (readOptions) => {
+        reads += 1
+        return readOfficeConfig(readOptions)
+      },
+      invoke: async (args) => envelope(args[0] === 'crew' ? { crew: [] } : {}),
+      now: () => new Date('2026-12-02T08:00:00.000Z'),
+    })
+
+    const first = await portfolio.load()
+    assert.equal(reads, 1)
+    const startup = {
+      roots: first.snapshot.slots.map((slot) => [slot.name, slot.configuredRoot]),
+      marks: first.snapshot.slots.map((slot) => [slot.name, slot.youthAcademy]),
+      themeId: first.snapshot.themeId,
+      notices: first.snapshot.notices,
+    }
+    assert.deepEqual(startup.roots, [
+      ['anvil', checkout],
+      ['CountryTracker', null],
+      ['cannon-clash', null],
+    ])
+    assert.deepEqual(startup.marks, [
+      ['anvil', true],
+      ['CountryTracker', false],
+      ['cannon-clash', false],
+    ])
+    assert.equal(startup.themeId, null)
+    assert.equal(startup.notices.length, 1)
+    assert.match(startup.notices[0] ?? '', /theme/)
+
+    writeOffice(configHome, {
+      version: 1,
+      slots: { anvil: replacement },
+      youthAcademy: ['CountryTracker'],
+      theme: 'club-2',
+    })
+    const rewritten = await portfolio.load()
+    rmSync(join(configHome, 'office.json'))
+    const deleted = await portfolio.load()
+
+    for (const load of [rewritten, deleted]) {
+      assert.equal(reads, 1)
+      assert.equal(load.fileState, 'loaded')
+      assert.deepEqual(
+        load.snapshot.slots.map((slot) => [slot.name, slot.configuredRoot]),
+        startup.roots,
+      )
+      assert.deepEqual(
+        load.snapshot.slots.map((slot) => [slot.name, slot.youthAcademy]),
+        startup.marks,
+      )
+      assert.equal(load.snapshot.themeId, startup.themeId)
+      assert.deepEqual(load.snapshot.notices, startup.notices)
+      assert.deepEqual(load.notices, startup.notices)
+    }
   })
 })

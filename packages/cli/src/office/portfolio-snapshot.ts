@@ -6,6 +6,11 @@
  * command, flag, route or MCP tool; callers inside the CLI can later supply the result to the
  * Office listener once the read-safety slices are complete.
  *
+ * ADR-0028 and ADR-0029 select the configured roots, Youth academy marks, theme and notices
+ * at startup. A portfolio therefore reads `office.json` exactly once when it is created and
+ * keeps that read for its lifetime; refreshes only revalidate the cached roots against the
+ * existing pin map and rerun the three sources.
+ *
  * The production invoker is the existing CLI invoker with the Office Git environment. It is
  * created here only so a future caller does not have to remember the environment rule; no
  * user-reachable path reaches this module yet.
@@ -24,6 +29,8 @@ export interface OfficePortfolioOptions {
   runGit?: GitRunner
   invoke?: DashboardInvoke
   now?: () => Date
+  /** The startup config reader. Tests can wrap it to observe that creation reads once. */
+  readConfig?: (options: { configHome: string }) => OfficeConfigRead
 }
 
 export interface OfficePortfolioLoad {
@@ -34,7 +41,10 @@ export interface OfficePortfolioLoad {
 }
 
 export interface OfficePortfolio {
-  /** Read config, revalidate every slot against the same pin map, then load three sources. */
+  /**
+   * Revalidate every slot from the startup config against the same pin map, then load three
+   * sources. The config, file state and notices do not change after creation.
+   */
   load(): Promise<OfficePortfolioLoad>
 }
 
@@ -44,14 +54,18 @@ export function createOfficeDashboardInvoker(env: NodeJS.ProcessEnv = process.en
 }
 
 /**
- * Create a portfolio that keeps its pin map across `load()` calls.
+ * Create a portfolio that reads its startup config once and keeps its pin map across `load()` calls.
  *
- * Reusing this object is what makes the pin last "until restart": calling `load()` again
- * revalidates Git identity but never adopts a different canonical root. A one-shot
- * {@link loadOfficePortfolio} call creates a fresh manager and therefore starts unpinned.
+ * ADR-0028 and ADR-0029 decide the configured roots, Youth academy marks, theme and notices at
+ * startup, so creation reads `office.json` and caches the whole {@link OfficeConfigRead}. Every
+ * later `load()` revalidates Git identity from that same config but never adopts a different
+ * canonical root. A one-shot {@link loadOfficePortfolio} call creates a fresh portfolio and
+ * therefore starts unpinned with its own single startup read.
  */
 export function createOfficePortfolio(options: OfficePortfolioOptions = {}): OfficePortfolio {
   const configHome = options.configHome ?? officeConfigHomeFromEnv(options.env)
+  const readConfig = options.readConfig ?? readOfficeConfig
+  const read = readConfig({ configHome })
   const manager = createOfficeSlotManager({
     ...(options.env === undefined ? {} : { env: options.env }),
     ...(options.runGit === undefined ? {} : { runGit: options.runGit }),
@@ -60,7 +74,6 @@ export function createOfficePortfolio(options: OfficePortfolioOptions = {}): Off
 
   return {
     async load(): Promise<OfficePortfolioLoad> {
-      const read = readOfficeConfig({ configHome })
       const slots = await manager.validate({
         roots: read.config.slots,
         youthAcademy: read.config.youthAcademy,
@@ -82,7 +95,7 @@ export function createOfficePortfolio(options: OfficePortfolioOptions = {}): Off
   }
 }
 
-/** One startup/refresh-style load with a fresh manager. */
+/** One startup-style load with a fresh portfolio, so `office.json` is read once. */
 export async function loadOfficePortfolio(options: OfficePortfolioOptions = {}): Promise<OfficePortfolioLoad> {
   return createOfficePortfolio(options).load()
 }
