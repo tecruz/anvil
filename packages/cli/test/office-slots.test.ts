@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +6,7 @@ import { after, describe, test } from 'node:test'
 import { loadOfficeSnapshot, type OfficeSlotName, type OfficeSlotValidation } from '@anvil/dashboard'
 import { type GitRunner, git as realGit } from '@anvil/git'
 import { createOfficeSlotManager, matchesGithubIdentity, sameCanonicalPath } from '../src/office/slots.ts'
+import { createOfficeGitFixture, type OfficeGitFixture } from './helpers/office-git.ts'
 
 const roots: string[] = []
 after(() => {
@@ -19,11 +19,11 @@ function temp(prefix: string): string {
   return dir
 }
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' })
+function isolated(): OfficeGitFixture {
+  return createOfficeGitFixture(temp('anvil-office-git-env-'))
 }
 
-function makeRepo(directory: string, origin: string | null): string {
+function makeRepo(git: OfficeGitFixture['git'], directory: string, origin: string | null): string {
   mkdirSync(directory, { recursive: true })
   git(directory, 'init', '--initial-branch=main')
   git(directory, 'config', 'user.email', 'test@example.com')
@@ -45,7 +45,12 @@ function originFor(repo: string): string {
  * metadata directory, and its common dir is that same metadata directory -- so a
  * main-worktree check must not assume the common dir is named `.git`.
  */
-function makeSeparateGitDirRepo(directory: string, metadata: string, origin: string | null): string {
+function makeSeparateGitDirRepo(
+  git: OfficeGitFixture['git'],
+  directory: string,
+  metadata: string,
+  origin: string | null,
+): string {
   mkdirSync(directory, { recursive: true })
   git(directory, 'init', '--initial-branch=main', '--separate-git-dir', metadata)
   git(directory, 'config', 'user.email', 'test@example.com')
@@ -144,18 +149,19 @@ describe('office slot identity grammar', () => {
 
 describe('office slots', () => {
   test('office slots validate only the fixed configured roots', async () => {
+    const { env, git } = isolated()
     const root = temp('anvil-office-fixed-')
-    const anvil = makeRepo(join(root, 'anvil'), originFor('anvil'))
-    const tracker = makeRepo(join(root, 'CountryTracker'), originFor('CountryTracker'))
-    const clash = makeRepo(join(root, 'cannon-clash'), originFor('cannon-clash'))
-    const fourth = makeRepo(join(root, 'fourth-sibling'), 'https://github.com/tecruz/fourth-sibling')
+    const anvil = makeRepo(git, join(root, 'anvil'), originFor('anvil'))
+    const tracker = makeRepo(git, join(root, 'CountryTracker'), originFor('CountryTracker'))
+    const clash = makeRepo(git, join(root, 'cannon-clash'), originFor('cannon-clash'))
+    const fourth = makeRepo(git, join(root, 'fourth-sibling'), 'https://github.com/tecruz/fourth-sibling')
 
     const calls: Array<{ args: string[]; cwd: string | undefined }> = []
     const runGit: GitRunner = async (args, options) => {
       calls.push({ args, cwd: options?.cwd })
       return realGit(args, options)
     }
-    const manager = createOfficeSlotManager({ runGit })
+    const manager = createOfficeSlotManager({ runGit, env })
     const allRoots: Record<string, string> = {
       anvil,
       CountryTracker: tracker,
@@ -180,16 +186,17 @@ describe('office slots', () => {
   })
 
   test('missing slot is unavailable and runs no Git or source command', async () => {
+    const { env, git } = isolated()
     const root = temp('anvil-office-missing-slot-')
     const missing = join(root, 'not created')
-    const tracker = makeRepo(join(root, 'CountryTracker'), originFor('CountryTracker'))
+    const tracker = makeRepo(git, join(root, 'CountryTracker'), originFor('CountryTracker'))
 
     const calls: Array<{ args: string[]; cwd: string | undefined }> = []
     const runGit: GitRunner = async (args, options) => {
       calls.push({ args, cwd: options?.cwd })
       return realGit(args, options)
     }
-    const manager = createOfficeSlotManager({ runGit })
+    const manager = createOfficeSlotManager({ runGit, env })
     const results = await manager.validate({
       roots: { anvil: missing, CountryTracker: tracker },
       youthAcademy: [],
@@ -214,12 +221,13 @@ describe('office slots', () => {
   })
 
   test('linked worktree slot is unavailable and is not redirected to its main root', async () => {
+    const { env, git } = isolated()
     const root = temp('anvil-office-linked-')
-    const main = makeRepo(join(root, 'main'), originFor('anvil'))
+    const main = makeRepo(git, join(root, 'main'), originFor('anvil'))
     const linked = join(root, 'linked worktree')
     git(main, 'worktree', 'add', '-b', 'linked-slot', linked)
 
-    const manager = createOfficeSlotManager()
+    const manager = createOfficeSlotManager({ env })
     const results = await manager.validate({ roots: { anvil: linked }, youthAcademy: [] })
     const anvil = byName(results, 'anvil')
     assert.equal(anvil.status, 'unavailable')
@@ -229,10 +237,11 @@ describe('office slots', () => {
   })
 
   test('separate-git-dir main worktree validates when its origin matches', async () => {
+    const { env, git } = isolated()
     const root = temp('anvil-office-separate-root-')
     const metadataParent = temp('anvil-office-separate-meta-')
     const metadata = join(metadataParent, 'repo.git')
-    const checkout = makeSeparateGitDirRepo(join(root, 'anvil'), metadata, originFor('anvil'))
+    const checkout = makeSeparateGitDirRepo(git, join(root, 'anvil'), metadata, originFor('anvil'))
 
     const canonicalMetadata = realpathSync.native(metadata)
     assert.equal(realpathSync.native(git(checkout, 'rev-parse', '--absolute-git-dir').trim()), canonicalMetadata)
@@ -241,7 +250,7 @@ describe('office slots', () => {
       canonicalMetadata,
     )
 
-    const manager = createOfficeSlotManager()
+    const manager = createOfficeSlotManager({ env })
     const results = await manager.validate({ roots: { anvil: checkout }, youthAcademy: [] })
     const anvil = byName(results, 'anvil')
     assert.equal(anvil.status, 'validated', anvil.reason ?? undefined)
@@ -250,13 +259,19 @@ describe('office slots', () => {
   })
 
   test('linked worktree of a separate-git-dir main worktree stays unavailable', async () => {
+    const { env, git } = isolated()
     const root = temp('anvil-office-separate-linked-')
     const metadataParent = temp('anvil-office-separate-linked-meta-')
-    const checkout = makeSeparateGitDirRepo(join(root, 'anvil'), join(metadataParent, 'repo.git'), originFor('anvil'))
+    const checkout = makeSeparateGitDirRepo(
+      git,
+      join(root, 'anvil'),
+      join(metadataParent, 'repo.git'),
+      originFor('anvil'),
+    )
     const linked = join(root, 'linked worktree')
     git(checkout, 'worktree', 'add', '-b', 'linked-slot', linked)
 
-    const manager = createOfficeSlotManager()
+    const manager = createOfficeSlotManager({ env })
     const results = await manager.validate({ roots: { anvil: linked }, youthAcademy: [] })
     const anvil = byName(results, 'anvil')
     assert.equal(anvil.status, 'unavailable')
@@ -266,11 +281,12 @@ describe('office slots', () => {
   })
 
   test('bare repository stays unavailable because it has no work tree', async () => {
+    const { env, git } = isolated()
     const root = temp('anvil-office-bare-')
     const bare = join(root, 'anvil.git')
-    execFileSync('git', ['init', '--bare', bare], { encoding: 'utf8', stdio: 'pipe' })
+    git(root, 'init', '--bare', bare)
 
-    const manager = createOfficeSlotManager()
+    const manager = createOfficeSlotManager({ env })
     const results = await manager.validate({ roots: { anvil: bare }, youthAcademy: [] })
     const anvil = byName(results, 'anvil')
     assert.equal(anvil.status, 'unavailable')
@@ -280,15 +296,16 @@ describe('office slots', () => {
   })
 
   test('wrong top-level or origin is identity mismatch', async () => {
+    const { env, git } = isolated()
     const root = temp('anvil-office-mismatch-')
-    const subdirectoryRepo = makeRepo(join(root, 'with-subdirectory'), originFor('anvil'))
+    const subdirectoryRepo = makeRepo(git, join(root, 'with-subdirectory'), originFor('anvil'))
     const subdirectory = join(subdirectoryRepo, 'sub')
     mkdirSync(subdirectory)
 
-    const wrongOrigin = makeRepo(join(root, 'wrong-origin'), 'https://github.com/tecruz/not-anvil')
+    const wrongOrigin = makeRepo(git, join(root, 'wrong-origin'), 'https://github.com/tecruz/not-anvil')
 
     for (const configured of [subdirectory, wrongOrigin]) {
-      const manager = createOfficeSlotManager()
+      const manager = createOfficeSlotManager({ env })
       const results = await manager.validate({ roots: { anvil: configured }, youthAcademy: [] })
       const anvil = byName(results, 'anvil')
       assert.equal(anvil.status, 'identity-mismatch', configured)
@@ -299,8 +316,9 @@ describe('office slots', () => {
   })
 
   test('effective origin rewrite to another repository is identity mismatch', async () => {
+    const { env, git } = isolated()
     const root = temp('anvil-office-rewrite-')
-    const repo = makeRepo(join(root, 'anvil'), originFor('anvil'))
+    const repo = makeRepo(git, join(root, 'anvil'), originFor('anvil'))
     git(repo, 'remote', 'set-url', 'origin', 'https://github.com/tecruz/anvil.git')
     git(
       repo,
@@ -315,7 +333,7 @@ describe('office slots', () => {
     )
     assert.equal(git(repo, 'ls-remote', '--get-url', 'origin').trim(), 'https://github.com/evil/anvil.git')
 
-    const manager = createOfficeSlotManager()
+    const manager = createOfficeSlotManager({ env })
     const results = await manager.validate({ roots: { anvil: repo }, youthAcademy: [] })
     const anvil = byName(results, 'anvil')
     assert.equal(anvil.status, 'identity-mismatch')
@@ -324,9 +342,10 @@ describe('office slots', () => {
   })
 
   test('repo-selection environment overrides cannot redirect validation', async () => {
+    const { env: isolatedEnv, git } = isolated()
     const root = temp('anvil-office-env-')
-    const desired = makeRepo(join(root, 'anvil'), originFor('anvil'))
-    const decoy = makeRepo(join(root, 'decoy'), 'https://github.com/tecruz/cannon-clash')
+    const desired = makeRepo(git, join(root, 'anvil'), originFor('anvil'))
+    const decoy = makeRepo(git, join(root, 'decoy'), 'https://github.com/tecruz/cannon-clash')
 
     const seenEnvs: NodeJS.ProcessEnv[] = []
     const runGit: GitRunner = async (args, options) => {
@@ -334,7 +353,7 @@ describe('office slots', () => {
       return realGit(args, options)
     }
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...isolatedEnv,
       GIT_DIR: join(decoy, '.git'),
       GIT_WORK_TREE: decoy,
       GIT_COMMON_DIR: join(decoy, '.git'),
@@ -377,15 +396,16 @@ describe('office slots', () => {
   })
 
   test('first successful refresh pins a previously missing slot', async () => {
+    const { env, git } = isolated()
     const root = temp('anvil-office-pin-appears-')
     const checkout = join(root, 'anvil')
-    const manager = createOfficeSlotManager()
+    const manager = createOfficeSlotManager({ env })
 
     const first = await manager.validate({ roots: { anvil: checkout }, youthAcademy: [] })
     assert.equal(byName(first, 'anvil').status, 'unavailable')
     assert.equal(byName(first, 'anvil').pinnedRoot, null)
 
-    makeRepo(checkout, originFor('anvil'))
+    makeRepo(git, checkout, originFor('anvil'))
     const second = await manager.validate({ roots: { anvil: checkout }, youthAcademy: [] })
     const anvil = byName(second, 'anvil')
     assert.equal(anvil.status, 'validated', anvil.reason ?? undefined)
@@ -394,10 +414,11 @@ describe('office slots', () => {
   })
 
   test('slot pin remains fixed across refreshes', async () => {
+    const { env, git } = isolated()
     const root = temp('anvil-office-pin-fixed-')
-    const firstRepo = makeRepo(join(root, 'first'), originFor('anvil'))
-    const secondRepo = makeRepo(join(root, 'second'), originFor('anvil'))
-    const manager = createOfficeSlotManager()
+    const firstRepo = makeRepo(git, join(root, 'first'), originFor('anvil'))
+    const secondRepo = makeRepo(git, join(root, 'second'), originFor('anvil'))
+    const manager = createOfficeSlotManager({ env })
 
     const first = await manager.validate({ roots: { anvil: firstRepo }, youthAcademy: [] })
     const firstCanonical = realpathSync.native(firstRepo)

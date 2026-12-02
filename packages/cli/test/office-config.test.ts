@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { OFFICE_CONFIG_MAX_BYTES, officeConfigHomeFromEnv, readOfficeConfig } from '../src/office/config.ts'
+import { createOfficeGitFixture, type OfficeGitFixture } from './helpers/office-git.ts'
 
 const roots: string[] = []
 after(() => {
@@ -17,11 +17,11 @@ function temp(prefix: string): string {
   return dir
 }
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' })
+function isolated(): OfficeGitFixture {
+  return createOfficeGitFixture(temp('anvil-office-git-env-'))
 }
 
-function makeRepo(directory: string): string {
+function makeRepo(git: OfficeGitFixture['git'], directory: string): string {
   mkdirSync(directory, { recursive: true })
   git(directory, 'init', '--initial-branch=main')
   git(directory, 'config', 'user.email', 'test@example.com')
@@ -136,8 +136,9 @@ describe('office config', () => {
   })
 
   test('office config rejects a lookup path inside a checkout', () => {
+    const { git } = isolated()
     const root = temp('anvil-office-inside-checkout-')
-    const main = makeRepo(join(root, 'main'))
+    const main = makeRepo(git, join(root, 'main'))
     const linked = join(root, 'linked worktree')
     git(main, 'worktree', 'add', '-b', 'linked-worktree', linked)
 
@@ -156,8 +157,9 @@ describe('office config', () => {
   })
 
   test('office config rejects an outside alias into a checkout and an inside alias out', (t) => {
+    const { git } = isolated()
     const root = temp('anvil-office-aliases-')
-    const repo = makeRepo(join(root, 'repo'))
+    const repo = makeRepo(git, join(root, 'repo'))
     const outside = join(root, 'outside')
     mkdirSync(outside)
 

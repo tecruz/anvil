@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import type { DashboardInvoke } from '@anvil/dashboard'
 import { createOfficePortfolio, loadOfficePortfolio } from '../src/office/portfolio-snapshot.ts'
+import { createOfficeGitFixture, type OfficeGitFixture } from './helpers/office-git.ts'
 
 const roots: string[] = []
 after(() => {
@@ -18,11 +18,11 @@ function temp(prefix: string): string {
   return dir
 }
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' })
+function isolated(): OfficeGitFixture {
+  return createOfficeGitFixture(temp('anvil-office-git-env-'))
 }
 
-function makeRepo(directory: string, origin: string): string {
+function makeRepo(git: OfficeGitFixture['git'], directory: string, origin: string): string {
   mkdirSync(directory, { recursive: true })
   git(directory, 'init', '--initial-branch=main')
   git(directory, 'config', 'user.email', 'test@example.com')
@@ -45,8 +45,9 @@ function envelope(data: unknown): { exitCode: number; stdout: string; stderr: st
 
 describe('office portfolio join', () => {
   test('office portfolio joins config marks, slot validation and a snapshot', async () => {
+    const { env, git } = isolated()
     const root = temp('anvil-office-portfolio-')
-    const checkout = makeRepo(join(root, 'anvil'), 'https://github.com/tecruz/anvil.git')
+    const checkout = makeRepo(git, join(root, 'anvil'), 'https://github.com/tecruz/anvil.git')
     const missing = join(root, 'missing tracker')
     const configHome = join(root, 'config')
     writeOffice(configHome, {
@@ -66,6 +67,7 @@ describe('office portfolio join', () => {
 
     const load = await loadOfficePortfolio({
       configHome,
+      env,
       invoke,
       now: () => new Date('2026-12-02T08:00:00.000Z'),
     })
@@ -92,14 +94,16 @@ describe('office portfolio join', () => {
   })
 
   test('a reusable office portfolio keeps its pin across loads', async () => {
+    const { env, git } = isolated()
     const root = temp('anvil-office-portfolio-pin-')
-    const first = makeRepo(join(root, 'first'), 'https://github.com/tecruz/anvil')
-    const second = makeRepo(join(root, 'second'), 'https://github.com/tecruz/anvil')
+    const first = makeRepo(git, join(root, 'first'), 'https://github.com/tecruz/anvil')
+    const second = makeRepo(git, join(root, 'second'), 'https://github.com/tecruz/anvil')
     const configHome = join(root, 'config')
     writeOffice(configHome, { version: 1, slots: { anvil: first } })
 
     const portfolio = createOfficePortfolio({
       configHome,
+      env,
       invoke: async (args) => envelope(args[0] === 'crew' ? { crew: [] } : {}),
       now: () => new Date('2026-12-02T08:00:00.000Z'),
     })
