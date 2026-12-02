@@ -877,7 +877,15 @@ export async function worktreeStatus(
 
   const statusArgs =
     options.portfolioRead === true ? ['status', '--porcelain', '--ignore-submodules=all'] : ['status', '--porcelain']
-  const statusRes = await call(statusArgs)
+  let statusRes: RunResult
+  try {
+    statusRes = await call(statusArgs)
+  } catch (error) {
+    // A rejected runner (spawn failure, output overflow) never becomes a clean status. Only
+    // portfolio reads degrade it; ordinary callers keep the existing rejection behaviour.
+    if (options.portfolioRead !== true) throw error
+    return unknownWorktreeStatus(sanitizedProbeFailure('read Git status', error))
+  }
   // In portfolio mode Git can exit 0 while warning that it could not open a directory; that
   // is not clean. Ordinary callers keep their existing exit-code-only contract.
   const statusReadOk = statusRes.exitCode === 0 && (options.portfolioRead !== true || statusRes.stderr.trim() === '')
@@ -886,21 +894,32 @@ export async function worktreeStatus(
     ? null
     : statusRes.stderr.trim() || statusRes.stdout.trim() || `git status exited ${statusRes.exitCode}`
 
-  const upstreamRes = await call(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])
-  const hasUpstream = upstreamRes.exitCode === 0
+  // Metadata is secondary to the status verdict: a rejected probe degrades the field it
+  // feeds instead of rejecting the whole portfolio read. Unmarked runs still propagate.
+  const optionalCall = async (args: string[]): Promise<RunResult | null> => {
+    try {
+      return await call(args)
+    } catch (error) {
+      if (options.portfolioRead !== true) throw error
+      return null
+    }
+  }
+
+  const upstreamRes = await optionalCall(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])
+  const hasUpstream = upstreamRes !== null && upstreamRes.exitCode === 0
   let unpushed: number | null = null
   if (hasUpstream) {
-    const count = await call(['rev-list', '--count', '@{upstream}..HEAD'])
-    if (count.exitCode === 0) {
+    const count = await optionalCall(['rev-list', '--count', '@{upstream}..HEAD'])
+    if (count !== null && count.exitCode === 0) {
       const n = Number.parseInt(count.stdout.trim(), 10)
       unpushed = Number.isFinite(n) ? n : null
     }
   }
 
-  const log = await call(['log', '-1', '--format=%ct%x00%s'])
+  const log = await optionalCall(['log', '-1', '--format=%ct%x00%s'])
   let lastCommitAgeSeconds: number | null = null
   let lastCommitSubject: string | null = null
-  if (log.exitCode === 0) {
+  if (log !== null && log.exitCode === 0) {
     const [ts, subject] = log.stdout.trim().split('\0')
     const parsed = Number.parseInt(ts ?? '', 10)
     if (Number.isFinite(parsed)) lastCommitAgeSeconds = Math.max(0, Math.floor(Date.now() / 1000) - parsed)
@@ -919,8 +938,8 @@ export async function worktreeStatus(
   }
 }
 
-export async function currentBranch(cwd: string): Promise<string | null> {
-  const res = await git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd })
+export async function currentBranch(cwd: string, run: GitRunner = git): Promise<string | null> {
+  const res = await run(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd })
   if (res.exitCode !== 0) return null
   const b = res.stdout.trim()
   return b === 'HEAD' || b === '' ? null : b

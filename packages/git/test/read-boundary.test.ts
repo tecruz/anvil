@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 
-import { filterOverrideArgs, type GitRunner, git, splitIndexActive, worktreeStatus } from '@anvil/git'
+import { filterOverrideArgs, type GitRunner, git, git as runGit, splitIndexActive, worktreeStatus } from '@anvil/git'
 import { createOfficeGitFixture, type OfficeGitFixture } from '../../cli/test/helpers/office-git.ts'
 
 const roots: string[] = []
@@ -164,7 +164,7 @@ describe('portfolio worktree status', () => {
         statusRead = true
         return { stdout: '', stderr: '', exitCode: 0 }
       }
-      return git(args, options)
+      return runGit(args, options)
     }
 
     const status = await worktreeStatus(repo, runner, { portfolioRead: true, env })
@@ -188,5 +188,80 @@ describe('portfolio worktree status', () => {
     assert.match(status.statusReadError ?? '', /could not verify configured Git filters/i)
     assert.doesNotMatch(status.statusReadError ?? '', /\/tmp\/private\/probe/)
     assert.deepEqual(status.changes, [])
+  })
+
+  test('a rejected status command becomes unknown status instead of rejecting', async () => {
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(env.HOME as string, 'status-throw-repo'))
+    const runner: GitRunner = async (args, options) => {
+      if (args.includes('status')) throw new Error('spawn failed at /tmp/private/status')
+      return runGit(args, options)
+    }
+
+    const status = await worktreeStatus(repo, runner, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, false)
+    assert.match(status.statusReadError ?? '', /could not read Git status/i)
+    assert.doesNotMatch(status.statusReadError ?? '', /\/tmp\/private\/status/)
+    assert.deepEqual(status.changes, [])
+    assert.equal(status.dirty, false, 'dirty stays a valid-read field, guarded by statusReadOk')
+  })
+
+  test('a rejected upstream probe degrades upstream metadata, not the status', async () => {
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(env.HOME as string, 'upstream-throw-repo'))
+    const runner: GitRunner = async (args, options) => {
+      if (args.includes('rev-parse') && args.includes('@{upstream}')) {
+        throw new Error('spawn failed at /tmp/private/upstream')
+      }
+      return runGit(args, options)
+    }
+
+    const status = await worktreeStatus(repo, runner, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, true, status.statusReadError ?? '')
+    assert.equal(status.hasUpstream, false)
+    assert.equal(status.unpushed, null)
+    assert.equal(status.lastCommitSubject, 'init')
+  })
+
+  test('a rejected unpushed count degrades only that count', async () => {
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(env.HOME as string, 'rev-list-throw-repo'))
+    const runner: GitRunner = async (args, options) => {
+      if (args.includes('rev-parse') && args.includes('@{upstream}')) {
+        return { stdout: 'origin/main\n', stderr: '', exitCode: 0 }
+      }
+      if (args.includes('rev-list')) throw new Error('spawn failed at /tmp/private/rev-list')
+      return runGit(args, options)
+    }
+
+    const status = await worktreeStatus(repo, runner, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, true, status.statusReadError ?? '')
+    assert.equal(status.hasUpstream, true)
+    assert.equal(status.unpushed, null)
+  })
+
+  test('a rejected log probe degrades last-commit metadata, not the status', async () => {
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(env.HOME as string, 'log-throw-repo'))
+    const runner: GitRunner = async (args, options) => {
+      if (args.includes('log')) throw new Error('spawn failed at /tmp/private/log')
+      return runGit(args, options)
+    }
+
+    const status = await worktreeStatus(repo, runner, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, true, status.statusReadError ?? '')
+    assert.equal(status.lastCommitSubject, null)
+    assert.equal(status.lastCommitAgeSeconds, null)
+  })
+
+  test('an unmarked rejected status still rejects as before', async () => {
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(env.HOME as string, 'unmarked-status-throw-repo'))
+    const runner: GitRunner = async (args, options) => {
+      if (args.includes('status')) throw new Error('spawn failed at /tmp/private/status')
+      return runGit(args, options)
+    }
+
+    await assert.rejects(() => worktreeStatus(repo, runner, { env }), /spawn failed/)
   })
 })

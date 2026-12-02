@@ -30,6 +30,7 @@ import {
   preflightClaim,
   removeWorktree,
   resolveBaseRef,
+  git as runGit,
   WINDOWS_SAFE_PATH_BUDGET,
   withFetchLock,
   worktreeStatus,
@@ -1105,6 +1106,64 @@ describe('claims', () => {
     assert.doesNotMatch(status?.statusReason ?? '', /\/tmp\/private\/probe/)
     assert.equal(status?.uncommitted, null)
     assert.equal(status?.statusProbe, 'unavailable')
+  })
+
+  test('a rejected portfolio status command is unknown, not a rejected claim status', async () => {
+    const repo = makeRepo()
+    await claimTicket({
+      repoRoot: repo,
+      ticket: ticket(),
+      worktreeRoot: join(temp('anvil-m3-status-throw-'), 'wt'),
+    })
+    const failing: GitRunner = async (args, options) => {
+      if (args.includes('status')) throw new Error('spawn failed at /tmp/private/status')
+      return runGit(args, options)
+    }
+
+    const [status] = await claimStatuses(repo, { portfolioRead: true, statusRunner: failing })
+    assert.equal(status?.statusReadOk, false)
+    assert.match(status?.statusReason ?? '', /could not read Git status/i)
+    assert.doesNotMatch(status?.statusReason ?? '', /\/tmp\/private\/status/)
+    assert.equal(status?.uncommitted, null)
+    assert.equal(status?.statusProbe, 'unavailable')
+  })
+
+  test('a rejected portfolio branch probe does not reject claim status', async () => {
+    const repo = makeRepo()
+    await claimTicket({
+      repoRoot: repo,
+      ticket: ticket(),
+      worktreeRoot: join(temp('anvil-m3-branch-throw-'), 'wt'),
+    })
+    const failing: GitRunner = async (args, options) => {
+      if (args.includes('rev-parse') && args.includes('--abbrev-ref')) {
+        throw new Error('spawn failed at /tmp/private/branch')
+      }
+      return runGit(args, options)
+    }
+
+    const [status] = await claimStatuses(repo, { portfolioRead: true, statusRunner: failing })
+    assert.equal(status?.statusReadOk, true, status?.statusReason ?? '')
+    assert.equal(status?.branchMismatch, false, 'an unreadable branch cannot prove a mismatch')
+  })
+
+  test('a rejected portfolio metadata probe degrades only that field', async () => {
+    const repo = makeRepo()
+    await claimTicket({
+      repoRoot: repo,
+      ticket: ticket(),
+      worktreeRoot: join(temp('anvil-m3-log-throw-'), 'wt'),
+    })
+    const failing: GitRunner = async (args, options) => {
+      if (args.includes('log')) throw new Error('spawn failed at /tmp/private/log')
+      return runGit(args, options)
+    }
+
+    const [status] = await claimStatuses(repo, { portfolioRead: true, statusRunner: failing })
+    assert.equal(status?.statusReadOk, true, status?.statusReason ?? '')
+    assert.equal(status?.uncommitted, 0)
+    assert.equal(status?.lastCommitSubject, null)
+    assert.equal(status?.lastCommitAgeSeconds, null)
   })
 
   test('release refuses to discard uncommitted work, and says why', async () => {

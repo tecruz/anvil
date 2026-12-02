@@ -1041,7 +1041,18 @@ export async function claimStatuses(
       ...(options.portfolioRead === true ? { portfolioRead: true } : {}),
       ...(options.env === undefined ? {} : { env: options.env }),
     })
-    const branch = await currentBranch(claim.worktreePath)
+    let branch: string | null
+    try {
+      branch =
+        options.portfolioRead === true
+          ? await currentBranch(claim.worktreePath, options.statusRunner ?? git)
+          : await currentBranch(claim.worktreePath)
+    } catch (error) {
+      // A rejected branch probe must not escape a portfolio status read. The status itself
+      // is still valid; the mismatch simply cannot be established. Unmarked runs unchanged.
+      if (options.portfolioRead !== true) throw error
+      branch = null
+    }
     out.push({
       claim,
       present: true,
