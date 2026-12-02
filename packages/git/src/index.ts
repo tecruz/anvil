@@ -677,6 +677,15 @@ export async function splitIndexActive(
         if (info.isSymbolicLink()) {
           return { state: 'unknown', reason: 'the Git index is a link; refusing to read status' }
         }
+        // `git status` opens and locks the index. A FIFO, socket, device or directory at that
+        // path can block or fail in ways lstat cannot bound, so only a regular file is read.
+        // A missing index is fine: Git treats it as an empty index and never blocks on it.
+        if (!info.isFile()) {
+          return {
+            state: 'unknown',
+            reason: 'the Git index is not a regular file; refusing to read status',
+          }
+        }
         const indexReal = realpathSync.native(indexLiteral)
         if (!pathWithin(gitDir, indexReal)) {
           return {

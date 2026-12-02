@@ -15,7 +15,7 @@
  */
 
 import { lstatSync, realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { skillSearchRoots } from '@anvil/discovery'
 import { userPlaybookDir } from '@anvil/playbooks'
 
@@ -86,6 +86,14 @@ export function resolvesInsideCheckout(path: string, cwd: string): boolean {
   }
 }
 
+/** Whether `candidate` is `root` or lies below it, using platform path semantics. */
+function pathWithin(root: string, candidate: string): boolean {
+  const base = process.platform === 'win32' ? root.toLowerCase() : root
+  const target = process.platform === 'win32' ? candidate.toLowerCase() : candidate
+  const rel = relative(base, target)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
 function sourceNotice(source: string, path: string): string {
   // Environment variables are named exactly as the user set them; filesystem sources name
   // the concrete directory or file that was ignored.
@@ -106,12 +114,40 @@ export function createPortfolioGuidancePolicy(options: PortfolioGuidancePolicyOp
   const cwd = options.cwd
   const notices: string[] = []
   const seen = new Set<string>()
+  // Physical paths already named by a source-level notice. Neither that directory nor
+  // anything under it is reported again when its reader asks about a child path.
+  const rejectedPaths = new Set<string>()
 
   const reject = (source: string, path: string): void => {
+    rejectedPaths.add(physicalPath(path, cwd))
     const key = `${source}\0${path}`
     if (seen.has(key)) return
     seen.add(key)
     notices.push(sourceNotice(source, path))
+  }
+
+  /**
+   * A stable label for a path rejected while a consumer was reading it. The skill name is
+   * the directory holding `SKILL.md`, not the absolute install path, so the notice does not
+   * leak the user's home directory and stays the same across machines.
+   */
+  const rejectedLabel = (path: string): string => {
+    const name = basename(path)
+    if (name === 'SKILL.md') return `skill file '${basename(dirname(path))}'`
+    if (/\.ya?ml$/i.test(name)) return `playbook file '${name}'`
+    return `guidance directory '${name}'`
+  }
+
+  const rejectPath = (path: string, base: string): void => {
+    // The same skill file is probed once per matching playbook, and a directory may be
+    // rejected both by the policy and by its reader. A source-level rejection already names
+    // its directory, so its children are implied by that notice. Notice strings are the
+    // dedupe key for everything else.
+    const label = rejectedLabel(path)
+    const physical = physicalPath(path, base)
+    if ([...rejectedPaths].some((root) => pathWithin(root, physical)) || seen.has(label)) return
+    seen.add(label)
+    notices.push(`Global guidance ignored: ${label} resolves inside a Git checkout or worktree.`)
   }
 
   const allowed = (path: string, base: string = cwd): boolean => !resolvesInsideCheckout(path, base)
@@ -138,7 +174,9 @@ export function createPortfolioGuidancePolicy(options: PortfolioGuidancePolicyOp
   return {
     notices,
     isAllowedPath(path: string, policyCwd: string = cwd): boolean {
-      return allowed(path, policyCwd)
+      if (allowed(path, policyCwd)) return true
+      rejectPath(path, policyCwd)
+      return false
     },
   }
 }

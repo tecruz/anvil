@@ -6,6 +6,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -148,6 +149,39 @@ describe('portfolio worktree status', () => {
       assert.equal(status.statusReadOk, false)
       assert.match(status.statusReadError ?? '', /index.*link|link.*index/i)
       assert.deepEqual(status.changes, [])
+    })
+  })
+
+  test('an existing non-regular index is refused without reading status', (t) => {
+    if (process.platform === 'win32') {
+      t.skip('named pipes are not available on this host')
+      return
+    }
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(env.HOME as string, 'index-fifo-repo'))
+    const index = join(repo, '.git', 'index')
+    rmSync(index, { force: true })
+    try {
+      execFileSync('mkfifo', [index])
+    } catch {
+      t.skip('mkfifo is not available on this host')
+      return
+    }
+
+    let statusInvoked = false
+    const runner: GitRunner = async (args, options) => {
+      if (args.includes('status')) {
+        statusInvoked = true
+        return { stdout: '', stderr: '', exitCode: 0 }
+      }
+      return runGit(args, options)
+    }
+
+    return worktreeStatus(repo, runner, { portfolioRead: true, env }).then((status) => {
+      assert.equal(status.statusReadOk, false)
+      assert.match(status.statusReadError ?? '', /not a regular file/i)
+      assert.deepEqual(status.changes, [])
+      assert.equal(statusInvoked, false, 'status must not run against a FIFO index')
     })
   })
 

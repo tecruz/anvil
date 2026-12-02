@@ -475,6 +475,58 @@ describe('office global guidance boundary', () => {
       false,
     )
   })
+
+  test('a skill file link into a checkout is ignored with a notice', (t) => {
+    const { env, git } = isolated()
+    const root = temp('anvil-office-skill-link-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    writeFileSync(join(repo, 'boundary-probe.txt'), 'fixture\n', 'utf8')
+
+    const safeDir = join(root, 'safe-playbooks')
+    mkdirSync(safeDir)
+    writeFileSync(join(safeDir, 'boundary-probe.yaml'), playbookYaml('boundary-probe'), 'utf8')
+
+    // The target lives in the checkout, but the skill root and the SKILL.md link do not.
+    const target = join(repo, 'GUIDANCE.md')
+    writeFileSync(
+      target,
+      [
+        '---',
+        'name: boundary-linked',
+        'description: Guidance for a boundary probe.',
+        '---',
+        '',
+        'Fixture skill.',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    const skillDir = join(env.HOME as string, '.agents', 'skills', 'boundary-linked')
+    mkdirSync(skillDir, { recursive: true })
+    try {
+      symlinkSync(target, join(skillDir, 'SKILL.md'), 'file')
+    } catch {
+      t.skip('file links are not available on this host')
+      return
+    }
+
+    const marked = { ...portfolioEnv(withoutGuidanceOverrides(env)), ANVIL_PLAYBOOKS: safeDir }
+    const plan = jsonOf(run(repo, ['plan', '--offline', '--json'], marked))
+    const warnings = (plan.data?.warnings ?? []) as string[]
+    assert.ok(
+      warnings.some((warning) =>
+        /Global guidance ignored: skill file 'boundary-linked' .*Git checkout or worktree/.test(warning),
+      ),
+      JSON.stringify(warnings),
+    )
+
+    const suggestions = (plan.data?.suggestions ?? []) as Array<Record<string, unknown>>
+    assert.equal(
+      suggestions.some((suggestion) => JSON.stringify(suggestion).includes('boundary-linked')),
+      false,
+      'the linked skill must not contribute guidance',
+    )
+  })
 })
 
 describe('office guidance physical resolution', () => {
