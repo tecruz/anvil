@@ -148,4 +148,75 @@ describe('portfolio audit boundary', () => {
       'a nested checkout is skipped silently, not reported as a failed read',
     )
   })
+
+  test('a link into a nested checkout is unknown, not a stale reference, in portfolio mode', () => {
+    const root = temp('anvil-audit-nested-ref-')
+    write(root, 'package.json', JSON.stringify({ name: 'host' }))
+    write(root, 'CLAUDE.md', '[nested](nested/doc.md)\n[missing](missing/doc.md)\n')
+    write(root, 'nested/.git', 'gitdir: /elsewhere\n')
+    write(root, 'nested/doc.md', '# nested\n')
+
+    const profile = buildProfile(root, { ...VCS, root }).profile
+    const normal = JSON.stringify(finding(audit(profile), 'AGENT_CONFIG'))
+    assert.doesNotMatch(normal, /nested\/doc\.md/)
+    assert.match(normal, /missing\/doc\.md/, 'unmarked behavior still reports genuinely missing paths')
+
+    const marked = audit(profile, { portfolioRead: true })
+    const bounded = JSON.stringify(finding(marked, 'AGENT_CONFIG'))
+    assert.doesNotMatch(bounded, /nested\/doc\.md/, 'an excluded path is not negative evidence')
+    assert.match(bounded, /missing\/doc\.md/, 'a missing in-scope path is still a stale reference')
+    assert.equal(
+      marked.degraded.some((entry) => entry.reason.includes('nested')),
+      false,
+      'a nested checkout is skipped silently, not reported as a failed read',
+    )
+  })
+
+  test('a link through an outside directory link is unknown, not a stale reference, in portfolio mode', (t) => {
+    const root = temp('anvil-audit-outside-ref-')
+    write(root, 'package.json', JSON.stringify({ name: 'host' }))
+    write(root, 'CLAUDE.md', '[outside](linked/doc.md)\n[missing](missing/doc.md)\n')
+    const outside = temp('anvil-audit-outside-ref-target-')
+    write(outside, 'doc.md', '# outside\n')
+    try {
+      symlinkSync(outside, join(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+
+    const profile = buildProfile(root, { ...VCS, root }).profile
+    const normal = JSON.stringify(finding(audit(profile), 'AGENT_CONFIG'))
+    assert.doesNotMatch(normal, /linked\/doc\.md/)
+    assert.match(normal, /missing\/doc\.md/)
+
+    const marked = audit(profile, { portfolioRead: true })
+    const bounded = JSON.stringify(finding(marked, 'AGENT_CONFIG'))
+    assert.doesNotMatch(bounded, /linked\/doc\.md/, 'a link out of the root is not negative evidence')
+    assert.match(bounded, /missing\/doc\.md/, 'a missing in-scope path is still a stale reference')
+    assert.equal(
+      marked.degraded.some((entry) => entry.reason.includes('linked')),
+      false,
+      'an outside link is skipped silently, not reported as a failed read',
+    )
+  })
+
+  test('a glob that matched only excluded files is not a no-match finding in portfolio mode', () => {
+    const root = temp('anvil-audit-nested-glob-')
+    write(root, 'package.json', JSON.stringify({ name: 'host' }))
+    write(root, 'opencode.json', JSON.stringify({ instructions: ['nested/**/*.md', 'missing/**/*.md'] }))
+    write(root, 'CLAUDE.md', '[missing](missing/doc.md)\n')
+    write(root, 'nested/.git', 'gitdir: /elsewhere\n')
+    write(root, 'nested/doc.md', '# nested\n')
+
+    const profile = buildProfile(root, { ...VCS, root }).profile
+    const normal = JSON.stringify(finding(audit(profile), 'AGENT_CONFIG'))
+    assert.doesNotMatch(normal, /nested\/\*\*\/\*\.md\\" matches no tracked file/)
+    assert.match(normal, /missing\/\*\*\/\*\.md\\" matches no tracked file/)
+
+    const marked = audit(profile, { portfolioRead: true })
+    const bounded = JSON.stringify(finding(marked, 'AGENT_CONFIG'))
+    assert.doesNotMatch(bounded, /matches no tracked file/, 'an excluded match is unknown, not absent')
+    assert.match(bounded, /missing\/doc\.md/, 'the rule still reports a genuinely missing reference')
+  })
 })

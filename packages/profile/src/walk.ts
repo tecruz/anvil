@@ -11,7 +11,16 @@
  * determination confidently wrong.
  */
 
-import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import {
+  type Dirent,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { normalizeRelPath, type ProfileReadFailure, toPosix } from './types.ts'
 
@@ -22,7 +31,8 @@ export type { ProfileReadFailure }
  *
  * `walkFiles` skips nested checkouts and directory links without following them. Every
  * other read goes through this boundary so a file swapped for a link outside the canonical
- * root contributes no evidence. Ordinary CLI/profile runs do not construct one.
+ * root contributes no evidence. A final-component file link to an in-root regular file is
+ * followed; every other link is refused. Ordinary CLI/profile runs do not construct one.
  */
 export interface ProfileReadBoundary {
   /** Canonical physical root every read is compared against. */
@@ -113,6 +123,69 @@ function within(root: string, candidate: string): boolean {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
+/**
+ * Whether a final-component file link is a normal in-root reference rather than an escape.
+ *
+ * A link is permitted only when its physical target is a regular file inside the canonical
+ * root, not under a nested checkout, and the path written in the link does not itself route
+ * through a directory link. Directory links, links out of the root and links into a nested
+ * checkout stay blocked: those are deliberate exclusions, not files the walker can trust.
+ */
+function permittedFinalFileLink(link: string, canonicalRoot: string): boolean {
+  let resolved: string
+  try {
+    resolved = realpathSync.native(link)
+  } catch {
+    return false
+  }
+  if (!within(canonicalRoot, resolved)) return false
+  let target: ReturnType<typeof statSync>
+  try {
+    target = statSync(resolved)
+  } catch {
+    return false
+  }
+  if (!target.isFile()) return false
+
+  // Inspect the target as written: resolving it first would hide a directory link on the
+  // way to an otherwise in-root file.
+  let written: string
+  try {
+    written = resolve(dirname(link), readlinkSync(link))
+  } catch {
+    return false
+  }
+  for (let ancestor = dirname(written); ; ancestor = dirname(ancestor)) {
+    let stat: ReturnType<typeof lstatSync>
+    try {
+      stat = lstatSync(ancestor, { throwIfNoEntry: false })
+    } catch {
+      return false
+    }
+    if (stat === undefined || stat.isSymbolicLink()) return false
+    if (dirname(ancestor) === ancestor) break
+  }
+
+  // `resolved` contains no links, so probing each directory below the canonical root is
+  // enough to prove the target is not inside a nested checkout.
+  const rel = relative(canonicalRoot, resolved)
+  if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
+  let current = canonicalRoot
+  for (const segment of rel.split(sep)) {
+    current = join(current, segment)
+    if (current === resolved) break
+    let stat: ReturnType<typeof lstatSync>
+    try {
+      stat = lstatSync(current, { throwIfNoEntry: false })
+    } catch {
+      return false
+    }
+    if (stat === undefined || !stat.isDirectory()) return false
+    if (probeGitEntry(current).state !== 'absent') return false
+  }
+  return true
+}
+
 export function createProfileReadBoundary(root: string): ProfileReadBoundary {
   const lexicalRoot = resolve(root)
   let canonicalRoot: string
@@ -158,8 +231,9 @@ export function createProfileReadBoundary(root: string): ProfileReadBoundary {
     if (!within(lexicalRoot, literal)) return true
     const rel = relative(lexicalRoot, literal)
     if (rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) {
+      const segments = rel.split(sep)
       let current = lexicalRoot
-      for (const segment of rel.split(sep)) {
+      for (const [index, segment] of segments.entries()) {
         current = join(current, segment)
         let stat: ReturnType<typeof lstatSync>
         try {
@@ -174,7 +248,14 @@ export function createProfileReadBoundary(root: string): ProfileReadBoundary {
           return true
         }
         if (stat === undefined) return false
-        if (stat.isSymbolicLink()) return true
+        if (stat.isSymbolicLink()) {
+          // A final file link whose physical target is an in-root regular file is a normal
+          // reference. Every other link -- directory links, links out of the root and links
+          // into a nested checkout -- is a deliberate exclusion.
+          const final = index === segments.length - 1
+          if (final && permittedFinalFileLink(current, canonicalRoot)) continue
+          return true
+        }
         if (current !== lexicalRoot && stat.isDirectory()) {
           const git = probeGitEntry(current)
           if (git.state === 'present') return true

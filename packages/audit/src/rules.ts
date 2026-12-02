@@ -1415,7 +1415,9 @@ const AGENT_CONFIG: Rule = {
           ? normalizeRelPath(target)
           : posix.normalize(posix.join(posix.dirname(file), target))
         if (resolved.startsWith('..') || resolved === '') continue
-        if (!relativeExists(root, resolved, ctx)) {
+        // Blocked or unreadable targets are unknown, not stale: the walker intentionally
+        // does not look inside a nested checkout or through a link.
+        if (relativePathState(root, resolved, ctx) === 'missing') {
           note(file, lineAt(text, match.index ?? 0), `links to "${target}", which does not exist`)
         }
       }
@@ -1428,13 +1430,17 @@ const AGENT_CONFIG: Rule = {
         const normalized = normalizeRelPath(pattern)
         const line = lineContaining(config.text, pattern)
         if (!/[*?{}[\]]/.test(normalized)) {
-          if (!relativeExists(root, normalized, ctx)) {
+          // Blocked or unreadable targets are unknown, not missing.
+          if (relativePathState(root, normalized, ctx) === 'missing') {
             note(config.path, line, `instructions entry "${pattern}" does not exist`)
           }
           continue
         }
-        // A truncated walk cannot prove that a glob matched nothing.
+        // A truncated walk cannot prove that a glob matched nothing. Office mode excludes
+        // nested checkouts and directory links from the walk, so a glob that matched only
+        // an excluded path looks identical to one that matched nothing; leave both alone.
         if (ctx.profile.diagnostics.truncated) continue
+        if (ctx.boundary !== undefined) continue
         const re = globToRegExp(normalized)
         if (!localFiles.some((f) => re.test(f))) {
           note(config.path, line, `instructions entry "${pattern}" matches no tracked file`)
@@ -1466,10 +1472,28 @@ const AGENT_CONFIG: Rule = {
 /** Files under a repo-relative directory, bounded so a pathological config tree cannot hang the audit. */
 const CONFIG_SCAN_LIMIT = 500
 
-/** Repo-relative existence, bounded in Office mode. */
-function relativeExists(root: string, rel: string, ctx: RuleContext): boolean {
+type RelativePathState = 'exists' | 'missing' | 'unknown'
+
+/**
+ * Repo-relative existence, distinguishing absence from a deliberate exclusion.
+ *
+ * In Office mode a blocked path (nested checkout, directory link, outside link) or an
+ * unreadable in-scope path answers `unknown`, not `missing`: the walker was told not to
+ * look there, so the rule cannot turn that into negative evidence. An unreadable in-scope
+ * path is still recorded on the boundary and surfaces as a degraded reason.
+ */
+function relativePathState(root: string, rel: string, ctx: RuleContext): RelativePathState {
   const path = join(root, ...rel.split('/'))
-  return ctx.boundary === undefined ? existsSync(path) : ctx.boundary.exists(path)
+  if (ctx.boundary === undefined) return existsSync(path) ? 'exists' : 'missing'
+  const kind = ctx.boundary.lstat(path)
+  if (kind === 'missing') return 'missing'
+  if (kind === 'blocked' || kind === 'error') return 'unknown'
+  return 'exists'
+}
+
+/** Repo-relative existence for positive detection, bounded in Office mode. */
+function relativeExists(root: string, rel: string, ctx: RuleContext): boolean {
+  return relativePathState(root, rel, ctx) === 'exists'
 }
 
 function filesUnder(root: string, relDir: string, ctx: RuleContext): string[] {

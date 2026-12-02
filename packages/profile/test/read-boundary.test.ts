@@ -142,6 +142,49 @@ describe('portfolio profile boundary', () => {
     assert.deepEqual(readFailures, [])
   })
 
+  test('a final file link to an in-root regular file is read in portfolio mode', (t) => {
+    const root = temp('anvil-profile-inroot-link-')
+    write(root, 'package.json', JSON.stringify({ name: 'host' }))
+    write(root, 'shared/mcp.json', '{"servers":{"inroot":{}}}\n')
+    mkdirSync(join(root, '.vscode'))
+    try {
+      symlinkSync(join(root, 'shared', 'mcp.json'), join(root, '.vscode', 'mcp.json'), 'file')
+    } catch {
+      t.skip('file links are not available on this host')
+      return
+    }
+
+    const boundary = createProfileReadBoundary(root)
+    const { files, readFailures } = walkFiles(root, { boundary })
+    assert.ok(files.includes('.vscode/mcp.json'), 'the in-root file link is evidence')
+    assert.equal(
+      boundary.readText(join(root, '.vscode', 'mcp.json')).text,
+      '{"servers":{"inroot":{}}}\n',
+      'the in-root file link is readable',
+    )
+    assert.deepEqual(readFailures, [])
+  })
+
+  test('a final file link into a nested checkout gives no evidence', (t) => {
+    const root = temp('anvil-profile-nested-link-')
+    write(root, 'package.json', JSON.stringify({ name: 'host' }))
+    write(root, 'nested/mcp.json', '{"servers":{"nested":{}}}\n')
+    write(root, 'nested/.git', 'gitdir: /elsewhere\n')
+    mkdirSync(join(root, '.vscode'))
+    try {
+      symlinkSync(join(root, 'nested', 'mcp.json'), join(root, '.vscode', 'mcp.json'), 'file')
+    } catch {
+      t.skip('file links are not available on this host')
+      return
+    }
+
+    const boundary = createProfileReadBoundary(root)
+    const { files, readFailures } = walkFiles(root, { boundary })
+    assert.equal(files.includes('.vscode/mcp.json'), false)
+    assert.equal(boundary.readText(join(root, '.vscode', 'mcp.json')).text, null)
+    assert.deepEqual(readFailures, [])
+  })
+
   test('the .vscode probe rejects a nested checkout', () => {
     const root = temp('anvil-profile-vscode-nested-')
     write(root, 'package.json', JSON.stringify({ name: 'host' }))
