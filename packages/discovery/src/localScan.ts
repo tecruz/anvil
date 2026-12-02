@@ -49,6 +49,11 @@ export interface LocalScanOptions {
   env?: NodeJS.ProcessEnv
   /** Extra roots to scan, e.g. the repository being audited. */
   extraRoots?: readonly string[]
+  /**
+   * Office-only boundary: return false for a root or skill file that must not be read.
+   * The path checked is the actual one the scan is about to open.
+   */
+  allowPath?: (path: string) => boolean
 }
 
 /**
@@ -171,6 +176,7 @@ export function scanLocalSkills(options: LocalScanOptions = {}): LocalSkill[] {
   const roots = [...skillSearchRoots(options.env), ...(options.extraRoots ?? [])]
   const out: LocalSkill[] = []
   for (const root of roots) {
+    if (options.allowPath !== undefined && !options.allowPath(root)) continue
     if (!existsSync(root)) continue
     let entries: Dirent[]
     try {
@@ -181,6 +187,7 @@ export function scanLocalSkills(options: LocalScanOptions = {}): LocalSkill[] {
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       const skillFile = join(root, entry.name, 'SKILL.md')
+      if (options.allowPath !== undefined && !options.allowPath(skillFile)) continue
       if (!existsSync(skillFile)) continue
       let text: string
       try {

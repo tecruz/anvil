@@ -1,0 +1,114 @@
+/**
+ * Office-only status probing.
+ *
+ * A configured clean filter, fsmonitor hook or split index must never turn a portfolio
+ * status read into a helper execution or a misleadingly clean result.
+ */
+
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, describe, test } from 'node:test'
+
+import { filterOverrideArgs, splitIndexActive, worktreeStatus } from '@anvil/git'
+import { createOfficeGitFixture, type OfficeGitFixture } from '../../cli/test/helpers/office-git.ts'
+
+const roots: string[] = []
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true })
+})
+
+function isolated(): OfficeGitFixture {
+  const dir = mkdtempSync(join(tmpdir(), 'anvil-git-read-boundary-'))
+  roots.push(dir)
+  return createOfficeGitFixture(dir)
+}
+
+function makeRepo(git: OfficeGitFixture['git'], directory: string): string {
+  mkdirSync(directory, { recursive: true })
+  git(directory, 'init', '--initial-branch=main')
+  writeFileSync(join(directory, 'README.md'), '# fixture\n', 'utf8')
+  git(directory, 'add', '.')
+  git(directory, 'commit', '-m', 'init')
+  return directory
+}
+
+describe('portfolio worktree status', () => {
+  test('a configured clean filter is overridden and never runs', () => {
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(env.HOME as string, 'repo'))
+    writeFileSync(join(repo, 'tracked.txt'), 'unchanged\n', 'utf8')
+    writeFileSync(join(repo, '.gitattributes'), 'tracked.txt filter=boundary\n', 'utf8')
+    const script = join(repo, 'filter.cjs')
+    writeFileSync(
+      script,
+      "const fs=require('node:fs');fs.writeFileSync('FILTER-RAN','bad');process.stdout.write(fs.readFileSync(0));",
+      'utf8',
+    )
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-m', 'filter fixture')
+    git(repo, 'config', 'filter.boundary.clean', `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`)
+    git(repo, 'config', 'filter.boundary.required', 'true')
+    utimesSync(join(repo, 'tracked.txt'), new Date('2020-01-01'), new Date('2020-01-01'))
+
+    return worktreeStatus(repo, undefined, { portfolioRead: true, env }).then((status) => {
+      assert.equal(status.statusReadOk, true, status.statusReadError ?? '')
+      assert.equal(status.changes.length, 0)
+      assert.equal(existsSync(join(repo, 'FILTER-RAN')), false)
+    })
+  })
+
+  test('a configured fsmonitor hook is disabled', async () => {
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(env.HOME as string, 'fsmonitor-repo'))
+    const hook = join(repo, 'monitor.cjs')
+    writeFileSync(hook, "require('node:fs').writeFileSync('MONITOR-RAN','bad')", 'utf8')
+    git(repo, 'config', 'core.fsmonitor', `${JSON.stringify(process.execPath)} ${JSON.stringify(hook)}`)
+
+    const status = await worktreeStatus(repo, undefined, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, true, status.statusReadError ?? '')
+    assert.equal(existsSync(join(repo, 'MONITOR-RAN')), false)
+  })
+
+  test('a split index is refused instead of read', async () => {
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(env.HOME as string, 'split-index-repo'))
+    git(repo, 'update-index', '--split-index')
+
+    const status = await worktreeStatus(repo, undefined, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, false)
+    assert.match(status.statusReadError ?? '', /split index/i)
+    assert.deepEqual(status.changes, [])
+  })
+
+  test('filter override arguments neutralize every configured filter attribute', () => {
+    const args = filterOverrideArgs(['filter.demo.clean', 'filter.demo.required', 'filter.with.dot.process'])
+    assert.deepEqual(args, [
+      '-c',
+      'filter.demo.clean=',
+      '-c',
+      'filter.demo.smudge=',
+      '-c',
+      'filter.demo.process=',
+      '-c',
+      'filter.demo.required=false',
+      '-c',
+      'filter.with.dot.clean=',
+      '-c',
+      'filter.with.dot.smudge=',
+      '-c',
+      'filter.with.dot.process=',
+      '-c',
+      'filter.with.dot.required=false',
+    ])
+  })
+
+  test('split-index detection reports a warning as active', async () => {
+    const result = await splitIndexActive('/tmp', async (args) => {
+      if (args[0] === 'config') return { stdout: 'false\n', stderr: 'warning', exitCode: 0 }
+      return { stdout: '', stderr: '', exitCode: 1 }
+    })
+    assert.equal(result, true)
+  })
+})

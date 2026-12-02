@@ -21,6 +21,20 @@ import { clearGitRepositoryOverrides } from '@anvil/git'
 const GIT_CONFIG_INJECTOR = /^(?:GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|GIT_CONFIG_PARAMETERS)$/i
 
 /**
+ * Private read-mode marker for portfolio subprocesses.
+ *
+ * This is set only by {@link officeGitEnvironment}, which is used by the Office invoker and
+ * slot validation. It is deliberately not a CLI flag or documented setting: normal CLI,
+ * single-repo dashboard and MCP invocations never set it and keep their existing behavior.
+ */
+export const PORTFOLIO_READ_MARKER = 'ANVIL_INTERNAL_PORTFOLIO_READ'
+
+/** True when this process was started by the Office portfolio invoker. */
+export function isPortfolioReadMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[PORTFOLIO_READ_MARKER] === '1'
+}
+
+/**
  * A copy of `env` safe for Office validation and source subprocesses.
  *
  * Repository selectors are cleared by PR 1's helper; command-scope configuration injectors
@@ -32,5 +46,6 @@ export function officeGitEnvironment(env: NodeJS.ProcessEnv = process.env): Node
   for (const key of Object.keys(cleared)) {
     if (GIT_CONFIG_INJECTOR.test(key)) delete cleared[key]
   }
+  cleared[PORTFOLIO_READ_MARKER] = '1'
   return cleared
 }

@@ -20,7 +20,7 @@ import { applicationManifests, firstNamedFileInDirs, manifestDir } from '../pack
 import { readText } from '../walk.ts'
 
 function read(ctx: DetectorContext, rel: string): string | null {
-  return readText(join(ctx.root, ctx.resolve(rel))).text
+  return (ctx.readText ?? readText)(join(ctx.root, ctx.resolve(rel))).text
 }
 
 /**

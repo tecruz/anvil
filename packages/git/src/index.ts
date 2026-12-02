@@ -16,8 +16,18 @@
  */
 
 import { execFile } from 'node:child_process'
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+} from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { AnvilError, ErrorCode } from '@anvil/core'
 import { withDirectoryLock } from './lock.ts'
@@ -562,6 +572,111 @@ export async function pruneWorktrees(cwd: string): Promise<void> {
 // Worktree state
 // ---------------------------------------------------------------------------
 
+/**
+ * Parse a single path from Git's line output without trimming filename whitespace.
+ *
+ * A leading or trailing space is a valid filename character and changes which directory
+ * Git reads, so only the terminating newline is removed. Output that cannot be parsed
+ * unambiguously (no terminator, or an embedded newline) stays `null` and thus `unknown`.
+ */
+function outputPath(result: RunResult): string | null {
+  if (!result.stdout.endsWith('\n')) return null
+  const path = result.stdout.slice(0, -1)
+  return path === '' || /[\r\n]/.test(path) ? null : path
+}
+
+/**
+ * A split index is rewritten (its `sharedindex.*` mtime is refreshed) by merely reading
+ * it, even with `--no-optional-locks`. Detect it before any command that reads the index.
+ *
+ * `sharedindex.*` is not guaranteed to sit beside the index. A relocated `GIT_INDEX_FILE`
+ * can point outside the Git directory while the shared index stays in the Git directory,
+ * and a linked index resolves elsewhere again, so both the index directory (as Git was
+ * given it, without following links) and the resolved Git directory are checked.
+ *
+ * Shared with `setup.ts`; the fail-closed rules are the same for a setup proposal and for
+ * a portfolio status read.
+ */
+export async function splitIndexActive(root: string, call: (args: string[]) => Promise<RunResult>): Promise<boolean> {
+  const [config, indexPath, gitDirPath] = await Promise.all([
+    call(['config', '--bool', '--get', 'core.splitIndex']),
+    // No --path-format: Git falls back to a shared index beside the index path *as given*,
+    // and the canonical form resolves a symlinked index away from that directory.
+    call(['rev-parse', '--git-path', 'index']),
+    call(['rev-parse', '--path-format=absolute', '--absolute-git-dir']),
+  ])
+  if (config.exitCode === 0) {
+    if (config.stderr.trim() !== '' || config.stdout.trim() === 'true') return true
+  } else if (config.exitCode !== 1 || config.stderr.trim() !== '') {
+    // The setting cannot be read, so the index cannot be proven safe to read either.
+    return true
+  }
+  const pathOutputOk = (result: RunResult): boolean => result.exitCode === 0 && result.stderr.trim() === ''
+  if (!pathOutputOk(indexPath) || !pathOutputOk(gitDirPath)) return true
+  const reportedIndex = outputPath(indexPath)
+  const reportedGitDir = outputPath(gitDirPath)
+  // Ambiguous output cannot be scanned safely, so the index is not read.
+  if (reportedIndex === null || reportedGitDir === null) return true
+  try {
+    // Resolve the *parent* with filesystem semantics, not `resolve()`, which collapses
+    // `..` lexically. With `link -> /outside/child`, `/repo/link/../index` is really
+    // `/outside/index`, and Git looks for a shared index beside `/outside`. Keeping the
+    // final component unresolved also preserves the directory a linked index was named in.
+    const lexicalParent = dirname(isAbsolute(reportedIndex) ? reportedIndex : `${root}${sep}${reportedIndex}`)
+    // No `normalizeGitPath` here: its fallback collapses `..` lexically when realpath
+    // fails, which could scan the wrong directory. A failure must stay `unknown`.
+    const indexParent = realpathSync.native(lexicalParent)
+    const dirs = new Set([indexParent, realpathSync.native(reportedGitDir)])
+    for (const dir of dirs) {
+      // A case-insensitive filesystem can open `sharedindex.*` under any casing, so any
+      // casing is treated as a shared index rather than risk reading one.
+      if (readdirSync(dir).some((name) => name.toLowerCase().startsWith('sharedindex.'))) return true
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Overrides for every configured filter driver, from `config --name-only` output.
+ *
+ * Names only: the configured command may contain credentials and is never copied out. A
+ * filter can be invoked by `status` even when it is marked optional, so every attribute
+ * that could run a helper is neutralised and `required` is cleared.
+ */
+export function filterOverrideArgs(configNames: readonly string[]): string[] {
+  const names = new Set<string>()
+  for (const key of configNames) {
+    const match = /^filter\.(.+)\.(?:clean|smudge|process|required)$/.exec(key)
+    if (match !== null) names.add(match[1] as string)
+  }
+  const args: string[] = []
+  for (const name of names) {
+    args.push(
+      '-c',
+      `filter.${name}.clean=`,
+      '-c',
+      `filter.${name}.smudge=`,
+      '-c',
+      `filter.${name}.process=`,
+      '-c',
+      `filter.${name}.required=false`,
+    )
+  }
+  return args
+}
+
+export interface WorktreeStatusOptions {
+  /**
+   * Office/portfolio hard boundary: disable configured filters, fsmonitor and the
+   * untracked cache, ignore submodules, and refuse to read a split index.
+   */
+  portfolioRead?: boolean
+  /** Environment for the probe; defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv
+}
+
 export interface WorktreeStatus {
   /** Uncommitted changes in the worktree. */
   dirty: boolean
@@ -580,6 +695,19 @@ export interface WorktreeStatus {
   lastCommitSubject: string | null
 }
 
+function unknownWorktreeStatus(reason: string): WorktreeStatus {
+  return {
+    dirty: false,
+    changes: [],
+    statusReadOk: false,
+    statusReadError: reason,
+    unpushed: null,
+    hasUpstream: false,
+    lastCommitAgeSeconds: null,
+    lastCommitSubject: null,
+  }
+}
+
 /**
  * Worktree state, with the two "would lose work" conditions reported **separately**.
  *
@@ -591,15 +719,67 @@ export interface WorktreeStatus {
  * `statusReadError` explains why. The injected runner lets tests force that failure without
  * making a broken repository.
  */
-export async function worktreeStatus(cwd: string, run: GitRunner = git): Promise<WorktreeStatus> {
+export async function worktreeStatus(
+  cwd: string,
+  run: GitRunner = git,
+  options: WorktreeStatusOptions = {},
+): Promise<WorktreeStatus> {
   // The dashboard calls this on every load/refresh, so every probe must be read-only: no index
   // refresh, no fsmonitor/filter helpers, no lazy fetch. On Git older than 2.45 the unknown
   // --no-lazy-fetch option fails closed rather than silently fetching.
-  const options = { cwd, env: readOnlyGitEnv() }
-  const call = (args: string[]) =>
-    run(['--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false', ...args], options)
-  const statusRes = await call(['status', '--porcelain'])
-  const statusReadOk = statusRes.exitCode === 0
+  const readEnv = readOnlyGitEnv(options.env ?? process.env)
+  const base = ['--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false']
+  const optionsWithEnv = { cwd, env: readEnv }
+  let call: (args: string[]) => Promise<RunResult>
+
+  if (options.portfolioRead === true) {
+    const probeBase = ['--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false']
+    const filters = await run(
+      [...probeBase, 'config', '--null', '--name-only', '--get-regexp', '^filter\\.'],
+      optionsWithEnv,
+    )
+    // A warning means the configuration was only partly read; an unexpected exit code cannot
+    // prove either presence or absence. Neither may become a clean status.
+    const noFilters = noConfigMatch(filters)
+    if (filters.stderr.trim() !== '' || !(filters.exitCode === 0 || noFilters)) {
+      return unknownWorktreeStatus(
+        filters.stderr.trim() ||
+          `could not verify configured Git filters (exit ${filters.exitCode}); refusing to read status`,
+      )
+    }
+    const filterNames = filters.exitCode === 0 ? filters.stdout.split('\0').filter((name) => name !== '') : []
+
+    const guardedCall = async (args: string[]): Promise<RunResult> => run([...base, ...args], optionsWithEnv)
+    if (await splitIndexActive(cwd, guardedCall)) {
+      return unknownWorktreeStatus('the Git index uses a split index; refusing to read it')
+    }
+
+    const overrides = filterOverrideArgs(filterNames)
+    call = (args: string[]) =>
+      run(
+        [
+          '--no-pager',
+          '--no-optional-locks',
+          '--no-lazy-fetch',
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'core.untrackedCache=false',
+          ...overrides,
+          ...args,
+        ],
+        optionsWithEnv,
+      )
+  } else {
+    call = (args: string[]) => run([...base, ...args], optionsWithEnv)
+  }
+
+  const statusArgs =
+    options.portfolioRead === true ? ['status', '--porcelain', '--ignore-submodules=all'] : ['status', '--porcelain']
+  const statusRes = await call(statusArgs)
+  // In portfolio mode Git can exit 0 while warning that it could not open a directory; that
+  // is not clean. Ordinary callers keep their existing exit-code-only contract.
+  const statusReadOk = statusRes.exitCode === 0 && (options.portfolioRead !== true || statusRes.stderr.trim() === '')
   const changes = statusReadOk ? statusRes.stdout.split('\n').filter((l) => l.trim() !== '') : []
   const statusReadError = statusReadOk
     ? null

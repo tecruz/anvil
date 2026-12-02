@@ -19,6 +19,10 @@ export function profileWarnings(profile: { diagnostics?: ProjectProfile['diagnos
   for (const f of diagnostics.failedDetectors) {
     out.push(`detector ${f.id} failed: ${f.error}`)
   }
+  for (const failure of diagnostics.readFailures ?? []) {
+    const kind = failure.path.endsWith('/') ? 'directory' : 'file'
+    out.push(`profile may be incomplete: could not read ${kind} '${failure.path}' (${failure.code})`)
+  }
   const unknown = diagnostics.unanalysedDeps ?? []
   if (unknown.length > 0) {
     const names = unknown

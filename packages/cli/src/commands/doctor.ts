@@ -30,6 +30,8 @@ import {
   type TrackerDetection,
   type VcsHost,
 } from '@anvil/profile'
+import { isPortfolioReadMode } from '../office/environment.ts'
+import { createPortfolioGuidancePolicy } from '../office/read-boundary.ts'
 import { toPlaybookMatchInfo } from './matches.ts'
 import type { Command, CommandContext } from './types.ts'
 
@@ -54,6 +56,7 @@ export async function loadProfile(
   ctx: CommandContext,
   target: string | undefined,
   maxFiles?: number,
+  portfolioRead = false,
 ): Promise<ProjectProfile> {
   const dir = target ?? ctx.repoRoot
   if (dir === undefined || dir === null) {
@@ -73,7 +76,10 @@ export async function loadProfile(
       remote: info?.remote ?? null,
       defaultBranch: info?.defaultBranch ?? null,
     },
-    maxFiles === undefined ? {} : { maxFiles },
+    {
+      ...(maxFiles === undefined ? {} : { maxFiles }),
+      ...(portfolioRead ? { portfolioRead: true } : {}),
+    },
   ).profile
 }
 
@@ -316,14 +322,22 @@ export const doctorCommand: Command = {
     const args = parseCliArgs(rawArgs, doctorCommand.flags)
     const target = typeof args.values.profile === 'string' ? args.values.profile : undefined
     const maxFiles = parseMaxFiles(args.values['max-files'])
-    const profile = await loadProfile(ctx, target, maxFiles)
+    const portfolioRead = isPortfolioReadMode(process.env)
+    const profile = await loadProfile(ctx, target, maxFiles, portfolioRead)
 
-    const { playbooks } = loadPlaybooks(process.env)
+    // Unsafe global guidance is simply left out in portfolio mode; if audit coverage was
+    // otherwise unchanged there is nothing to add to `degraded`.
+    const guidance = portfolioRead ? createPortfolioGuidancePolicy({ cwd: ctx.cwd, env: process.env }) : null
+    const { playbooks } = loadPlaybooks(
+      process.env,
+      guidance === null ? {} : { allowDirectory: (directory: string) => guidance.isAllowedPath(directory, ctx.cwd) },
+    )
     const matches = matchPlaybooks(profile, playbooks)
     const layers = parseLayers(args.values.layer)
     const report = audit(profile, {
       ...(layers === null ? {} : { layers }),
       playbookMatches: toPlaybookMatchInfo(matches, profile),
+      ...(portfolioRead ? { portfolioRead: true } : {}),
     })
 
     const failOn = parseSeverity(args.values['fail-on']) ?? (args.values.strict === true ? 'high' : null)

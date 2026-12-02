@@ -53,6 +53,10 @@ export interface RuleContext {
    * the second means it was asked and the registry had nothing for this repository.
    */
   playbookMatches: readonly PlaybookMatchInfo[] | null
+  /** Office-only reasons for in-scope reads that failed. */
+  readFailures?: string[]
+  /** Office-only recorder used by rule read helpers. */
+  recordReadFailure?: (path: string, error: unknown) => void
 }
 
 export interface Rule {
@@ -297,7 +301,7 @@ function verifyInstructionSources(ctx: RuleContext): {
     // A directory entry is expanded into the member files the walker recorded; a regular
     // file has no such members and is read directly.
     for (const member of members.length > 0 ? members : [path]) {
-      const text = readRepoText(root, member)
+      const text = readRepoText(root, member, ctx.recordReadFailure)
       if (text === null) continue
       readSomething = true
       sources.push({ path: member, text, line: evidenceLine(text) })
@@ -612,7 +616,7 @@ const INSTRUCTION_BUDGET: Rule = {
     if (primary !== null) {
       // Null when the primary is a directory (Cursor rules) rather than a file: there are
       // no "first 80 lines" to inspect, and saying so would be a false accusation.
-      const early = firstLinesOf(ctx.profile.root, primary.path, COMMAND_LEAD_LINES)
+      const early = firstLinesOf(ctx.profile.root, primary.path, COMMAND_LEAD_LINES, ctx.recordReadFailure)
       if (early !== null && !mentionsRunner(early)) {
         parts.push(
           `${primary.path} names no runnable command in its first ${COMMAND_LEAD_LINES} lines, which is where the guidance that pays for itself belongs.`,
@@ -646,14 +650,20 @@ function primaryInstructionFile(
 const COMMAND_LEAD_LINES = 80
 
 /** The first N lines of a file, or null when the path is not a readable file. */
-function firstLinesOf(root: string, path: string, count: number): string | null {
+function firstLinesOf(
+  root: string,
+  path: string,
+  count: number,
+  onFailure?: (path: string, error: unknown) => void,
+): string | null {
   try {
     const absolute = join(root, ...path.split('/'))
     if (!statSync(absolute).isFile()) return null
     const text = readFileSync(absolute, 'utf8')
     return text.split('\n').slice(0, count).join('\n')
-  } catch {
+  } catch (err) {
     // Unreadable is not evidence of anything. The size half of the rule still stands.
+    reportReadFailure(onFailure, path, err)
     return null
   }
 }
@@ -1309,13 +1319,13 @@ const AGENT_CONFIG: Rule = {
   order: 43,
   evaluate(ctx) {
     const root = ctx.profile.root
-    const commands = filesUnder(root, '.opencode/commands').filter((f) => f.endsWith('.md'))
-    const opencodeFiles = filesUnder(root, '.opencode')
+    const commands = filesUnder(root, '.opencode/commands', ctx.recordReadFailure).filter((f) => f.endsWith('.md'))
+    const opencodeFiles = filesUnder(root, '.opencode', ctx.recordReadFailure)
     const skills = [
       ...new Set([
-        ...filesUnder(root, '.agents/skills'),
-        ...filesUnder(root, '.claude/skills'),
-        ...filesUnder(root, '.opencode/skills'),
+        ...filesUnder(root, '.agents/skills', ctx.recordReadFailure),
+        ...filesUnder(root, '.claude/skills', ctx.recordReadFailure),
+        ...filesUnder(root, '.opencode/skills', ctx.recordReadFailure),
       ]),
     ].filter((f) => f.endsWith('/SKILL.md'))
     // Other instruction sources an agent actually loads. Read from disk, not from the
@@ -1324,9 +1334,9 @@ const AGENT_CONFIG: Rule = {
       ...['CLAUDE.md', '.github/copilot-instructions.md', '.cursorrules'].filter((rel) =>
         existsSync(join(root, ...rel.split('/'))),
       ),
-      ...filesUnder(root, '.cursor/rules'),
+      ...filesUnder(root, '.cursor/rules', ctx.recordReadFailure),
     ]
-    const config = readInstructionsConfig(root)
+    const config = readInstructionsConfig(root, ctx.recordReadFailure)
 
     if (commands.length === 0 && skills.length === 0 && instructionFiles.length === 0 && config.patterns.length === 0) {
       return na('No agent commands, skills, instruction files or instruction globs to check')
@@ -1341,7 +1351,7 @@ const AGENT_CONFIG: Rule = {
     }
 
     for (const file of [...commands, ...skills, ...instructionFiles]) {
-      const text = readRepoText(root, file)
+      const text = readRepoText(root, file, ctx.recordReadFailure)
       // A file that was listed and then disappeared between walk and read is not evidence
       // of a stale reference; it is evidence that the tree moved while we looked at it.
       if (text === null) continue
@@ -1368,7 +1378,7 @@ const AGENT_CONFIG: Rule = {
         }
         if (skip) continue
 
-        const scripts = scriptsIn(root, dir)
+        const scripts = scriptsIn(root, dir, ctx.recordReadFailure)
         if (scripts === null) continue
         for (const match of row.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+(?:run|run-script)\s+([A-Za-z0-9:._-]+)/g)) {
           // A script name can contain dots, but the full stop ending the sentence is not
@@ -1453,14 +1463,15 @@ const AGENT_CONFIG: Rule = {
 /** Files under a repo-relative directory, bounded so a pathological config tree cannot hang the audit. */
 const CONFIG_SCAN_LIMIT = 500
 
-function filesUnder(root: string, relDir: string): string[] {
+function filesUnder(root: string, relDir: string, onFailure?: (path: string, error: unknown) => void): string[] {
   const out: string[] = []
   const walk = (rel: string, depth: number): void => {
     if (depth > 8 || out.length >= CONFIG_SCAN_LIMIT) return
     let entries: Array<import('node:fs').Dirent>
     try {
       entries = readdirSync(join(root, ...rel.split('/')), { withFileTypes: true })
-    } catch {
+    } catch (err) {
+      reportReadFailure(onFailure, rel, err)
       return
     }
     for (const entry of entries) {
@@ -1474,17 +1485,33 @@ function filesUnder(root: string, relDir: string): string[] {
   return out
 }
 
-function readRepoText(root: string, rel: string): string | null {
+function reportReadFailure(
+  onFailure: ((path: string, error: unknown) => void) | undefined,
+  path: string,
+  error: unknown,
+): void {
+  const code = (error as NodeJS.ErrnoException).code
+  // A file that disappeared between the walk and the read is not a failed in-scope read.
+  if (code === 'ENOENT' || code === 'ENOTDIR') return
+  onFailure?.(path, error)
+}
+
+function readRepoText(root: string, rel: string, onFailure?: (path: string, error: unknown) => void): string | null {
   try {
     return readFileSync(join(root, ...rel.split('/')), 'utf8')
-  } catch {
+  } catch (err) {
+    reportReadFailure(onFailure, rel, err)
     return null
   }
 }
 
 /** The scripts block of the package.json in `dir`, or null when there is nothing to judge. */
-function scriptsIn(root: string, dir: string): Record<string, string> | null {
-  const text = readRepoText(root, packageJsonPath(dir))
+function scriptsIn(
+  root: string,
+  dir: string,
+  onFailure?: (path: string, error: unknown) => void,
+): Record<string, string> | null {
+  const text = readRepoText(root, packageJsonPath(dir), onFailure)
   if (text === null) return null
   try {
     const parsed: unknown = JSON.parse(text)
@@ -1520,9 +1547,9 @@ interface InstructionsConfig {
   patterns: string[]
 }
 
-function readInstructionsConfig(root: string): InstructionsConfig {
+function readInstructionsConfig(root: string, onFailure?: (path: string, error: unknown) => void): InstructionsConfig {
   for (const rel of ['opencode.json', 'opencode.jsonc']) {
-    const text = readRepoText(root, rel)
+    const text = readRepoText(root, rel, onFailure)
     if (text === null) continue
     const parsed = parseJsonc(text)
     if (parsed === null) continue
@@ -1898,13 +1925,14 @@ function isTestDataPath(path: string): boolean {
  * configurations set it with no token in sight. Treating it as one produced a false positive
  * on a file that contained no secret at all.
  */
-function npmrcHasToken(root: string, path: string): boolean {
+function npmrcHasToken(root: string, path: string, onFailure?: (path: string, error: unknown) => void): boolean {
   try {
     const text = readFileSync(join(root, ...path.split('/')), 'utf8')
     return /(_authToken|_auth\s*=|_password\s*=)/i.test(text)
-  } catch {
+  } catch (err) {
     // Unreadable is not evidence of a token, and guessing "secret" on an unreadable file
     // is the same false positive by another route.
+    reportReadFailure(onFailure, path, err)
     return false
   }
 }
@@ -1929,11 +1957,16 @@ function npmrcHasToken(root: string, path: string): boolean {
  * nothing proved otherwise, and an unreadable file is reported as unreadable rather than as
  * a secret.
  */
-function pemClassification(root: string, path: string): 'private' | 'public' | 'opaque' | 'unreadable' {
+function pemClassification(
+  root: string,
+  path: string,
+  onFailure?: (path: string, error: unknown) => void,
+): 'private' | 'public' | 'opaque' | 'unreadable' {
   let text: string
   try {
     text = readFileSync(join(root, ...path.split('/')), 'utf8')
-  } catch {
+  } catch (err) {
+    reportReadFailure(onFailure, path, err)
     return 'unreadable'
   }
   // Checked before the public arm on purpose: a bundle holding a certificate *and* a private
@@ -1977,7 +2010,7 @@ const SECRET_SCAN: Rule = {
     const real: string[] = []
     for (const file of shaped) {
       if (/(^|\/)\.npmrc$/.test(file)) {
-        if (npmrcHasToken(ctx.profile.root, file)) real.push(file)
+        if (npmrcHasToken(ctx.profile.root, file, ctx.recordReadFailure)) real.push(file)
         else tokenFree.push(file)
         continue
       }
@@ -1990,7 +2023,7 @@ const SECRET_SCAN: Rule = {
         // After the test-path exemption, so a committed fixture key is still reported as a
         // fixture rather than as a leak -- the second pass decided that on purpose. Every
         // other `.pem`/`.key` is opened before it is judged.
-        const kind = pemClassification(ctx.profile.root, file)
+        const kind = pemClassification(ctx.profile.root, file, ctx.recordReadFailure)
         if (kind === 'private') real.push(file)
         else if (kind === 'public') publishable.push(file)
         else if (kind === 'unreadable') uninspected.push(file)

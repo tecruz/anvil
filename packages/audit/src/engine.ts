@@ -41,10 +41,30 @@ export interface AuditOptions {
    * the PLAYBOOK rule `na` rather than asserting that no guidance exists.
    */
   playbookMatches?: readonly PlaybookMatchInfo[]
+  /**
+   * Office-only read boundary: record failed in-scope reads as degraded reasons instead of
+   * silently treating unreadable content as absent. Ordinary CLI runs leave this off.
+   */
+  portfolioRead?: boolean
+}
+
+function isMissing(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code
+  return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+function errorCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException).code
+  return typeof code === 'string' ? code : 'UNKNOWN'
 }
 
 export function buildRuleContext(profile: ProjectProfile, options: AuditOptions = {}): RuleContext {
   const root = profile.root
+  const readFailures: string[] = []
+  const record = (path: string, error: unknown): void => {
+    if (isMissing(error)) return
+    readFailures.push(`could not read '${path}' (${errorCode(error)})`)
+  }
 
   const instructionText =
     options.instructionsText ??
@@ -52,7 +72,8 @@ export function buildRuleContext(profile: ProjectProfile, options: AuditOptions 
       .map((i) => {
         try {
           return readFileSync(join(root, i.path), 'utf8')
-        } catch {
+        } catch (err) {
+          if (options.portfolioRead === true) record(i.path, err)
           return ''
         }
       })
@@ -64,7 +85,8 @@ export function buildRuleContext(profile: ProjectProfile, options: AuditOptions 
   for (const path of profile.tooling.ci) {
     try {
       ciWorkflows.set(path, readFileSync(join(root, path), 'utf8'))
-    } catch {
+    } catch (err) {
+      if (options.portfolioRead === true) record(path, err)
       ciWorkflows.set(path, '')
     }
   }
@@ -72,7 +94,16 @@ export function buildRuleContext(profile: ProjectProfile, options: AuditOptions 
   // The CODEOWNERS body, for the same reason as the workflows above: one rule needs the
   // *contents* -- whether the handles are real or scaffolding -- and the profile should not
   // carry the file to answer it.
-  const codeowners = readBody(root, profile.docs.codeowners)
+  const repositoryBody = (path: string | null): string | null => {
+    if (path === null) return null
+    try {
+      return readFileSync(join(root, path), 'utf8')
+    } catch (err) {
+      if (options.portfolioRead === true) record(path, err)
+      return null
+    }
+  }
+  const codeowners = repositoryBody(profile.docs.codeowners)
 
   const hasCode = profile.languages.some((l) => l.primary && l.files > 0)
   const hasTests = profile.files.some(
@@ -89,19 +120,15 @@ export function buildRuleContext(profile: ProjectProfile, options: AuditOptions 
     instructionsText: instructionText,
     ciWorkflows,
     codeowners,
-    security: readBody(root, profile.docs.security),
-    npmScripts: readNpmScripts(root),
+    security: repositoryBody(profile.docs.security),
+    npmScripts: readNpmScripts(root, options.portfolioRead === true ? record : undefined),
     playbookMatches: options.playbookMatches ?? null,
-  }
-}
-
-/** A repository file's text, or null when it is absent or unreadable. */
-function readBody(root: string, path: string | null): string | null {
-  if (path === null) return null
-  try {
-    return readFileSync(join(root, path), 'utf8')
-  } catch {
-    return null
+    ...(options.portfolioRead === true
+      ? {
+          readFailures,
+          recordReadFailure: (path: string, error: unknown) => record(path, error),
+        }
+      : {}),
   }
 }
 
@@ -113,9 +140,16 @@ function readBody(root: string, path: string | null): string | null {
  * to run lint" for that is wrong in the most misleading way available -- it names a
  * specific gap that does not exist, which teaches the reader to discount the report.
  */
-function readNpmScripts(root: string): Record<string, string> {
+function readNpmScripts(root: string, onFailure?: (path: string, error: unknown) => void): Record<string, string> {
+  let text: string
   try {
-    const parsed: unknown = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+    text = readFileSync(join(root, 'package.json'), 'utf8')
+  } catch (err) {
+    onFailure?.('package.json', err)
+    return {}
+  }
+  try {
+    const parsed: unknown = JSON.parse(text)
     if (typeof parsed !== 'object' || parsed === null) return {}
     const scripts = (parsed as { scripts?: unknown }).scripts
     if (typeof scripts !== 'object' || scripts === null) return {}
@@ -131,7 +165,10 @@ function readNpmScripts(root: string): Record<string, string> {
 
 export function audit(profile: ProjectProfile, options: AuditOptions = {}): ReadinessReport {
   const ctx = buildRuleContext(profile, options)
-  const degraded: Array<{ reason: string }> = profileWarnings(profile).map((reason) => ({ reason }))
+  const degraded: Array<{ reason: string }> = [
+    ...profileWarnings(profile).map((reason) => ({ reason })),
+    ...(ctx.readFailures ?? []).map((reason) => ({ reason })),
+  ]
 
   let rules: readonly Rule[] = RULES
   if (options.layers !== undefined) {

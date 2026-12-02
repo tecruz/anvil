@@ -24,6 +24,7 @@ import type {
   Stack,
   Tooling,
 } from './types.ts'
+import type { ReadTextResult } from './walk.ts'
 
 /** Mutable accumulator handed to each detector. */
 export interface ProfileDraft {
@@ -66,6 +67,11 @@ export interface DetectorContext {
    * for the ordinary layout.
    */
   resolve(rel: string): string
+  /**
+   * Office-only bounded reader. Absent for ordinary profile runs, where detectors read
+   * through `readText` exactly as before.
+   */
+  readText?: (path: string) => ReadTextResult
 }
 
 export interface Detector {

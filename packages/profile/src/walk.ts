@@ -11,9 +11,138 @@
  * determination confidently wrong.
  */
 
-import { type Dirent, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
-import { normalizeRelPath, toPosix } from './types.ts'
+import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { normalizeRelPath, type ProfileReadFailure, toPosix } from './types.ts'
+
+export type { ProfileReadFailure }
+
+/**
+ * Office-only containment for profile reads.
+ *
+ * `walkFiles` skips nested checkouts and directory links without following them. Every
+ * other read goes through this boundary so a file swapped for a link outside the canonical
+ * root contributes no evidence. Ordinary CLI/profile runs do not construct one.
+ */
+export interface ProfileReadBoundary {
+  /** Canonical physical root every read is compared against. */
+  root: string
+  /** Every failed in-scope read, deduplicated by path and code. */
+  failures: ProfileReadFailure[]
+  contains(path: string): boolean
+  isFile(path: string): boolean
+  exists(path: string): boolean
+  readText(path: string): ReadTextResult
+  recordDirectoryFailure(path: string, error: unknown): void
+}
+
+function hasGitEntry(path: string): boolean {
+  try {
+    return lstatSync(join(path, '.git'), { throwIfNoEntry: false }) !== undefined
+  } catch {
+    return false
+  }
+}
+
+function physicalPath(path: string): string {
+  let current = resolve(path)
+  const trailing: string[] = []
+  for (;;) {
+    try {
+      const real = realpathSync.native(current)
+      return trailing.length === 0 ? real : join(real, ...trailing.reverse())
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return resolve(path)
+      trailing.push(current.slice(parent.length).replace(/^[\\/]/, ''))
+      current = parent
+    }
+  }
+}
+
+function within(root: string, candidate: string): boolean {
+  const base = process.platform === 'win32' ? root.toLowerCase() : root
+  const target = process.platform === 'win32' ? candidate.toLowerCase() : candidate
+  const rel = relative(base, target)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+export function createProfileReadBoundary(root: string): ProfileReadBoundary {
+  let canonicalRoot: string
+  try {
+    canonicalRoot = realpathSync.native(root)
+  } catch {
+    canonicalRoot = resolve(root)
+  }
+  const failures: ProfileReadFailure[] = []
+  const seen = new Set<string>()
+
+  const record = (path: string, error: unknown, directory: boolean): void => {
+    const absolute = physicalPath(path)
+    if (!within(canonicalRoot, absolute)) return
+    const rel = relative(canonicalRoot, absolute)
+    const posix = rel === '' ? '.' : toPosix(rel)
+    const display = directory ? (posix === '.' ? './' : `${posix}/`) : posix
+    const code =
+      error instanceof Error && typeof (error as NodeJS.ErrnoException).code === 'string'
+        ? ((error as NodeJS.ErrnoException).code as string)
+        : 'UNKNOWN'
+    const key = `${display}\0${code}`
+    if (seen.has(key)) return
+    seen.add(key)
+    failures.push({ path: display, code })
+  }
+
+  return {
+    root: canonicalRoot,
+    failures,
+    contains(path: string): boolean {
+      return within(canonicalRoot, physicalPath(path))
+    },
+    isFile(path: string): boolean {
+      const absolute = physicalPath(path)
+      if (!within(canonicalRoot, absolute)) return false
+      try {
+        return statSync(absolute).isFile()
+      } catch {
+        return false
+      }
+    },
+    exists(path: string): boolean {
+      const absolute = physicalPath(path)
+      if (!within(canonicalRoot, absolute)) return false
+      try {
+        return lstatSync(absolute, { throwIfNoEntry: false }) !== undefined
+      } catch {
+        return false
+      }
+    },
+    readText(path: string): ReadTextResult {
+      let absolute: string
+      try {
+        absolute = realpathSync.native(path)
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') record(path, err, false)
+        return { text: null, bytes: 0 }
+      }
+      if (!within(canonicalRoot, absolute)) return { text: null, bytes: 0 }
+      try {
+        const stat = statSync(absolute)
+        if (!stat.isFile()) return { text: null, bytes: 0 }
+        const text = readFileSync(absolute, 'utf8')
+        if (text.includes('\0')) return { text: null, bytes: 0 }
+        return { text, bytes: Buffer.byteLength(text) }
+      } catch (err) {
+        record(path, err, false)
+        return { text: null, bytes: 0 }
+      }
+    },
+    recordDirectoryFailure(path: string, error: unknown): void {
+      record(path, error, true)
+    },
+  }
+}
 
 /** Directories never descended into. */
 export const SKIP_DIRS: ReadonlySet<string> = new Set([
@@ -93,6 +222,8 @@ export interface WalkOptions {
    * JS projects and source in some others; a project can legitimately commit it.
    */
   followDirs?: ReadonlySet<string>
+  /** Office-only containment boundary. Absent for ordinary profile runs. */
+  boundary?: ProfileReadBoundary
 }
 
 export interface WalkResult {
@@ -100,6 +231,8 @@ export interface WalkResult {
   files: string[]
   /** True when the walk stopped early at maxFiles. */
   truncated: boolean
+  /** Failed in-scope reads observed while walking. Empty when no boundary was supplied. */
+  readFailures: ProfileReadFailure[]
 }
 
 export const DEFAULT_MAX_FILES = 20_000
@@ -148,6 +281,7 @@ export function walkFiles(root: string, options: WalkOptions = {}): WalkResult {
   const extensions = options.extensions
   const extraSkip = options.extraSkipDirs
   const follow = options.followDirs
+  const boundary = options.boundary
   const files: string[] = []
   let truncated = false
 
@@ -166,9 +300,11 @@ export function walkFiles(root: string, options: WalkOptions = {}): WalkResult {
     let entries: Dirent[]
     try {
       entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
+    } catch (error) {
       // Unreadable directory (permissions, or a race with a running build): skip it
-      // rather than fail the whole profile. A partial profile is still useful.
+      // rather than fail the whole profile. In portfolio mode the failure stays visible
+      // instead of silently narrowing the evidence.
+      boundary?.recordDirectoryFailure(dir, error)
       return
     }
 
@@ -176,9 +312,20 @@ export function walkFiles(root: string, options: WalkOptions = {}): WalkResult {
       if (truncated) return
       const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`
 
+      // Neither a file nor a directory link is traversed or read.
+      if (entry.isSymbolicLink()) continue
+
       if (entry.isDirectory()) {
         if (skipDir(entry.name)) continue
-        walk(join(dir, entry.name), childRel, depth + 1)
+        const childPath = join(dir, entry.name)
+        if (boundary !== undefined) {
+          // A nested checkout (including a .git file for a submodule or linked worktree) is
+          // deliberately out of scope; it contributes no evidence and no warning.
+          if (hasGitEntry(childPath)) continue
+          // A junction that reports itself as a directory must not lead outside the root.
+          if (!boundary.contains(childPath)) continue
+        }
+        walk(childPath, childRel, depth + 1)
         continue
       }
 
@@ -188,6 +335,7 @@ export function walkFiles(root: string, options: WalkOptions = {}): WalkResult {
         const ext = extensionOf(entry.name)
         if (ext !== null && !extensions.has(ext)) continue
       }
+      if (boundary !== undefined && !boundary.contains(join(dir, entry.name))) continue
 
       files.push(childRel)
       if (files.length >= maxFiles) {
@@ -206,14 +354,16 @@ export function walkFiles(root: string, options: WalkOptions = {}): WalkResult {
       if (ext !== null && !extensions.has(ext)) continue
     }
     try {
-      if (statSync(join(root, rel)).isFile()) files.push(rel)
+      const probe = join(root, rel)
+      const isFile = boundary === undefined ? statSync(probe).isFile() : boundary.isFile(probe)
+      if (isFile) files.push(rel)
     } catch {
       // Absent or unreadable: the same answer every caller already handles.
     }
   }
 
   files.sort()
-  return { files, truncated }
+  return { files, truncated, readFailures: boundary === undefined ? [] : [...boundary.failures] }
 }
 
 /** Lowercased extension including the dot, or null for dotfiles with no extension. */
@@ -243,9 +393,14 @@ export function readText(path: string): ReadTextResult {
 }
 
 /** Find the first existing path from a list, as a repo-relative POSIX path. */
-export function firstExisting(root: string, candidates: readonly string[]): string | null {
+export function firstExisting(
+  root: string,
+  candidates: readonly string[],
+  boundary?: ProfileReadBoundary,
+): string | null {
   for (const candidate of candidates) {
-    if (existsSync(join(root, candidate))) return normalizeRelPath(candidate)
+    const path = join(root, candidate)
+    if (boundary === undefined ? existsSync(path) : boundary.exists(path)) return normalizeRelPath(candidate)
   }
   return null
 }

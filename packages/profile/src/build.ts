@@ -20,7 +20,15 @@ import {
 } from './general.ts'
 import type { CommandKind } from './types.ts'
 import { emptyProfile, type ProjectProfile, type Vcs } from './types.ts'
-import { DEFAULT_MAX_FILES, extensionOf, makeResolver, projectDirOf, walkFiles } from './walk.ts'
+import {
+  createProfileReadBoundary,
+  DEFAULT_MAX_FILES,
+  extensionOf,
+  makeResolver,
+  type ProfileReadBoundary,
+  projectDirOf,
+  walkFiles,
+} from './walk.ts'
 
 /** Extension → language. The set that matters for agent context, not an exhaustive map. */
 const EXTENSION_LANGUAGES: ReadonlyArray<[ext: string, lang: string]> = [
@@ -91,6 +99,12 @@ export interface BuildProfileOptions {
   followDirs?: ReadonlySet<string>
   /** Hard cap on walked files. Defaults to `DEFAULT_MAX_FILES`. */
   maxFiles?: number
+  /**
+   * Office-only read boundary: skip nested checkouts and directory links, and refuse any
+   * file read that resolves outside the canonical root. Failed in-scope reads are recorded
+   * in `diagnostics.readFailures`. Ordinary CLI/profile runs leave this off.
+   */
+  portfolioRead?: boolean
 }
 
 export interface BuildProfileResult {
@@ -103,10 +117,13 @@ export interface BuildProfileResult {
 
 export function buildProfile(root: string, vcs: Vcs, options: BuildProfileOptions = {}): BuildProfileResult {
   const fileLimit = options.maxFiles ?? DEFAULT_MAX_FILES
+  const boundary: ProfileReadBoundary | undefined =
+    options.portfolioRead === true ? createProfileReadBoundary(root) : undefined
   const { files, truncated } = walkFiles(root, {
     ...(options.skipDirs === undefined ? {} : { extraSkipDirs: options.skipDirs }),
     ...(options.followDirs === undefined ? {} : { followDirs: options.followDirs }),
     maxFiles: fileLimit,
+    ...(boundary === undefined ? {} : { boundary }),
   })
   const fileSet = new Set(files)
 
@@ -122,6 +139,7 @@ export function buildProfile(root: string, vcs: Vcs, options: BuildProfileOption
     files: fileSet,
     maxFileBytes: MAX_MANIFEST_BYTES,
     resolve,
+    ...(boundary === undefined ? {} : { readText: (path: string) => boundary.readText(path) }),
   }
 
   const draft: ProfileDraft = {
@@ -168,12 +186,12 @@ export function buildProfile(root: string, vcs: Vcs, options: BuildProfileOption
   // repo is still reported when no manifest was found to claim it.
   applyLanguageCounts(draft, files)
 
-  detectGenericTooling(draft, root, fileSet, resolve)
+  detectGenericTooling(draft, root, fileSet, resolve, boundary)
   addRiskHeuristics(draft, fileSet)
 
   // Prose commands outrank script-name heuristics. This is the documented > detected
   // ordering, applied at the one place where both sources exist.
-  for (const doc of detectDocumentedCommands(root, fileSet)) {
+  for (const doc of detectDocumentedCommands(root, fileSet, boundary)) {
     addCommand(draft, doc.kind as CommandKind, {
       cmd: doc.cmd,
       source: 'documented',
@@ -183,7 +201,7 @@ export function buildProfile(root: string, vcs: Vcs, options: BuildProfileOption
 
   // A workflow is a source to read, not a list of commands this profile claims should be run:
   // record the lines a reader can open beside the documented local commands.
-  const workflowReferences = detectWorkflowReferences(root, fileSet)
+  const workflowReferences = detectWorkflowReferences(root, fileSet, boundary)
 
   // Fail closed: an unknown module must not retain edges from any detector.
   for (const module of draft.modules) {
@@ -199,8 +217,8 @@ export function buildProfile(root: string, vcs: Vcs, options: BuildProfileOption
     commands: draft.commands,
     tooling: draft.tooling,
     risk: draft.risk,
-    instructions: detectInstructionFiles(root, fileSet),
-    docs: detectDocs(root),
+    instructions: detectInstructionFiles(root, fileSet, boundary),
+    docs: detectDocs(root, boundary),
     files,
     projectDir,
     workflowReferences,
@@ -208,6 +226,7 @@ export function buildProfile(root: string, vcs: Vcs, options: BuildProfileOption
       truncated,
       fileLimit,
       failedDetectors: failedDetectors.map((d) => ({ ...d })),
+      ...(boundary === undefined ? {} : { readFailures: boundary.failures.map((failure) => ({ ...failure })) }),
       unanalysedDeps: draft.modules
         .filter((m) => !draft.depsAnalysed.has(m.id) || draft.depsUnknownReasons.has(m.id))
         .map((m) => ({

@@ -17,7 +17,7 @@ import { evidence } from '../manifest.ts'
 import { readText } from '../walk.ts'
 
 function read(ctx: DetectorContext, rel: string): string | null {
-  return readText(join(ctx.root, ctx.resolve(rel))).text
+  return (ctx.readText ?? readText)(join(ctx.root, ctx.resolve(rel))).text
 }
 
 const ML_PACKAGES: ReadonlyArray<{ stack: string; packages: readonly string[] }> = [

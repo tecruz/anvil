@@ -12,7 +12,11 @@ import { join } from 'node:path'
 import { addCommand, addRisk, addTool, COMMIT_HOOK_FILES, type ProfileDraft } from './detector.ts'
 import { evidence } from './manifest.ts'
 import type { CommandKind, Docs, InstructionFile, WorkflowReference } from './types.ts'
-import { firstExisting, readText } from './walk.ts'
+import { firstExisting, type ProfileReadBoundary, readText } from './walk.ts'
+
+function readAt(boundary: ProfileReadBoundary | undefined, path: string) {
+  return boundary === undefined ? readText(path) : boundary.readText(path)
+}
 
 /**
  * Instruction files, in the precedence order opencode applies.
@@ -33,7 +37,11 @@ const INSTRUCTION_CANDIDATES: ReadonlyArray<{
   { rel: 'GEMINI.md', category: 'agents' },
 ]
 
-export function detectInstructionFiles(root: string, files: ReadonlySet<string>): InstructionFile[] {
+export function detectInstructionFiles(
+  root: string,
+  files: ReadonlySet<string>,
+  boundary?: ProfileReadBoundary,
+): InstructionFile[] {
   const out: InstructionFile[] = []
   for (const candidate of INSTRUCTION_CANDIDATES) {
     if (candidate.rel.endsWith('/rules')) {
@@ -43,19 +51,19 @@ export function detectInstructionFiles(root: string, files: ReadonlySet<string>)
       // Reporting zero made the instruction budget treat a Cursor repo as having nothing
       // to measure, which is the one answer a budget rule must not get wrong.
       let bytes = 0
-      for (const member of members) bytes += readText(join(root, member)).bytes
+      for (const member of members) bytes += readAt(boundary, join(root, member)).bytes
       out.push({ path: candidate.rel, category: candidate.category, bytes })
       continue
     }
     if (!files.has(candidate.rel)) continue
-    const { bytes } = readText(join(root, candidate.rel))
+    const { bytes } = readAt(boundary, join(root, candidate.rel))
     out.push({ path: candidate.rel, category: candidate.category, bytes })
   }
   return out
 }
 
-export function detectDocs(root: string): Docs {
-  const any = (candidates: readonly string[]): string | null => firstExisting(root, candidates)
+export function detectDocs(root: string, boundary?: ProfileReadBoundary): Docs {
+  const any = (candidates: readonly string[]): string | null => firstExisting(root, candidates, boundary)
   return {
     readme: any(['README.md', 'README.rst', 'README.txt', 'README', 'readme.md', 'docs/README.md']),
     contributing: any(['CONTRIBUTING.md', 'CONTRIBUTING', 'docs/CONTRIBUTING.md', '.github/CONTRIBUTING.md']),
@@ -237,6 +245,7 @@ export function detectGenericTooling(
   root: string,
   files: ReadonlySet<string>,
   resolve: (rel: string) => string = (rel) => rel,
+  boundary?: ProfileReadBoundary,
 ): void {
   for (const f of files) {
     if (f.startsWith('.github/workflows/') && /\.ya?ml$/.test(f)) addTool(draft, 'ci', f)
@@ -246,15 +255,17 @@ export function detectGenericTooling(
   }
   const hook = COMMIT_HOOK_FILES.find(([f]) => files.has(resolve(f)))
   if (hook !== undefined) addTool(draft, 'hooks', hook[1])
-  if (existsSync(join(root, 'Dockerfile')) || hasAny(files, ['docker-compose.yml', 'compose.yaml', 'compose.yml'])) {
+  const dockerfile =
+    boundary === undefined ? existsSync(join(root, 'Dockerfile')) : boundary.exists(join(root, 'Dockerfile'))
+  if (dockerfile || hasAny(files, ['docker-compose.yml', 'compose.yaml', 'compose.yml'])) {
     addTool(draft, 'container', 'docker')
   }
   for (const f of files) {
     if (!f.endsWith('.tf')) continue
     addTool(draft, 'iac', f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '.')
   }
-  detectInstallCommand(draft, root, files, resolve)
-  detectMakefileCommands(draft, root, files, resolve)
+  detectInstallCommand(draft, root, files, resolve, boundary)
+  detectMakefileCommands(draft, root, files, resolve, boundary)
 }
 
 /**
@@ -274,9 +285,9 @@ export function detectGenericTooling(
  * A recipe line is indented, so requiring the colon at column 0 is what separates a rule
  * from the shell command underneath it.
  */
-export function makefileTargets(root: string, relPath: string): Map<string, number> {
+export function makefileTargets(root: string, relPath: string, boundary?: ProfileReadBoundary): Map<string, number> {
   const out = new Map<string, number>()
-  const { text } = readText(join(root, relPath))
+  const { text } = readAt(boundary, join(root, relPath))
   if (text === null) return out
   const lines = text.split('\n')
   for (let i = 0; i < lines.length; i++) {
@@ -320,10 +331,11 @@ function detectMakefileCommands(
   root: string,
   files: ReadonlySet<string>,
   resolve: (rel: string) => string,
+  boundary?: ProfileReadBoundary,
 ): void {
   for (const candidate of ['Makefile', 'makefile', 'GNUmakefile']) {
     if (!files.has(resolve(candidate))) continue
-    const targets = makefileTargets(root, resolve(candidate))
+    const targets = makefileTargets(root, resolve(candidate), boundary)
     if (targets.size === 0) continue
     for (const { kind, targets: names } of MAKE_TARGET_KINDS) {
       const name = names.find((n) => targets.has(n))
@@ -357,6 +369,7 @@ function detectInstallCommand(
   root: string,
   files: ReadonlySet<string>,
   resolve: (rel: string) => string,
+  boundary?: ProfileReadBoundary,
 ): void {
   // Yarn first, and separately, because the *flag* differs between the two Yarn lineages:
   // Berry (2+) replaced `--frozen-lockfile` with `--immutable` and rejects the old one
@@ -366,7 +379,7 @@ function detectInstallCommand(
   // exists to avoid.
   const yarnLock = resolve('yarn.lock')
   if (files.has(yarnLock)) {
-    const berry = isYarnBerry(root, yarnLock)
+    const berry = isYarnBerry(root, yarnLock, boundary)
     addCommand(draft, 'install', {
       cmd: berry ? 'yarn install --immutable' : 'yarn install --frozen-lockfile',
       source: 'detected',
@@ -421,8 +434,8 @@ function detectInstallCommand(
 }
 
 /** True for a Yarn Berry lockfile, which starts with a `__metadata` block. */
-function isYarnBerry(root: string, relPath: string): boolean {
-  const { text } = readText(join(root, ...relPath.split('/')))
+function isYarnBerry(root: string, relPath: string, boundary?: ProfileReadBoundary): boolean {
+  const { text } = readAt(boundary, join(root, ...relPath.split('/')))
   return text !== null && /^\s*__metadata:/m.test(text)
 }
 
@@ -583,13 +596,17 @@ export interface DocumentedCommand {
  * can be pointed at the line. A script named `test` in package.json is `detected`, not
  * documented -- it may do anything at all.
  */
-export function detectDocumentedCommands(root: string, files: ReadonlySet<string>): DocumentedCommand[] {
+export function detectDocumentedCommands(
+  root: string,
+  files: ReadonlySet<string>,
+  boundary?: ProfileReadBoundary,
+): DocumentedCommand[] {
   const out: DocumentedCommand[] = []
   const seen = new Set<string>()
 
   for (const rel of DOC_CANDIDATES) {
     if (!files.has(rel)) continue
-    const { text } = readText(join(root, rel))
+    const { text } = readAt(boundary, join(root, rel))
     if (text === null) continue
     const lines = text.split('\n')
     let inFence = false
@@ -634,11 +651,15 @@ export function detectDocumentedCommands(root: string, files: ReadonlySet<string
 const MAX_WORKFLOW_REFERENCES = 50
 
 /** `file:line` pointers into the repository's CI workflows. */
-export function detectWorkflowReferences(root: string, files: ReadonlySet<string>): WorkflowReference[] {
+export function detectWorkflowReferences(
+  root: string,
+  files: ReadonlySet<string>,
+  boundary?: ProfileReadBoundary,
+): WorkflowReference[] {
   const references: WorkflowReference[] = []
   for (const rel of [...files].sort()) {
     if (!rel.startsWith('.github/workflows/') || !/\.ya?ml$/.test(rel)) continue
-    const { text } = readText(join(root, ...rel.split('/')))
+    const { text } = readAt(boundary, join(root, ...rel.split('/')))
     if (text === null) continue
     for (const [index, line] of text.split('\n').entries()) {
       // A key line is a citation, not a command: the text beside it may be a script, a matrix

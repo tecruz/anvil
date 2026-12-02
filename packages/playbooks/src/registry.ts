@@ -27,6 +27,15 @@ export interface LoadResult {
   warnings: string[]
 }
 
+export interface LoadPlaybooksOptions {
+  /**
+   * Office-only boundary: return false for a user directory that must not be read.
+   * Built-ins are always loaded; an excluded directory is skipped without a warning of
+   * its own, because the caller reports the guidance-boundary notice.
+   */
+  allowDirectory?: (directory: string) => boolean
+}
+
 const playbookId = (file: string): string => file.replace(/\.ya?ml$/, '')
 
 /** Parse a map of `filename -> contents` into playbooks, collecting failures as warnings. */
@@ -78,16 +87,18 @@ export function userPlaybookDir(env: NodeJS.ProcessEnv = process.env): string {
  * catastrophic narrowing of what the tool knows, discovered only by a user wondering why
  * their Terraform guidance vanished.
  */
-export function loadPlaybooks(env: NodeJS.ProcessEnv = process.env): LoadResult {
+export function loadPlaybooks(env: NodeJS.ProcessEnv = process.env, options: LoadPlaybooksOptions = {}): LoadResult {
   const override = env.ANVIL_PLAYBOOKS
   const userDir = userPlaybookDir(env)
   const hasOverride = override !== undefined && override !== ''
+  const allowed = (dir: string): boolean => options.allowDirectory?.(dir) !== false
 
   // The default directory not existing is the normal case, not a problem: nobody has added
   // a playbook yet. Only an explicitly configured directory that is missing is worth saying.
-  if (!hasOverride && !existsSync(userDir)) return loadBuiltins()
+  if (!hasOverride && (!allowed(userDir) || !existsSync(userDir))) return loadBuiltins()
 
-  const dirs = hasOverride ? [userDir, override as string] : [userDir]
+  const configuredDirs = hasOverride ? [userDir, override as string] : [userDir]
+  const dirs = configuredDirs.filter(allowed)
   return mergeWithBuiltins(dirs, new Set(dirs.filter((d) => d !== userDir)))
 }
 

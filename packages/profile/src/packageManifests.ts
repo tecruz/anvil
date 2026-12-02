@@ -56,7 +56,7 @@ function workspacePatterns(manifest: JsonObject): string[] {
 function pnpmWorkspacePatterns(ctx: DetectorContext): string[] {
   const rel = ctx.resolve('pnpm-workspace.yaml')
   if (!ctx.files.has(rel)) return []
-  const text = readText(join(ctx.root, rel)).text
+  const text = (ctx.readText ?? readText)(join(ctx.root, rel)).text
   if (text === null) return []
 
   const out: string[] = []
@@ -133,7 +133,7 @@ export function applicationManifests(ctx: DetectorContext): PackageManifest[] {
   for (const path of selected) {
     const manifest = readJson(ctx, path)
     if (manifest === null) continue
-    const text = readText(join(ctx.root, ctx.resolve(path))).text
+    const text = (ctx.readText ?? readText)(join(ctx.root, ctx.resolve(path))).text
     if (text === null) continue
     const deps: Record<string, string> = {}
     for (const field of ['dependencies', 'devDependencies'] as const) {
