@@ -97,7 +97,8 @@ export async function repositoryState(root: string, run: typeof git = git): Prom
   if (!promisor.complete) return state
   if ((filters.exitCode !== 0 && filters.exitCode !== 1) || filters.stderr.trim() !== '') return state
   // Do not run status or read the index when a split index would be rewritten on read.
-  if (split) return state
+  // Active and unknown both refuse, exactly as the previous boolean probe did.
+  if (split.state !== 'clear') return state
   // Filter keys are validated by the shared helper; they are names, not commands.
   options.push(...filterOverrideArgs(filters.stdout.split('\0').filter(Boolean)))
   // One index read supplies both mode (gitlinks, 160000) and the -v flag column.

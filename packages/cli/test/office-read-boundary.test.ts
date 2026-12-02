@@ -321,7 +321,7 @@ describe('office profile and audit boundary', () => {
       const doctor = jsonOf(run(repo, ['doctor', '--json'], marked))
       const degraded = (doctor.data?.degraded ?? []) as Array<{ reason?: string }>
       assert.ok(
-        degraded.some((entry) => /could not read '\.gitlab\/issue_templates\/' \(EACCES\)/.test(entry.reason ?? '')),
+        degraded.some((entry) => /could not read '\.gitlab\/' \(EACCES\)/.test(entry.reason ?? '')),
         JSON.stringify(degraded),
       )
     } finally {
@@ -580,6 +580,35 @@ describe('office guidance physical resolution', () => {
       policy.notices.some((notice) => notice.includes('ANVIL_PLAYBOOKS')),
       JSON.stringify(policy.notices),
     )
+  })
+
+  test('an unreadable ancestry probe rejects guidance instead of allowing it', (t) => {
+    if (unreadableDirectory() === null) {
+      t.skip('directory permissions are not enforceable on this host')
+      return
+    }
+    const { git } = isolated()
+    const root = temp('anvil-office-guidance-unreadable-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    const blocked = join(repo, 'blocked')
+    mkdirSync(blocked)
+    chmodSync(blocked, 0o000)
+    try {
+      const policy = createPortfolioGuidancePolicy({
+        cwd: root,
+        env: {
+          ANVIL_CONFIG_HOME: join(root, 'config-home'),
+          ANVIL_PLAYBOOKS: join(blocked, 'playbooks'),
+        },
+      })
+      assert.equal(policy.isAllowedPath(join(blocked, 'playbooks'), root), false)
+      assert.ok(
+        policy.notices.some((notice) => notice.includes('ANVIL_PLAYBOOKS')),
+        JSON.stringify(policy.notices),
+      )
+    } finally {
+      chmodSync(blocked, 0o700)
+    }
   })
 
   test('a lexical .. path inside a checkout is rejected with a notice', () => {

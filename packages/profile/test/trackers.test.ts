@@ -278,7 +278,7 @@ describe('portfolio tracker reads share the profile boundary', () => {
       const boundary = createProfileReadBoundary(dir)
       const detection = detectTrackerCandidates(dir, null, boundary)
       assert.equal(detection.state, 'na')
-      assert.deepEqual(boundary.failures, [{ path: '.gitlab/issue_templates/', code: 'EACCES' }])
+      assert.deepEqual(boundary.failures, [{ path: '.gitlab/', code: 'EACCES' }])
     } finally {
       chmodSync(gitlab, 0o700)
     }

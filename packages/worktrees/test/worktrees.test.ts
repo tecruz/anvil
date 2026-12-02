@@ -1087,6 +1087,26 @@ describe('claims', () => {
     assert.equal(status?.statusProbe, 'unavailable')
   })
 
+  test('a rejected portfolio safety probe is unknown, not a rejected claim status', async () => {
+    const repo = makeRepo()
+    await claimTicket({
+      repoRoot: repo,
+      ticket: ticket(),
+      worktreeRoot: join(temp('anvil-m3-probe-fail-'), 'wt'),
+    })
+    const failing: GitRunner = async (args) => {
+      if (args.includes('--get-regexp')) throw new Error('spawn failed at /tmp/private/probe')
+      return { stdout: '', stderr: '', exitCode: 0 }
+    }
+
+    const [status] = await claimStatuses(repo, { portfolioRead: true, statusRunner: failing })
+    assert.equal(status?.statusReadOk, false)
+    assert.match(status?.statusReason ?? '', /could not verify configured Git filters/i)
+    assert.doesNotMatch(status?.statusReason ?? '', /\/tmp\/private\/probe/)
+    assert.equal(status?.uncommitted, null)
+    assert.equal(status?.statusProbe, 'unavailable')
+  })
+
   test('release refuses to discard uncommitted work, and says why', async () => {
     const repo = makeRepo()
     const result = await claimTicket({

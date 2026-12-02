@@ -27,7 +27,7 @@ import {
   readSync,
   realpathSync,
 } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { AnvilError, ErrorCode } from '@anvil/core'
 import { withDirectoryLock } from './lock.ts'
@@ -585,6 +585,42 @@ function outputPath(result: RunResult): string | null {
   return path === '' || /[\r\n]/.test(path) ? null : path
 }
 
+export type SplitIndexState = 'active' | 'clear' | 'unknown'
+
+/** The answer to a split-index safety probe, with the reason when the index is not clear. */
+export interface SplitIndexProbe {
+  state: SplitIndexState
+  reason: string | null
+}
+
+export interface SplitIndexOptions {
+  /**
+   * Portfolio reads also require the index file itself to be a regular file inside the Git
+   * directory Git reports. Setup keeps its existing index-file semantics.
+   */
+  containIndex?: boolean
+}
+
+const SPLIT_INDEX_ACTIVE_REASON = 'the Git index uses a split index; refusing to read it'
+const SPLIT_INDEX_UNKNOWN_REASON = 'could not verify whether the Git index uses a split index; refusing to read status'
+
+/** Whether `candidate` is `root` or lies below it, using platform path semantics. */
+function pathWithin(root: string, candidate: string): boolean {
+  const base = process.platform === 'win32' ? root.toLowerCase() : root
+  const target = process.platform === 'win32' ? candidate.toLowerCase() : candidate
+  const rel = relative(base, target)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+/**
+ * Strictly validate `git config --bool` output. Only the literal booleans can establish a
+ * fact; a warning, another value or a non-zero exit other than "unset" stays unknown.
+ */
+function splitIndexSetting(value: string): 'true' | 'false' | null {
+  const match = /^(true|false)\r?\n?$/.exec(value)
+  return match === null ? null : (match[1] as 'true' | 'false')
+}
+
 /**
  * A split index is rewritten (its `sharedindex.*` mtime is refreshed) by merely reading
  * it, even with `--no-optional-locks`. Detect it before any command that reads the index.
@@ -594,10 +630,15 @@ function outputPath(result: RunResult): string | null {
  * and a linked index resolves elsewhere again, so both the index directory (as Git was
  * given it, without following links) and the resolved Git directory are checked.
  *
- * Shared with `setup.ts`; the fail-closed rules are the same for a setup proposal and for
- * a portfolio status read.
+ * Shared with `setup.ts`; both callers refuse on anything other than a proven clear index.
+ * Portfolio reads additionally use `containIndex` so the index file itself cannot be a
+ * link or resolve outside the Git directory Git reported.
  */
-export async function splitIndexActive(root: string, call: (args: string[]) => Promise<RunResult>): Promise<boolean> {
+export async function splitIndexActive(
+  root: string,
+  call: (args: string[]) => Promise<RunResult>,
+  options: SplitIndexOptions = {},
+): Promise<SplitIndexProbe> {
   const [config, indexPath, gitDirPath] = await Promise.all([
     call(['config', '--bool', '--get', 'core.splitIndex']),
     // No --path-format: Git falls back to a shared index beside the index path *as given*,
@@ -605,36 +646,65 @@ export async function splitIndexActive(root: string, call: (args: string[]) => P
     call(['rev-parse', '--git-path', 'index']),
     call(['rev-parse', '--path-format=absolute', '--absolute-git-dir']),
   ])
+  // A warning means the setting was only partly read, and an unexpected value cannot prove
+  // either active or clear. Only exact `true`/`false` are facts.
+  if (config.stderr.trim() !== '') return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
   if (config.exitCode === 0) {
-    if (config.stderr.trim() !== '' || config.stdout.trim() === 'true') return true
-  } else if (config.exitCode !== 1 || config.stderr.trim() !== '') {
+    const setting = splitIndexSetting(config.stdout)
+    if (setting === 'true') return { state: 'active', reason: SPLIT_INDEX_ACTIVE_REASON }
+    if (setting !== 'false') return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
+  } else if (config.exitCode !== 1) {
     // The setting cannot be read, so the index cannot be proven safe to read either.
-    return true
+    return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
   }
   const pathOutputOk = (result: RunResult): boolean => result.exitCode === 0 && result.stderr.trim() === ''
-  if (!pathOutputOk(indexPath) || !pathOutputOk(gitDirPath)) return true
+  if (!pathOutputOk(indexPath) || !pathOutputOk(gitDirPath)) {
+    return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
+  }
   const reportedIndex = outputPath(indexPath)
   const reportedGitDir = outputPath(gitDirPath)
   // Ambiguous output cannot be scanned safely, so the index is not read.
-  if (reportedIndex === null || reportedGitDir === null) return true
+  if (reportedIndex === null || reportedGitDir === null) {
+    return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
+  }
+  const indexLiteral = isAbsolute(reportedIndex) ? reportedIndex : `${root}${sep}${reportedIndex}`
   try {
+    const gitDir = realpathSync.native(reportedGitDir)
+    if (options.containIndex === true) {
+      const info = lstatSync(indexLiteral, { throwIfNoEntry: false })
+      if (info !== undefined) {
+        // A link or junction means the path Git will read is not the one just verified.
+        if (info.isSymbolicLink()) {
+          return { state: 'unknown', reason: 'the Git index is a link; refusing to read status' }
+        }
+        const indexReal = realpathSync.native(indexLiteral)
+        if (!pathWithin(gitDir, indexReal)) {
+          return {
+            state: 'unknown',
+            reason: 'the Git index resolves outside the Git directory; refusing to read status',
+          }
+        }
+      }
+    }
     // Resolve the *parent* with filesystem semantics, not `resolve()`, which collapses
     // `..` lexically. With `link -> /outside/child`, `/repo/link/../index` is really
     // `/outside/index`, and Git looks for a shared index beside `/outside`. Keeping the
     // final component unresolved also preserves the directory a linked index was named in.
-    const lexicalParent = dirname(isAbsolute(reportedIndex) ? reportedIndex : `${root}${sep}${reportedIndex}`)
+    const lexicalParent = dirname(indexLiteral)
     // No `normalizeGitPath` here: its fallback collapses `..` lexically when realpath
     // fails, which could scan the wrong directory. A failure must stay `unknown`.
     const indexParent = realpathSync.native(lexicalParent)
-    const dirs = new Set([indexParent, realpathSync.native(reportedGitDir)])
+    const dirs = new Set([indexParent, gitDir])
     for (const dir of dirs) {
       // A case-insensitive filesystem can open `sharedindex.*` under any casing, so any
       // casing is treated as a shared index rather than risk reading one.
-      if (readdirSync(dir).some((name) => name.toLowerCase().startsWith('sharedindex.'))) return true
+      if (readdirSync(dir).some((name) => name.toLowerCase().startsWith('sharedindex.'))) {
+        return { state: 'active', reason: SPLIT_INDEX_ACTIVE_REASON }
+      }
     }
-    return false
+    return { state: 'clear', reason: null }
   } catch {
-    return true
+    return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
   }
 }
 
@@ -709,6 +779,25 @@ function unknownWorktreeStatus(reason: string): WorktreeStatus {
 }
 
 /**
+ * Turn a rejected safety probe into a status reason without echoing absolute paths.
+ *
+ * A GitRunner can reject for reasons outside Git's exit-code model (spawn failure, output
+ * buffer overflow), and the rejection message may name paths. Keep only the first line and
+ * replace path-shaped fragments; the status is unknown either way.
+ */
+function sanitizedProbeFailure(action: string, error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  const firstLine = message.split(/\r?\n/, 1)[0]?.trim() ?? ''
+  const sanitized = firstLine
+    .replace(/(?:[A-Za-z]:[\\/]|\/)[^\s"']*/g, '<path>')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return sanitized === ''
+    ? `could not ${action}; refusing to read status`
+    : `could not ${action} (${sanitized}); refusing to read status`
+}
+
+/**
  * Worktree state, with the two "would lose work" conditions reported **separately**.
  *
  * Collapsing them into one `dirty` flag is a real trap: uncommitted changes and unpushed
@@ -734,10 +823,16 @@ export async function worktreeStatus(
 
   if (options.portfolioRead === true) {
     const probeBase = ['--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false']
-    const filters = await run(
-      [...probeBase, 'config', '--null', '--name-only', '--get-regexp', '^filter\\.'],
-      optionsWithEnv,
-    )
+    let filters: RunResult
+    try {
+      filters = await run(
+        [...probeBase, 'config', '--null', '--name-only', '--get-regexp', '^filter\\.'],
+        optionsWithEnv,
+      )
+    } catch (error) {
+      // A rejected runner (spawn failure, output overflow) is not a clean status.
+      return unknownWorktreeStatus(sanitizedProbeFailure('verify configured Git filters', error))
+    }
     // A warning means the configuration was only partly read; an unexpected exit code cannot
     // prove either presence or absence. Neither may become a clean status.
     const noFilters = noConfigMatch(filters)
@@ -750,8 +845,14 @@ export async function worktreeStatus(
     const filterNames = filters.exitCode === 0 ? filters.stdout.split('\0').filter((name) => name !== '') : []
 
     const guardedCall = async (args: string[]): Promise<RunResult> => run([...base, ...args], optionsWithEnv)
-    if (await splitIndexActive(cwd, guardedCall)) {
-      return unknownWorktreeStatus('the Git index uses a split index; refusing to read it')
+    let split: SplitIndexProbe
+    try {
+      split = await splitIndexActive(cwd, guardedCall, { containIndex: true })
+    } catch (error) {
+      return unknownWorktreeStatus(sanitizedProbeFailure('inspect the Git index', error))
+    }
+    if (split.state !== 'clear') {
+      return unknownWorktreeStatus(split.reason ?? SPLIT_INDEX_UNKNOWN_REASON)
     }
 
     const overrides = filterOverrideArgs(filterNames)

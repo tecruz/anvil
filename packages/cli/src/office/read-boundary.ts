@@ -31,11 +31,17 @@ export interface PortfolioGuidancePolicyOptions {
   env?: NodeJS.ProcessEnv
 }
 
-function hasGitEntry(directory: string): boolean {
+type GitEntryState = 'present' | 'absent' | 'unknown'
+
+function gitEntryState(directory: string): GitEntryState {
   try {
-    return lstatSync(join(directory, '.git'), { throwIfNoEntry: false }) !== undefined
-  } catch {
-    return false
+    return lstatSync(join(directory, '.git'), { throwIfNoEntry: false }) !== undefined ? 'present' : 'absent'
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    // Absence is not a checkout. Any other failure cannot prove the guidance source is
+    // safe, so it is treated the same as finding a checkout boundary.
+    if (code === 'ENOENT' || code === 'ENOTDIR') return 'absent'
+    return 'unknown'
   }
 }
 
@@ -72,7 +78,8 @@ export function resolvesInsideCheckout(path: string, cwd: string): boolean {
   const target = physicalPath(path, cwd)
   let current = target
   for (;;) {
-    if (hasGitEntry(current)) return true
+    // An unreadable `.git` probe is not evidence of safety, so it rejects the source.
+    if (gitEntryState(current) !== 'absent') return true
     const parent = dirname(current)
     if (parent === current) return false
     current = parent

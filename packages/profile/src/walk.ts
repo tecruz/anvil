@@ -61,11 +61,24 @@ export interface ProfileReadBoundary {
  */
 export type ProfileLstatKind = 'file' | 'directory' | 'symlink' | 'other' | 'missing' | 'blocked' | 'error'
 
-function hasGitEntry(path: string): boolean {
+type GitEntryState = 'present' | 'absent' | 'unknown'
+
+interface GitEntryProbe {
+  state: GitEntryState
+  error?: unknown
+}
+
+function probeGitEntry(path: string): GitEntryProbe {
   try {
-    return lstatSync(join(path, '.git'), { throwIfNoEntry: false }) !== undefined
-  } catch {
-    return false
+    return {
+      state: lstatSync(join(path, '.git'), { throwIfNoEntry: false }) !== undefined ? 'present' : 'absent',
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    // Absence is not a boundary. Any other failure means the probe itself did not answer,
+    // so this directory cannot be proven to be outside a checkout.
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { state: 'absent' }
+    return { state: 'unknown', error }
   }
 }
 
@@ -162,7 +175,18 @@ export function createProfileReadBoundary(root: string): ProfileReadBoundary {
         }
         if (stat === undefined) return false
         if (stat.isSymbolicLink()) return true
-        if (current !== lexicalRoot && stat.isDirectory() && hasGitEntry(current)) return true
+        if (current !== lexicalRoot && stat.isDirectory()) {
+          const git = probeGitEntry(current)
+          if (git.state === 'present') return true
+          if (git.state === 'unknown') {
+            // An unreadable `.git` probe cannot prove this is not a checkout. Refuse the
+            // whole target and record the failure so doctor and plan see lost coverage.
+            // Record at the path being read: for a directory walk that is the directory,
+            // for a file probe it is the file, matching what the read would have reported.
+            record(literal, git.error, literal === current)
+            return true
+          }
+        }
       }
     }
     return !within(canonicalRoot, physicalPath(literal))

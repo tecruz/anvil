@@ -190,6 +190,28 @@ describe('portfolio profile boundary', () => {
     }
   })
 
+  test('an unreadable .git ancestry probe blocks traversal instead of failing open', (t) => {
+    if (!canEnforceDirectoryPermissions()) {
+      t.skip('directory permissions are not enforceable on this host')
+      return
+    }
+    const root = temp('anvil-profile-git-probe-')
+    write(root, 'package.json', JSON.stringify({ name: 'host' }))
+    write(root, 'private/main.tf', 'provider "aws" {}\n')
+    chmodSync(join(root, 'private'), 0o000)
+    try {
+      const { files, readFailures } = walkFiles(root, { boundary: createProfileReadBoundary(root) })
+      assert.equal(
+        files.some((file) => file.startsWith('private/')),
+        false,
+        'an unreadable directory must not be traversed',
+      )
+      assert.deepEqual(readFailures, [{ path: 'private/', code: 'EACCES' }])
+    } finally {
+      chmodSync(join(root, 'private'), 0o700)
+    }
+  })
+
   test('a DirectoryBuildPropsPath that escapes the root supplies no evidence', () => {
     const root = temp('anvil-profile-dotnet-outside-')
     const outside = temp('anvil-profile-dotnet-outside-target-')

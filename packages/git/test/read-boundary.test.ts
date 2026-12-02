@@ -6,12 +6,12 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 
-import { filterOverrideArgs, splitIndexActive, worktreeStatus } from '@anvil/git'
+import { filterOverrideArgs, type GitRunner, git, splitIndexActive, worktreeStatus } from '@anvil/git'
 import { createOfficeGitFixture, type OfficeGitFixture } from '../../cli/test/helpers/office-git.ts'
 
 const roots: string[] = []
@@ -104,11 +104,89 @@ describe('portfolio worktree status', () => {
     ])
   })
 
-  test('split-index detection reports a warning as active', async () => {
+  test('split-index detection reports a warning as unknown, not active or clear', async () => {
     const result = await splitIndexActive('/tmp', async (args) => {
       if (args[0] === 'config') return { stdout: 'false\n', stderr: 'warning', exitCode: 0 }
       return { stdout: '', stderr: '', exitCode: 1 }
     })
-    assert.equal(result, true)
+    assert.equal(result.state, 'unknown')
+    assert.match(result.reason ?? '', /could not verify/i)
+    assert.doesNotMatch(result.reason ?? '', /^the Git index uses a split index/i)
+  })
+
+  test('an unexpected split-index value is unknown, not clear', async () => {
+    const result = await splitIndexActive('/tmp', async (args) => {
+      if (args[0] === 'config') return { stdout: 'yes\n', stderr: '', exitCode: 0 }
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+    assert.equal(result.state, 'unknown')
+    assert.match(result.reason ?? '', /could not verify/i)
+  })
+
+  test('an unexpected split-index exit is unknown, not clear', async () => {
+    const result = await splitIndexActive('/tmp', async (args) => {
+      if (args[0] === 'config') return { stdout: '', stderr: '', exitCode: 128 }
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+    assert.equal(result.state, 'unknown')
+    assert.match(result.reason ?? '', /could not verify/i)
+  })
+
+  test('an index file linked outside the Git directory is refused without reading status', (t) => {
+    const { env, git: runGit } = isolated()
+    const repo = makeRepo(runGit, join(env.HOME as string, 'index-link-repo'))
+    const outside = join(env.HOME as string, 'outside-index')
+    renameSync(join(repo, '.git', 'index'), outside)
+    try {
+      symlinkSync(outside, join(repo, '.git', 'index'), 'file')
+    } catch {
+      t.skip('file links are not available on this host')
+      return
+    }
+
+    return worktreeStatus(repo, undefined, { portfolioRead: true, env }).then((status) => {
+      assert.equal(status.statusReadOk, false)
+      assert.match(status.statusReadError ?? '', /index.*link|link.*index/i)
+      assert.deepEqual(status.changes, [])
+    })
+  })
+
+  test('unexpected split-index output makes status unknown and is not read', async () => {
+    const { env } = isolated()
+    const repo = join(env.HOME as string, 'unexpected-split-repo')
+    mkdirSync(repo, { recursive: true })
+    let statusRead = false
+    const runner: GitRunner = async (args, options) => {
+      if (args.includes('--get') && args.includes('core.splitIndex')) {
+        return { stdout: 'yes\n', stderr: '', exitCode: 0 }
+      }
+      if (args.includes('status')) {
+        statusRead = true
+        return { stdout: '', stderr: '', exitCode: 0 }
+      }
+      return git(args, options)
+    }
+
+    const status = await worktreeStatus(repo, runner, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, false)
+    assert.match(status.statusReadError ?? '', /could not verify/i)
+    assert.doesNotMatch(status.statusReadError ?? '', /^the Git index uses a split index/i)
+    assert.equal(statusRead, false)
+  })
+
+  test('a rejected safety probe becomes unknown status instead of rejecting', async () => {
+    const { env } = isolated()
+    const repo = join(env.HOME as string, 'throwing-probe-repo')
+    mkdirSync(repo, { recursive: true })
+    const runner: GitRunner = async (args) => {
+      if (args.includes('--get-regexp')) throw new Error('spawn failed at /tmp/private/probe')
+      return git(args)
+    }
+
+    const status = await worktreeStatus(repo, runner, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, false)
+    assert.match(status.statusReadError ?? '', /could not verify configured Git filters/i)
+    assert.doesNotMatch(status.statusReadError ?? '', /\/tmp\/private\/probe/)
+    assert.deepEqual(status.changes, [])
   })
 })
