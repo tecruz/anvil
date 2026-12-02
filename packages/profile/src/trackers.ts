@@ -216,17 +216,27 @@ function safePath(root: string, relPath: string, want: 'file' | 'directory', bou
   let current = root
   for (const [index, segment] of segments.entries()) {
     current = join(current, segment)
+    const last = index === segments.length - 1
     let stat: ReturnType<typeof lstatSync>
     try {
       stat = lstatSync(current)
     } catch (err) {
-      // Missing is "not there"; anything else (EACCES, EPERM, ...) is a file that exists
-      // but could not be checked, which the result must disclose as a partial scan.
+      // Missing is "not there". In portfolio mode anything else is a failed in-scope
+      // read: the shared boundary records it so doctor can report lost coverage, and the
+      // caller stays silent because the diagnostic is no longer a partial-scan reason.
+      // Ordinary runs keep disclosing it as a skipped path, as they always have.
       const code = (err as NodeJS.ErrnoException).code
-      return code === 'ENOENT' || code === 'ENOTDIR' ? null : { skipped: true }
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null
+      if (boundary !== undefined) {
+        boundary.recordFailure(current, err, last ? want === 'directory' : true)
+        return null
+      }
+      return { skipped: true }
     }
-    if (stat.isSymbolicLink()) return { skipped: true }
-    const last = index === segments.length - 1
+    if (stat.isSymbolicLink()) {
+      // A link is an intentional exclusion in portfolio mode, not a partial scan.
+      return boundary === undefined ? { skipped: true } : null
+    }
     if (last) {
       if (want === 'directory') return stat.isDirectory() ? { path: current } : null
       if (!stat.isFile()) return null
@@ -237,8 +247,9 @@ function safePath(root: string, relPath: string, want: 'file' | 'directory', bou
   }
   // Office mode shares the profile boundary: a nested checkout or a directory link
   // anywhere between the root and this path is out of scope, exactly as it is for the
-  // rest of the profile. Ordinary runs keep their existing path checks.
-  if (boundary !== undefined && !boundary.contains(current)) return { skipped: true }
+  // rest of the profile. It is silently ignored rather than reported as a partial scan.
+  // Ordinary runs keep their existing path checks.
+  if (boundary !== undefined && !boundary.contains(current)) return null
   return { path: current }
 }
 
@@ -423,7 +434,8 @@ function templateFiles(root: string, dir: string, draft: DetectionDraft, boundar
   } else {
     entries = boundary.readDirectory(resolved.path)
     if (entries === null) {
-      draft.skipped.push(dir)
+      // A boundary refusal is intentional and silent; an unreadable in-scope directory is
+      // already recorded on the shared boundary and reaches doctor through it.
       return []
     }
   }

@@ -272,6 +272,63 @@ describe('office profile and audit boundary', () => {
     }
   })
 
+  test('an unreadable .vscode directory makes the mcp.json probe a reported read failure', (t) => {
+    if (unreadableDirectory() === null) {
+      t.skip('directory permissions are not enforceable on this host')
+      return
+    }
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(temp('anvil-office-unreadable-vscode-'), 'repo'))
+    const vscode = join(repo, '.vscode')
+    mkdirSync(vscode)
+    writeFileSync(join(vscode, 'mcp.json'), '{"servers":{}}\n', 'utf8')
+    chmodSync(vscode, 0o000)
+    try {
+      const marked = portfolioEnv(withoutGuidanceOverrides(env))
+      const doctor = jsonOf(run(repo, ['doctor', '--json'], marked))
+      const degraded = (doctor.data?.degraded ?? []) as Array<{ reason?: string }>
+      assert.ok(
+        degraded.some((entry) => /could not read file '\.vscode\/mcp\.json' \(EACCES\)/.test(entry.reason ?? '')),
+        JSON.stringify(degraded),
+      )
+
+      const plan = jsonOf(run(repo, ['plan', '--offline', '--json'], marked))
+      const warnings = (plan.data?.warnings ?? []) as string[]
+      assert.ok(
+        warnings.some((warning) => /could not read file '\.vscode\/mcp\.json' \(EACCES\)/.test(warning)),
+        JSON.stringify(warnings),
+      )
+    } finally {
+      chmodSync(vscode, 0o700)
+    }
+  })
+
+  test('an unreadable .gitlab/issue_templates directory is reported in doctor.degraded', (t) => {
+    if (unreadableDirectory() === null) {
+      t.skip('directory permissions are not enforceable on this host')
+      return
+    }
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(temp('anvil-office-tracker-directory-'), 'repo'))
+    const trackerDir = join(repo, '.gitlab', 'issue_templates')
+    mkdirSync(trackerDir, { recursive: true })
+    writeFileSync(join(trackerDir, 'bug.md'), '## Summary\n', 'utf8')
+    // Removing search permission on `.gitlab` makes the template path itself unreadable,
+    // which is the path safePath has to record rather than silently call "not there".
+    chmodSync(join(repo, '.gitlab'), 0o000)
+    try {
+      const marked = portfolioEnv(withoutGuidanceOverrides(env))
+      const doctor = jsonOf(run(repo, ['doctor', '--json'], marked))
+      const degraded = (doctor.data?.degraded ?? []) as Array<{ reason?: string }>
+      assert.ok(
+        degraded.some((entry) => /could not read '\.gitlab\/issue_templates\/' \(EACCES\)/.test(entry.reason ?? '')),
+        JSON.stringify(degraded),
+      )
+    } finally {
+      chmodSync(join(repo, '.gitlab'), 0o700)
+    }
+  })
+
   test('an unreadable tracker template is reported in doctor.degraded', (t) => {
     if (!filePermissionsEnforced()) {
       t.skip('file permissions are not enforceable on this host')
@@ -501,7 +558,9 @@ describe('office plan replay', () => {
       return ((plan.data?.suggestions ?? []) as Array<{ id?: string }>).map((suggestion) => suggestion.id ?? '')
     }
 
-    assert.deepEqual(ids(), ids())
+    const first = ids()
+    assert.ok(first.length > 0, 'the replay fixture must produce at least one suggestion')
+    assert.deepEqual(first, ids())
   })
 })
 

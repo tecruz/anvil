@@ -39,6 +39,8 @@ export interface ProfileReadBoundary {
   readText(path: string): ReadTextResult
   /** Read a directory, refusing links and nested checkouts and recording failures. */
   readDirectory(path: string): Dirent[] | null
+  /** Record a failed in-scope read, whether the path names a file or a directory. */
+  recordFailure(path: string, error: unknown, directory?: boolean): void
   recordDirectoryFailure(path: string, error: unknown): void
 }
 
@@ -102,6 +104,8 @@ export function createProfileReadBoundary(root: string): ProfileReadBoundary {
       error instanceof Error && typeof (error as NodeJS.ErrnoException).code === 'string'
         ? ((error as NodeJS.ErrnoException).code as string)
         : 'UNKNOWN'
+    // Missing is not a failed read: absence is the answer every caller already handles.
+    if (code === 'ENOENT' || code === 'ENOTDIR') return
     const key = `${display}\0${code}`
     if (seen.has(key)) return
     seen.add(key)
@@ -127,7 +131,13 @@ export function createProfileReadBoundary(root: string): ProfileReadBoundary {
       let stat: ReturnType<typeof lstatSync>
       try {
         stat = lstatSync(current, { throwIfNoEntry: false })
-      } catch {
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        // A missing component is not a boundary: let the read fail as absent, exactly as
+        // it would without a boundary. An error on an in-scope path is a failed read, not
+        // a deliberate exclusion, so it must stay visible to doctor and plan.
+        if (code === 'ENOENT' || code === 'ENOTDIR') return false
+        record(current, error, current !== literal)
         return true
       }
       if (stat === undefined) return false
@@ -145,17 +155,21 @@ export function createProfileReadBoundary(root: string): ProfileReadBoundary {
     },
     isFile(path: string): boolean {
       if (blocked(path)) return false
+      const literal = resolve(path)
       try {
-        return statSync(resolve(path)).isFile()
-      } catch {
+        return statSync(literal).isFile()
+      } catch (error) {
+        record(literal, error, false)
         return false
       }
     },
     exists(path: string): boolean {
       if (blocked(path)) return false
+      const literal = resolve(path)
       try {
-        return lstatSync(resolve(path), { throwIfNoEntry: false }) !== undefined
-      } catch {
+        return lstatSync(literal, { throwIfNoEntry: false }) !== undefined
+      } catch (error) {
+        record(literal, error, false)
         return false
       }
     },
@@ -184,6 +198,9 @@ export function createProfileReadBoundary(root: string): ProfileReadBoundary {
         if (code !== 'ENOENT' && code !== 'ENOTDIR') record(literal, err, true)
         return null
       }
+    },
+    recordFailure(path: string, error: unknown, directory = false): void {
+      record(path, error, directory)
     },
     recordDirectoryFailure(path: string, error: unknown): void {
       record(path, error, true)

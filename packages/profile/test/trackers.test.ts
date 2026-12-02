@@ -254,6 +254,36 @@ describe('portfolio tracker reads share the profile boundary', () => {
     assert.deepEqual(bounded.candidates, [])
   })
 
+  test('a nested-checkout tracker path is silent, not a partial-scan reason', () => {
+    const dir = repo({
+      '.gitlab/issue_templates/.git': 'gitdir: /elsewhere\n',
+      '.gitlab/issue_templates/bug.md': 'name: Bug\n',
+    })
+    const bounded = detectTrackerCandidates(dir, null, createProfileReadBoundary(dir))
+    assert.equal(bounded.state, 'na')
+    assert.deepEqual(bounded.candidates, [])
+    assert.doesNotMatch(bounded.reason, /partial/)
+    assert.doesNotMatch(bounded.reason, /issue_templates/)
+  })
+
+  test('an unreadable tracker directory is recorded on the boundary in portfolio mode', (t) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      t.skip('POSIX permissions are not enforced here')
+      return
+    }
+    const dir = repo({ '.gitlab/issue_templates/bug.md': '## Summary\n' })
+    const gitlab = join(dir, '.gitlab')
+    chmodSync(gitlab, 0o000)
+    try {
+      const boundary = createProfileReadBoundary(dir)
+      const detection = detectTrackerCandidates(dir, null, boundary)
+      assert.equal(detection.state, 'na')
+      assert.deepEqual(boundary.failures, [{ path: '.gitlab/issue_templates/', code: 'EACCES' }])
+    } finally {
+      chmodSync(gitlab, 0o700)
+    }
+  })
+
   test('a directory link to a sibling tracker document supplies no evidence', (t) => {
     const outside = temp('anvil-trackers-outside-')
     mkdirSync(join(outside, 'templates'), { recursive: true })
