@@ -580,8 +580,10 @@ export function walkFiles(root: string, options: WalkOptions = {}): WalkResult {
       if (truncated) return
       const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`
 
-      // Neither a file nor a directory link is traversed or read.
-      if (entry.isSymbolicLink()) continue
+      // In portfolio mode neither a file nor a directory link is traversed or read. Unmarked
+      // traversal keeps its previous handling: a directory link or junction that readdir
+      // reports as a directory is walked exactly as it was before the boundary existed.
+      if (boundary !== undefined && entry.isSymbolicLink()) continue
 
       if (entry.isDirectory()) {
         if (skipDir(entry.name)) continue

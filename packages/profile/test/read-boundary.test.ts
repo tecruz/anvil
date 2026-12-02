@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict'
 import {
   chmodSync,
+  type Dirent,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -17,6 +18,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, sep } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -121,6 +123,54 @@ describe('portfolio profile boundary', () => {
       bounded.stacks.some((stack) => stack.id === 'terraform'),
       false,
     )
+  })
+
+  test('unmarked traversal keeps its previous handling of a directory link or junction', (t) => {
+    const root = temp('anvil-profile-link-unmarked-')
+    const target = temp('anvil-profile-link-unmarked-target-')
+    write(root, 'package.json', JSON.stringify({ name: 'host' }))
+    write(target, 'main.tf', 'provider "aws" {}\n')
+    try {
+      symlinkSync(target, join(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+
+    // A Windows junction can be reported as a directory rather than as a link. Simulate that
+    // Dirent so the regression is exercised on every platform, not only where one exists.
+    const require = createRequire(import.meta.url)
+    const fsModule = require('node:fs') as Record<string, unknown>
+    const original = fsModule.readdirSync as (path: string, options: { withFileTypes: true }) => Dirent[]
+    fsModule.readdirSync = (path: string, options: { withFileTypes: true }): Dirent[] => {
+      const entries = original(path, options)
+      if (path !== root) return entries
+      return entries.map((entry) =>
+        entry.name === 'linked'
+          ? ({
+              name: entry.name,
+              isSymbolicLink: () => true,
+              isDirectory: () => true,
+              isFile: () => false,
+            } as unknown as Dirent)
+          : entry,
+      )
+    }
+    syncBuiltinESMExports()
+    try {
+      assert.ok(
+        walkFiles(root).files.includes('linked/main.tf'),
+        'unmarked traversal still walks a directory link reported as a directory',
+      )
+      assert.equal(
+        walkFiles(root, { boundary: createProfileReadBoundary(root) }).files.includes('linked/main.tf'),
+        false,
+        'portfolio traversal skips the directory link',
+      )
+    } finally {
+      fsModule.readdirSync = original
+      syncBuiltinESMExports()
+    }
   })
 
   test('a probed file that resolves outside the root is not evidence', (t) => {
