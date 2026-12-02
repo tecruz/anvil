@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import { after, describe, test } from 'node:test'
 
 import { buildProfile, createProfileReadBoundary, profileWarnings, walkFiles } from '@anvil/profile'
@@ -38,6 +38,18 @@ function write(root: string, rel: string, content: string): void {
   const target = join(root, ...rel.split('/'))
   mkdirSync(dirname(target), { recursive: true })
   writeFileSync(target, content, 'utf8')
+}
+
+/** A .NET project whose MSBuild import is redirected to a repository-controlled path. */
+function csprojWithPropsPath(propsPath: string): string {
+  return [
+    '<Project Sdk="Microsoft.NET.Sdk">',
+    '  <PropertyGroup>',
+    `    <DirectoryBuildPropsPath>${propsPath}</DirectoryBuildPropsPath>`,
+    '  </PropertyGroup>',
+    '</Project>',
+    '',
+  ].join('\n')
 }
 
 const VCS = { root: '', host: null, remote: null, defaultBranch: null }
@@ -175,6 +187,80 @@ describe('portfolio profile boundary', () => {
       )
     } finally {
       chmodSync(join(root, 'private'), 0o700)
+    }
+  })
+
+  test('a DirectoryBuildPropsPath that escapes the root supplies no evidence', () => {
+    const root = temp('anvil-profile-dotnet-outside-')
+    const outside = temp('anvil-profile-dotnet-outside-target-')
+    const relToApp = relative(join(root, 'App'), outside).split(sep).join('/')
+    write(root, 'App/App.csproj', csprojWithPropsPath(`${relToApp}/Directory.Build.props`))
+    write(root, 'App/Program.cs', 'class Program {}\n')
+    write(
+      outside,
+      'Directory.Build.props',
+      '<Project><ItemGroup><ProjectReference Include="Outside.csproj" /></ItemGroup></Project>\n',
+    )
+
+    const bounded = profileOf(root, true)
+    assert.deepEqual(bounded.diagnostics.readFailures, [])
+    assert.equal(
+      bounded.files.some((file) => file.includes('outside')),
+      false,
+    )
+    assert.equal(JSON.stringify(bounded).includes(outside), false)
+    // An import that cannot be read leaves coverage unknown, never a complete empty graph.
+    assert.deepEqual(bounded.modules.find((m) => m.id === 'App:App')?.deps, [])
+    assert.ok((bounded.diagnostics.unanalysedDeps ?? []).some((d) => d.path === 'App'))
+  })
+
+  test('a DirectoryBuildPropsPath through a directory link supplies no evidence', (t) => {
+    const root = temp('anvil-profile-dotnet-link-')
+    const outside = temp('anvil-profile-dotnet-link-target-')
+    write(root, 'App/App.csproj', csprojWithPropsPath('../linked/Directory.Build.props'))
+    write(root, 'App/Program.cs', 'class Program {}\n')
+    write(
+      outside,
+      'Directory.Build.props',
+      '<Project><ItemGroup><ProjectReference Include="Outside.csproj" /></ItemGroup></Project>\n',
+    )
+    try {
+      symlinkSync(outside, join(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+
+    const bounded = profileOf(root, true)
+    assert.deepEqual(bounded.diagnostics.readFailures, [])
+    assert.equal(
+      bounded.files.some((file) => file.startsWith('linked/')),
+      false,
+    )
+    assert.equal(JSON.stringify(bounded).includes(outside), false)
+    assert.deepEqual(bounded.modules.find((m) => m.id === 'App:App')?.deps, [])
+    assert.ok((bounded.diagnostics.unanalysedDeps ?? []).some((d) => d.path === 'App'))
+  })
+
+  test('an unreadable in-scope DirectoryBuildPropsPath target is a recorded failure', (t) => {
+    if (!canEnforceDirectoryPermissions()) {
+      t.skip('directory permissions are not enforceable on this host')
+      return
+    }
+    const root = temp('anvil-profile-dotnet-unreadable-')
+    write(root, 'App/App.csproj', csprojWithPropsPath('../.props-private/Directory.Build.props'))
+    write(root, 'App/Program.cs', 'class Program {}\n')
+    write(root, '.props-private/Directory.Build.props', '<Project />\n')
+    chmodSync(join(root, '.props-private'), 0o000)
+    try {
+      const bounded = profileOf(root, true)
+      assert.deepEqual(bounded.diagnostics.readFailures, [
+        { path: '.props-private/Directory.Build.props', code: 'EACCES' },
+      ])
+      assert.deepEqual(bounded.modules.find((m) => m.id === 'App:App')?.deps, [])
+      assert.ok((bounded.diagnostics.unanalysedDeps ?? []).some((d) => d.path === 'App'))
+    } finally {
+      chmodSync(join(root, '.props-private'), 0o700)
     }
   })
 })

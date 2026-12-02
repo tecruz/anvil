@@ -217,6 +217,10 @@ function safePath(root: string, relPath: string, want: 'file' | 'directory', bou
   for (const [index, segment] of segments.entries()) {
     current = join(current, segment)
     const last = index === segments.length - 1
+    // Portfolio mode shares the profile boundary. Checking the parent components before the
+    // raw `lstat` means a link or nested checkout is refused without following it; the final
+    // component is still probed here so an unreadable directory is recorded with its kind.
+    if (boundary !== undefined && !last && !boundary.contains(current)) return null
     let stat: ReturnType<typeof lstatSync>
     try {
       stat = lstatSync(current)

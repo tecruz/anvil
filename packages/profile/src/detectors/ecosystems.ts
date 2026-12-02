@@ -2407,6 +2407,15 @@ function dotnetImportSources(
   // The file walk omits symlinks. A symlinked Directory.Build file can add or remove references,
   // so its presence must make coverage unknown instead of looking like a complete empty graph.
   const checkDisk = (path: string): void => {
+    if (ctx.boundary !== undefined) {
+      // A property value comes from a repository-controlled project file, so the probe must
+      // not follow a link or `..` out of the root. Out-of-scope and absent answers are silent;
+      // an unreadable in-scope path was recorded on the boundary by `lstat`.
+      const kind = ctx.boundary.lstat(join(ctx.root, ...path.split('/')))
+      if (kind === 'blocked' || kind === 'missing') return
+      if (kind !== 'file' || !ctx.files.has(path)) unsupported = true
+      return
+    }
     try {
       const info = lstatSync(join(ctx.root, ...path.split('/')))
       if (info.isSymbolicLink() || !info.isFile() || !ctx.files.has(path)) unsupported = true

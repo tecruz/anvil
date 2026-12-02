@@ -36,6 +36,14 @@ export interface ProfileReadBoundary {
   contains(path: string): boolean
   isFile(path: string): boolean
   exists(path: string): boolean
+  /**
+   * `lstat` without following a final link, refused when out of scope.
+   *
+   * An out-of-scope path is `blocked` and is not probed further; an in-scope unreadable
+   * path is recorded as a failed read and reported as `error`. Callers that need to know
+   * whether something is a link (rather than a file) use this instead of `isFile`.
+   */
+  lstat(path: string): ProfileLstatKind
   readText(path: string): ReadTextResult
   /** Read a directory, refusing links and nested checkouts and recording failures. */
   readDirectory(path: string): Dirent[] | null
@@ -43,6 +51,15 @@ export interface ProfileReadBoundary {
   recordFailure(path: string, error: unknown, directory?: boolean): void
   recordDirectoryFailure(path: string, error: unknown): void
 }
+
+/**
+ * The answer to a boundary-aware `lstat`, without exposing `fs.Stats` to callers.
+ *
+ * `blocked` is an intentional exclusion (outside the root, a directory link or a nested
+ * checkout) and is silent. `missing` is ordinary absence. `error` is an unreadable
+ * in-scope path, already recorded on the boundary.
+ */
+export type ProfileLstatKind = 'file' | 'directory' | 'symlink' | 'other' | 'missing' | 'blocked' | 'error'
 
 function hasGitEntry(path: string): boolean {
   try {
@@ -118,33 +135,37 @@ export function createProfileReadBoundary(root: string): ProfileReadBoundary {
    * (a directory holding a `.git` file or directory).
    *
    * The literal path is walked -- not its realpath -- because resolving a link first loses
-   * the fact that it was a link at all.
+   * the fact that it was a link at all. Walking the components before the physical check
+   * also means a link that leads outside is refused without resolving its target.
    */
   const blocked = (path: string): boolean => {
     const literal = resolve(path)
-    if (!within(canonicalRoot, physicalPath(literal))) return true
+    // A lexically escaping path is already out of scope; refuse before touching anything
+    // outside the root.
+    if (!within(lexicalRoot, literal)) return true
     const rel = relative(lexicalRoot, literal)
-    if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
-    let current = lexicalRoot
-    for (const segment of rel.split(sep)) {
-      current = join(current, segment)
-      let stat: ReturnType<typeof lstatSync>
-      try {
-        stat = lstatSync(current, { throwIfNoEntry: false })
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code
-        // A missing component is not a boundary: let the read fail as absent, exactly as
-        // it would without a boundary. An error on an in-scope path is a failed read, not
-        // a deliberate exclusion, so it must stay visible to doctor and plan.
-        if (code === 'ENOENT' || code === 'ENOTDIR') return false
-        record(current, error, current !== literal)
-        return true
+    if (rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) {
+      let current = lexicalRoot
+      for (const segment of rel.split(sep)) {
+        current = join(current, segment)
+        let stat: ReturnType<typeof lstatSync>
+        try {
+          stat = lstatSync(current, { throwIfNoEntry: false })
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          // A missing component is not a boundary: let the read fail as absent, exactly as
+          // it would without a boundary. An error on an in-scope path is a failed read, not
+          // a deliberate exclusion, so it must stay visible to doctor and plan.
+          if (code === 'ENOENT' || code === 'ENOTDIR') return false
+          record(current, error, current !== literal)
+          return true
+        }
+        if (stat === undefined) return false
+        if (stat.isSymbolicLink()) return true
+        if (current !== lexicalRoot && stat.isDirectory() && hasGitEntry(current)) return true
       }
-      if (stat === undefined) return false
-      if (stat.isSymbolicLink()) return true
-      if (current !== lexicalRoot && stat.isDirectory() && hasGitEntry(current)) return true
     }
-    return false
+    return !within(canonicalRoot, physicalPath(literal))
   }
 
   return {
@@ -172,6 +193,22 @@ export function createProfileReadBoundary(root: string): ProfileReadBoundary {
         record(literal, error, false)
         return false
       }
+    },
+    lstat(path: string): ProfileLstatKind {
+      if (blocked(path)) return 'blocked'
+      const literal = resolve(path)
+      let stat: ReturnType<typeof lstatSync>
+      try {
+        stat = lstatSync(literal, { throwIfNoEntry: false })
+      } catch (error) {
+        record(literal, error, false)
+        return 'error'
+      }
+      if (stat === undefined) return 'missing'
+      if (stat.isSymbolicLink()) return 'symlink'
+      if (stat.isFile()) return 'file'
+      if (stat.isDirectory()) return 'directory'
+      return 'other'
     },
     readText(path: string): ReadTextResult {
       if (blocked(path)) return { text: null, bytes: 0 }
@@ -383,10 +420,10 @@ export function walkFiles(root: string, options: WalkOptions = {}): WalkResult {
         if (skipDir(entry.name)) continue
         const childPath = join(dir, entry.name)
         if (boundary !== undefined) {
-          // A nested checkout (including a .git file for a submodule or linked worktree) is
-          // deliberately out of scope; it contributes no evidence and no warning.
-          if (hasGitEntry(childPath)) continue
-          // A junction that reports itself as a directory must not lead outside the root.
+          // A nested checkout (including a .git file for a submodule or linked worktree) and
+          // a junction that reports itself as a directory are both deliberately out of scope;
+          // they contribute no evidence and no warning. Going through the boundary keeps the
+          // `.git` probe itself from following a link outside the root.
           if (!boundary.contains(childPath)) continue
         }
         walk(childPath, childRel, depth + 1)

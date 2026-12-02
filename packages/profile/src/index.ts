@@ -116,6 +116,7 @@ export {
   extensionOf,
   firstExisting,
   HIDDEN_DIR_ALLOW,
+  type ProfileLstatKind,
   type ProfileReadBoundary,
   readText,
   SKIP_DIRS,

@@ -145,7 +145,7 @@ export function buildProfile(root: string, vcs: Vcs, options: BuildProfileOption
     files: fileSet,
     maxFileBytes: MAX_MANIFEST_BYTES,
     resolve,
-    ...(boundary === undefined ? {} : { readText: (path: string) => boundary.readText(path) }),
+    ...(boundary === undefined ? {} : { readText: (path: string) => boundary.readText(path), boundary }),
   }
 
   const draft: ProfileDraft = {
