@@ -1,6 +1,6 @@
 /** Setup plans, approval grants and the one create-only application path. */
-import { closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, resolve, sep } from 'node:path'
 import { AnvilError, ErrorCode, loadConfig, parseCliArgs } from '@anvil/core'
 import {
   applySetupPlan,
@@ -24,16 +24,7 @@ import {
   setupAdapterList,
   validateSetupPlan,
 } from '@anvil/derive'
-import {
-  filterOverrideArgs,
-  git,
-  normalizeGitPath,
-  probePromisorRemote,
-  type RunResult,
-  readOnlyGitEnv,
-  splitIndexActive,
-  withRepoLock,
-} from '@anvil/git'
+import { git, normalizeGitPath, probePromisorRemote, type RunResult, readOnlyGitEnv, withRepoLock } from '@anvil/git'
 import { loadProfile, parseMaxFiles } from './doctor.ts'
 import type { Command, CommandContext } from './types.ts'
 
@@ -59,6 +50,67 @@ export function worktreeFromStatus(result: RunResult): SetupRepositoryState['wor
 
 function succeeded(result: RunResult): boolean {
   return result.exitCode === 0 && result.stderr.trim() === ''
+}
+
+/**
+ * Parse a single path from Git's line output without trimming filename whitespace.
+ * A leading or trailing space is a valid filename character and changes which directory
+ * Git reads, so only the terminating newline is removed. Output that cannot be parsed
+ * unambiguously (no terminator, or an embedded newline) stays `null` and thus `unknown`.
+ */
+function outputPath(result: RunResult): string | null {
+  if (!result.stdout.endsWith('\n')) return null
+  const path = result.stdout.slice(0, -1)
+  return path === '' || /[\r\n]/.test(path) ? null : path
+}
+
+/**
+ * A split index is rewritten (its `sharedindex.*` mtime is refreshed) by merely reading
+ * it, even with `--no-optional-locks`. Detect it before any command that reads the index.
+ *
+ * `sharedindex.*` is not guaranteed to sit beside the index. A relocated `GIT_INDEX_FILE`
+ * can point outside the Git directory while the shared index stays in the Git directory,
+ * and a linked index resolves elsewhere again, so both the index directory (as Git was
+ * given it, without following links) and the resolved Git directory are checked.
+ */
+async function splitIndexActive(root: string, call: (args: string[]) => Promise<RunResult>): Promise<boolean> {
+  const [config, indexPath, gitDirPath] = await Promise.all([
+    call(['config', '--bool', '--get', 'core.splitIndex']),
+    // No --path-format: Git falls back to a shared index beside the index path *as given*,
+    // and the canonical form resolves a symlinked index away from that directory.
+    call(['rev-parse', '--git-path', 'index']),
+    call(['rev-parse', '--path-format=absolute', '--absolute-git-dir']),
+  ])
+  if (config.exitCode === 0) {
+    if (config.stderr.trim() !== '' || config.stdout.trim() === 'true') return true
+  } else if (config.exitCode !== 1 || config.stderr.trim() !== '') {
+    // The setting cannot be read, so the index cannot be proven safe to read either.
+    return true
+  }
+  if (!succeeded(indexPath) || !succeeded(gitDirPath)) return true
+  const reportedIndex = outputPath(indexPath)
+  const reportedGitDir = outputPath(gitDirPath)
+  // Ambiguous output cannot be scanned safely, so the index is not read.
+  if (reportedIndex === null || reportedGitDir === null) return true
+  try {
+    // Resolve the *parent* with filesystem semantics, not `resolve()`, which collapses
+    // `..` lexically. With `link -> /outside/child`, `/repo/link/../index` is really
+    // `/outside/index`, and Git looks for a shared index beside `/outside`. Keeping the
+    // final component unresolved also preserves the directory a linked index was named in.
+    const lexicalParent = dirname(isAbsolute(reportedIndex) ? reportedIndex : `${root}${sep}${reportedIndex}`)
+    // No `normalizeGitPath` here: its fallback collapses `..` lexically when realpath
+    // fails, which could scan the wrong directory. A failure must stay `unknown`.
+    const indexParent = realpathSync.native(lexicalParent)
+    const dirs = new Set([indexParent, realpathSync.native(reportedGitDir)])
+    for (const dir of dirs) {
+      // A case-insensitive filesystem can open `sharedindex.*` under any casing, so any
+      // casing is treated as a shared index rather than risk reading one.
+      if (readdirSync(dir).some((name) => name.toLowerCase().startsWith('sharedindex.'))) return true
+    }
+    return false
+  } catch {
+    return true
+  }
 }
 
 /** Git must not fetch missing objects, execute fsmonitor, filters or submodule-local helpers. */
@@ -95,19 +147,15 @@ export async function repositoryState(root: string, run: typeof git = git): Prom
   // A warning during the promisor probe leaves configuration partly unread, so the
   // snapshot cannot be called clean even when every later command succeeds.
   if (!promisor.complete) return state
-  // An exit of 1 is only "no configured filters" when no names were printed. Any other
-  // non-zero exit, or a warning, leaves the configuration partly unread.
-  const filtersComplete = filters.exitCode === 0 || (filters.exitCode === 1 && filters.stdout.trim() === '')
-  if (!filtersComplete || filters.stderr.trim() !== '') return state
+  if ((filters.exitCode !== 0 && filters.exitCode !== 1) || filters.stderr.trim() !== '') return state
   // Do not run status or read the index when a split index would be rewritten on read.
-  // Active and unknown both refuse, exactly as the previous boolean probe did.
-  if (split.state !== 'clear') return state
-  // Filter keys are validated by the shared helper; they are names, not commands. A name
-  // that cannot be represented as `-c key=value` leaves the real driver active, so the
-  // snapshot stays unknown rather than reading status with an incomplete guard.
-  const overrides = filterOverrideArgs(filters.exitCode === 0 ? filters.stdout : '')
-  if (!overrides.ok) return state
-  options.push(...overrides.args)
+  if (split) return state
+  for (const key of filters.stdout.split('\0').filter(Boolean)) {
+    if (!/\.(clean|smudge|process|required)$/.test(key)) continue
+    // Filter keys are validated by the same pattern above; they are names, not commands.
+    options.push('-c', `${key}=${key.endsWith('.required') ? 'false' : ''}`)
+    options.push('-c', `${key.slice(0, key.lastIndexOf('.'))}.required=false`)
+  }
   // One index read supplies both mode (gitlinks, 160000) and the -v flag column.
   const index = await call(['ls-files', '--stage', '-v', '-z'])
   if (!succeeded(index)) return state

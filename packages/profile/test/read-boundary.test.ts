@@ -185,6 +185,31 @@ describe('portfolio profile boundary', () => {
     assert.deepEqual(readFailures, [])
   })
 
+  test('a file link whose target routes through a directory link and .. gives no evidence', (t) => {
+    const root = temp('anvil-profile-link-dotdot-')
+    write(root, 'package.json', JSON.stringify({ name: 'host' }))
+    write(root, 'secret.txt', '{"servers":{"secret":{}}}\n')
+    mkdirSync(join(root, 'member'), { recursive: true })
+    mkdirSync(join(root, '.vscode'))
+    try {
+      symlinkSync(
+        join(root, 'member'),
+        join(root, '.vscode', 'dirlink'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      )
+      symlinkSync('dirlink/../secret.txt', join(root, '.vscode', 'mcp.json'), 'file')
+    } catch {
+      t.skip('links are not available on this host')
+      return
+    }
+
+    const boundary = createProfileReadBoundary(root)
+    const { files, readFailures } = walkFiles(root, { boundary })
+    assert.equal(files.includes('.vscode/mcp.json'), false)
+    assert.equal(boundary.readText(join(root, '.vscode', 'mcp.json')).text, null)
+    assert.deepEqual(readFailures, [])
+  })
+
   test('the .vscode probe rejects a nested checkout', () => {
     const root = temp('anvil-profile-vscode-nested-')
     write(root, 'package.json', JSON.stringify({ name: 'host' }))

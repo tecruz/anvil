@@ -21,7 +21,7 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { normalizeRelPath, type ProfileReadFailure, toPosix } from './types.ts'
 
 export type { ProfileReadFailure }
@@ -124,6 +124,77 @@ function within(root: string, candidate: string): boolean {
 }
 
 /**
+ * Whether the text of a link target stays on ordinary directories.
+ *
+ * The filesystem applies a target one component at a time, so `..` after a directory link is
+ * resolved by that link rather than lexically. Walk the text the same way, `lstat`ing each
+ * component before moving through it: any link/junction, missing component, escape from the
+ * root or nested checkout refuses the target. Only the final component may name the regular
+ * file already verified through `realpath`.
+ */
+function linkTargetStaysInRoot(link: string, targetText: string, lexicalRoot: string, canonicalRoot: string): boolean {
+  const inside = (candidate: string): boolean => within(lexicalRoot, candidate) || within(canonicalRoot, candidate)
+  const separators = process.platform === 'win32' ? /[\\/]+/ : /\/+/
+  let current: string
+  let components: string[]
+  if (isAbsolute(targetText)) {
+    // An absolute target outside both spellings of the root is an escape before its
+    // component walk even begins.
+    if (!inside(targetText)) return false
+    const absoluteRoot = parse(targetText).root
+    current = absoluteRoot
+    components = targetText.slice(absoluteRoot.length).split(separators)
+  } else {
+    current = dirname(link)
+    components = targetText.split(separators)
+  }
+
+  for (const [index, component] of components.entries()) {
+    if (component === '' || component === '.') continue
+    if (component === '..') {
+      current = dirname(current)
+      // `..` is resolved after any link component, so leaving the root here is an escape even
+      // if a later component would return to it.
+      if (!inside(current)) return false
+      continue
+    }
+    current = join(current, component)
+    let stat: ReturnType<typeof lstatSync>
+    try {
+      stat = lstatSync(current, { throwIfNoEntry: false })
+    } catch {
+      return false
+    }
+    if (stat === undefined || stat.isSymbolicLink()) return false
+    if (index === components.length - 1) {
+      if (!stat.isFile()) return false
+    } else {
+      if (!stat.isDirectory()) return false
+      // Probe for a nested checkout only below the root. A system prefix above the root is
+      // not a nested checkout and must not make an otherwise in-root absolute target fail.
+      if (
+        current !== lexicalRoot &&
+        current !== canonicalRoot &&
+        (within(lexicalRoot, current) || within(canonicalRoot, current))
+      ) {
+        if (probeGitEntry(current).state !== 'absent') return false
+      }
+    }
+  }
+
+  // A trailing `.` or empty segment leaves `current` on a directory; the link must still name
+  // the regular file that `realpath` verified.
+  let final: ReturnType<typeof lstatSync>
+  try {
+    final = lstatSync(current, { throwIfNoEntry: false })
+  } catch {
+    return false
+  }
+  if (final === undefined || final.isSymbolicLink() || !final.isFile()) return false
+  return inside(current)
+}
+
+/**
  * Whether a final-component file link is a normal in-root reference rather than an escape.
  *
  * A link is permitted only when its physical target is a regular file inside the canonical
@@ -131,7 +202,7 @@ function within(root: string, candidate: string): boolean {
  * through a directory link. Directory links, links out of the root and links into a nested
  * checkout stay blocked: those are deliberate exclusions, not files the walker can trust.
  */
-function permittedFinalFileLink(link: string, canonicalRoot: string): boolean {
+function permittedFinalFileLink(link: string, lexicalRoot: string, canonicalRoot: string): boolean {
   let resolved: string
   try {
     resolved = realpathSync.native(link)
@@ -147,24 +218,15 @@ function permittedFinalFileLink(link: string, canonicalRoot: string): boolean {
   }
   if (!target.isFile()) return false
 
-  // Inspect the target as written: resolving it first would hide a directory link on the
-  // way to an otherwise in-root file.
-  let written: string
+  // Inspect the target as written, before any lexical normalization hides a directory link
+  // followed by `..` on the way to an otherwise in-root file.
+  let targetText: string
   try {
-    written = resolve(dirname(link), readlinkSync(link))
+    targetText = readlinkSync(link)
   } catch {
     return false
   }
-  for (let ancestor = dirname(written); ; ancestor = dirname(ancestor)) {
-    let stat: ReturnType<typeof lstatSync>
-    try {
-      stat = lstatSync(ancestor, { throwIfNoEntry: false })
-    } catch {
-      return false
-    }
-    if (stat === undefined || stat.isSymbolicLink()) return false
-    if (dirname(ancestor) === ancestor) break
-  }
+  if (!linkTargetStaysInRoot(link, targetText, lexicalRoot, canonicalRoot)) return false
 
   // `resolved` contains no links, so probing each directory below the canonical root is
   // enough to prove the target is not inside a nested checkout.
@@ -253,7 +315,7 @@ export function createProfileReadBoundary(root: string): ProfileReadBoundary {
           // reference. Every other link -- directory links, links out of the root and links
           // into a nested checkout -- is a deliberate exclusion.
           const final = index === segments.length - 1
-          if (final && permittedFinalFileLink(current, canonicalRoot)) continue
+          if (final && permittedFinalFileLink(current, lexicalRoot, canonicalRoot)) continue
           return true
         }
         if (current !== lexicalRoot && stat.isDirectory()) {

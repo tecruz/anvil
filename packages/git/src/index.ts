@@ -647,13 +647,17 @@ export async function splitIndexActive(
     call(['rev-parse', '--path-format=absolute', '--absolute-git-dir']),
   ])
   // A warning means the setting was only partly read, and an unexpected value cannot prove
-  // either active or clear. Only exact `true`/`false` are facts.
+  // either active or clear. Only exact `true`/`false` are facts; exit 1 means "unset" only
+  // when Git printed nothing, and exit 0 must have printed a value.
   if (config.stderr.trim() !== '') return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
   if (config.exitCode === 0) {
+    if (config.stdout === '') return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
     const setting = splitIndexSetting(config.stdout)
     if (setting === 'true') return { state: 'active', reason: SPLIT_INDEX_ACTIVE_REASON }
     if (setting !== 'false') return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
-  } else if (config.exitCode !== 1) {
+  } else if (config.exitCode === 1) {
+    if (config.stdout !== '') return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
+  } else {
     // The setting cannot be read, so the index cannot be proven safe to read either.
     return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
   }
@@ -895,16 +899,18 @@ export async function worktreeStatus(
       // A rejected runner (spawn failure, output overflow) is not a clean status.
       return unknownWorktreeStatus(sanitizedProbeFailure('verify configured Git filters', error))
     }
-    // A warning means the configuration was only partly read; an unexpected exit code cannot
-    // prove either presence or absence. Neither may become a clean status.
-    const noFilters = noConfigMatch(filters)
-    if (filters.stderr.trim() !== '' || !(filters.exitCode === 0 || noFilters)) {
+    // A warning means the configuration was only partly read. Exit 0 means filters were
+    // printed, so empty stdout is inconsistent; exit 1 means "none" only when stdout is
+    // empty. Anything else cannot prove either presence or absence and must stay unknown.
+    const filtersPrinted = filters.exitCode === 0 && filters.stdout !== ''
+    const filtersAbsent = filters.exitCode === 1 && filters.stdout === ''
+    if (filters.stderr.trim() !== '' || !(filtersPrinted || filtersAbsent)) {
       return unknownWorktreeStatus(
         filters.stderr.trim() ||
           `could not verify configured Git filters (exit ${filters.exitCode}); refusing to read status`,
       )
     }
-    const overrides = filterOverrideArgs(filters.exitCode === 0 ? filters.stdout : '')
+    const overrides = filterOverrideArgs(filtersPrinted ? filters.stdout : '')
     if (!overrides.ok) return unknownWorktreeStatus(overrides.reason)
 
     const guardedCall = async (args: string[]): Promise<RunResult> => run([...base, ...args], optionsWithEnv)

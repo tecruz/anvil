@@ -196,6 +196,43 @@ describe('portfolio worktree status', () => {
     assert.equal(statusInvoked, false)
   })
 
+  test('an empty filter enumeration is unknown, not "no filters"', async () => {
+    const { env } = isolated()
+    const repo = join(env.HOME as string, 'empty-filter-list-repo')
+    mkdirSync(repo, { recursive: true })
+    let statusInvoked = false
+    const runner: GitRunner = async (args, options) => {
+      if (args.includes('--get-regexp')) return { stdout: '', stderr: '', exitCode: 0 }
+      if (args.includes('status')) statusInvoked = true
+      return git(args, options)
+    }
+
+    const status = await worktreeStatus(repo, runner, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, false)
+    assert.match(status.statusReadError ?? '', /could not verify configured Git filters/i)
+    assert.deepEqual(status.changes, [])
+    assert.equal(statusInvoked, false)
+  })
+
+  test('split-index config exit 1 with output is unknown, not clear', async () => {
+    const { env, git: fixtureGit } = isolated()
+    const repo = makeRepo(fixtureGit, join(env.HOME as string, 'split-config-output-repo'))
+    let statusInvoked = false
+    const runner: GitRunner = async (args, options) => {
+      if (args.includes('--get') && args.includes('core.splitIndex')) {
+        return { stdout: 'false\n', stderr: '', exitCode: 1 }
+      }
+      if (args.includes('status')) statusInvoked = true
+      return runGit(args, options)
+    }
+
+    const status = await worktreeStatus(repo, runner, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, false)
+    assert.match(status.statusReadError ?? '', /could not verify/i)
+    assert.deepEqual(status.changes, [])
+    assert.equal(statusInvoked, false)
+  })
+
   test('split-index detection reports a warning as unknown, not active or clear', async () => {
     const result = await splitIndexActive('/tmp', async (args) => {
       if (args[0] === 'config') return { stdout: 'false\n', stderr: 'warning', exitCode: 0 }
