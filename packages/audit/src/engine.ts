@@ -11,7 +11,12 @@
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type ProjectProfile, profileWarnings } from '@anvil/profile'
+import {
+  createProfileReadBoundary,
+  type ProfileReadBoundary,
+  type ProjectProfile,
+  profileWarnings,
+} from '@anvil/profile'
 import { RULES, type Rule, type RuleContext } from './rules.ts'
 import {
   type Finding,
@@ -46,6 +51,12 @@ export interface AuditOptions {
    * silently treating unreadable content as absent. Ordinary CLI runs leave this off.
    */
   portfolioRead?: boolean
+  /**
+   * The boundary the profile walk already used. Pass it so audit reads obey the same
+   * containment (no outside links, directory links or nested checkouts) and feed one
+   * failure list. When absent but `portfolioRead` is true, a fresh boundary is created.
+   */
+  boundary?: ProfileReadBoundary
 }
 
 function isMissing(error: unknown): boolean {
@@ -65,44 +76,36 @@ export function buildRuleContext(profile: ProjectProfile, options: AuditOptions 
     if (isMissing(error)) return
     readFailures.push(`could not read '${path}' (${errorCode(error)})`)
   }
+  const boundary = options.boundary ?? (options.portfolioRead === true ? createProfileReadBoundary(root) : undefined)
+  const readFailureStart = boundary?.failures.length ?? 0
+
+  // Every repository read goes through the shared boundary when one is present. That is
+  // what stops a symlink or a nested checkout from supplying audit evidence; unreadable
+  // in-scope reads are recorded by the boundary and surfaced as degraded reasons later.
+  const readRelative = (rel: string): string | null => {
+    if (boundary !== undefined) return boundary.readText(join(root, ...rel.split('/'))).text
+    try {
+      return readFileSync(join(root, ...rel.split('/')), 'utf8')
+    } catch (err) {
+      if (options.portfolioRead === true) record(rel, err)
+      return null
+    }
+  }
 
   const instructionText =
-    options.instructionsText ??
-    profile.instructions
-      .map((i) => {
-        try {
-          return readFileSync(join(root, i.path), 'utf8')
-        } catch (err) {
-          if (options.portfolioRead === true) record(i.path, err)
-          return ''
-        }
-      })
-      .join('\n')
+    options.instructionsText ?? profile.instructions.map((i) => readRelative(i.path) ?? '').join('\n')
 
   // CI workflow bodies are read here rather than stored in the profile: one rule needs
   // them and the plugin does not want every workflow in its JSON payload.
   const ciWorkflows = new Map<string, string>()
   for (const path of profile.tooling.ci) {
-    try {
-      ciWorkflows.set(path, readFileSync(join(root, path), 'utf8'))
-    } catch (err) {
-      if (options.portfolioRead === true) record(path, err)
-      ciWorkflows.set(path, '')
-    }
+    ciWorkflows.set(path, readRelative(path) ?? '')
   }
 
   // The CODEOWNERS body, for the same reason as the workflows above: one rule needs the
   // *contents* -- whether the handles are real or scaffolding -- and the profile should not
   // carry the file to answer it.
-  const repositoryBody = (path: string | null): string | null => {
-    if (path === null) return null
-    try {
-      return readFileSync(join(root, path), 'utf8')
-    } catch (err) {
-      if (options.portfolioRead === true) record(path, err)
-      return null
-    }
-  }
+  const repositoryBody = (path: string | null): string | null => (path === null ? null : readRelative(path))
   const codeowners = repositoryBody(profile.docs.codeowners)
 
   const hasCode = profile.languages.some((l) => l.primary && l.files > 0)
@@ -121,14 +124,16 @@ export function buildRuleContext(profile: ProjectProfile, options: AuditOptions 
     ciWorkflows,
     codeowners,
     security: repositoryBody(profile.docs.security),
-    npmScripts: readNpmScripts(root, options.portfolioRead === true ? record : undefined),
+    npmScripts: readNpmScripts(readRelative),
     playbookMatches: options.playbookMatches ?? null,
-    ...(options.portfolioRead === true
-      ? {
+    ...(boundary === undefined
+      ? {}
+      : {
+          boundary,
+          readFailureStart,
           readFailures,
           recordReadFailure: (path: string, error: unknown) => record(path, error),
-        }
-      : {}),
+        }),
   }
 }
 
@@ -140,14 +145,9 @@ export function buildRuleContext(profile: ProjectProfile, options: AuditOptions 
  * to run lint" for that is wrong in the most misleading way available -- it names a
  * specific gap that does not exist, which teaches the reader to discount the report.
  */
-function readNpmScripts(root: string, onFailure?: (path: string, error: unknown) => void): Record<string, string> {
-  let text: string
-  try {
-    text = readFileSync(join(root, 'package.json'), 'utf8')
-  } catch (err) {
-    onFailure?.('package.json', err)
-    return {}
-  }
+function readNpmScripts(readRelative: (path: string) => string | null): Record<string, string> {
+  const text = readRelative('package.json')
+  if (text === null) return {}
   try {
     const parsed: unknown = JSON.parse(text)
     if (typeof parsed !== 'object' || parsed === null) return {}
@@ -228,6 +228,19 @@ export function audit(profile: ProjectProfile, options: AuditOptions = {}): Read
         evidence: [],
         fix: null,
       })
+    }
+  }
+
+  // Rule reads happen after the array snapshot above. Merge later failures (and the
+  // boundary's own list) once, so an unreadable in-scope file is never silently treated
+  // as an absent one and a shared profile/audit boundary cannot double-count.
+  const addDegraded = (reason: string): void => {
+    if (!degraded.some((entry) => entry.reason === reason)) degraded.push({ reason })
+  }
+  for (const reason of ctx.readFailures ?? []) addDegraded(reason)
+  if (ctx.boundary !== undefined) {
+    for (const failure of ctx.boundary.failures.slice(ctx.readFailureStart ?? 0)) {
+      addDegraded(`could not read '${failure.path}' (${failure.code})`)
     }
   }
 

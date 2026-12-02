@@ -130,6 +130,32 @@ describe('portfolio profile boundary', () => {
     assert.deepEqual(readFailures, [])
   })
 
+  test('the .vscode probe rejects a nested checkout', () => {
+    const root = temp('anvil-profile-vscode-nested-')
+    write(root, 'package.json', JSON.stringify({ name: 'host' }))
+    write(root, '.vscode/mcp.json', '{"servers":{}}\n')
+    write(root, '.vscode/.git', 'gitdir: /elsewhere\n')
+
+    const { files } = walkFiles(root, { boundary: createProfileReadBoundary(root) })
+    assert.equal(files.includes('.vscode/mcp.json'), false)
+  })
+
+  test('the .vscode probe rejects a directory link or junction', (t) => {
+    const root = temp('anvil-profile-vscode-link-')
+    write(root, 'package.json', JSON.stringify({ name: 'host' }))
+    mkdirSync(join(root, 'member-vscode'), { recursive: true })
+    write(root, 'member-vscode/mcp.json', '{"servers":{}}\n')
+    try {
+      symlinkSync(join(root, 'member-vscode'), join(root, '.vscode'), process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+
+    const { files } = walkFiles(root, { boundary: createProfileReadBoundary(root) })
+    assert.equal(files.includes('.vscode/mcp.json'), false)
+  })
+
   test('an unreadable directory is recorded as an in-scope read failure', (t) => {
     if (!canEnforceDirectoryPermissions()) {
       t.skip('directory permissions are not enforceable on this host')

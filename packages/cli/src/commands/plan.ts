@@ -10,7 +10,13 @@ import { audit, type ReadinessReport } from '@anvil/audit'
 import { AnvilError, ErrorCode, parseCliArgs, renderTable } from '@anvil/core'
 import { discoverRepo } from '@anvil/git'
 import { buildPlan, loadPlaybooks, matchPlaybooks, type Plan, type PlanTier, trustLabel } from '@anvil/playbooks'
-import { buildProfile, type ProjectProfile, profileWarnings } from '@anvil/profile'
+import {
+  type BuildProfileResult,
+  buildProfile,
+  type ProfileReadBoundary,
+  type ProjectProfile,
+  profileWarnings,
+} from '@anvil/profile'
 import { isPortfolioReadMode } from '../office/environment.ts'
 import { createPortfolioGuidancePolicy } from '../office/read-boundary.ts'
 import { liveEntriesForPlan } from './discover.ts'
@@ -32,7 +38,7 @@ async function loadProfile(
   ctx: CommandContext,
   target: string | undefined,
   portfolioRead = false,
-): Promise<ProjectProfile> {
+): Promise<BuildProfileResult> {
   const dir = target ?? ctx.repoRoot
   if (dir === undefined || dir === null) {
     throw new AnvilError(ErrorCode.NotAGitRepo, 'Not inside a git repository', {
@@ -50,7 +56,7 @@ async function loadProfile(
       defaultBranch: info?.defaultBranch ?? null,
     },
     portfolioRead ? { portfolioRead: true } : {},
-  ).profile
+  )
 }
 
 /**
@@ -125,7 +131,9 @@ export const planCommand: Command = {
     const target = typeof args.values.profile === 'string' ? args.values.profile : undefined
     const includeSatisfied = args.values['include-satisfied'] === true
     const portfolioRead = isPortfolioReadMode(process.env)
-    const profile = await loadProfile(ctx, target, portfolioRead)
+    const built = await loadProfile(ctx, target, portfolioRead)
+    const profile: ProjectProfile = built.profile
+    const boundary: ProfileReadBoundary | undefined = built.readBoundary
     const guidance = portfolioRead ? createPortfolioGuidancePolicy({ cwd: ctx.cwd, env: process.env }) : null
     const allowGuidancePath = (path: string): boolean => guidance === null || guidance.isAllowedPath(path, ctx.cwd)
 
@@ -137,6 +145,7 @@ export const planCommand: Command = {
     const report: ReadinessReport = audit(profile, {
       playbookMatches: toPlaybookMatchInfo(matches, profile),
       ...(portfolioRead ? { portfolioRead: true } : {}),
+      ...(boundary === undefined ? {} : { boundary }),
     })
 
     // Discovery runs *after* matching, because the cache is keyed by playbook id and a

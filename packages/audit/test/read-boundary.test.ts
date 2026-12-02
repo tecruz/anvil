@@ -7,7 +7,16 @@
  */
 
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -33,6 +42,23 @@ function write(root: string, rel: string, content: string): void {
 }
 
 const VCS = { root: '', host: null, remote: null, defaultBranch: null }
+
+function finding(report: ReturnType<typeof audit>, id: string) {
+  return report.findings.find((entry) => entry.id === id)
+}
+
+function canLinkFiles(): boolean {
+  const root = temp('anvil-audit-link-check-')
+  const target = join(root, 'target')
+  const link = join(root, 'link')
+  writeFileSync(target, 'x', 'utf8')
+  try {
+    symlinkSync(target, link, 'file')
+    return true
+  } catch {
+    return false
+  }
+}
 
 function canEnforceFilePermissions(): boolean {
   if (process.platform === 'win32' || process.getuid?.() === 0) return false
@@ -77,5 +103,49 @@ describe('portfolio audit boundary', () => {
     } finally {
       chmodSync(join(root, 'CODEOWNERS'), 0o600)
     }
+  })
+
+  test('outside file links supply no agent-config evidence in portfolio mode only', (t) => {
+    if (!canLinkFiles()) {
+      t.skip('file links are not available on this host')
+      return
+    }
+    const root = temp('anvil-audit-link-')
+    write(root, 'package.json', JSON.stringify({ name: 'host' }))
+    const outside = temp('anvil-audit-link-outside-')
+    write(outside, 'cursor.txt', 'npm run ghost-cursor\n')
+    write(outside, 'copilot.txt', 'npm run ghost-copilot\n')
+    mkdirSync(join(root, '.github'), { recursive: true })
+    symlinkSync(join(outside, 'cursor.txt'), join(root, '.cursorrules'), 'file')
+    symlinkSync(join(outside, 'copilot.txt'), join(root, '.github', 'copilot-instructions.md'), 'file')
+
+    const profile = buildProfile(root, { ...VCS, root }).profile
+    const normal = JSON.stringify(finding(audit(profile), 'AGENT_CONFIG'))
+    assert.match(normal, /ghost-cursor/)
+    assert.match(normal, /ghost-copilot/)
+
+    const bounded = JSON.stringify(finding(audit(profile, { portfolioRead: true }), 'AGENT_CONFIG'))
+    assert.doesNotMatch(bounded, /ghost-cursor/)
+    assert.doesNotMatch(bounded, /ghost-copilot/)
+  })
+
+  test('a nested checkout supplies no agent-config evidence in portfolio mode only', () => {
+    const root = temp('anvil-audit-nested-')
+    write(root, 'package.json', JSON.stringify({ name: 'host' }))
+    write(root, '.opencode/.git', 'gitdir: /elsewhere\n')
+    write(root, '.opencode/commands/stale.md', 'npm run ghost-nested\n')
+
+    const profile = buildProfile(root, { ...VCS, root }).profile
+    const normal = JSON.stringify(finding(audit(profile), 'AGENT_CONFIG'))
+    assert.match(normal, /ghost-nested/)
+
+    const marked = audit(profile, { portfolioRead: true })
+    const bounded = JSON.stringify(finding(marked, 'AGENT_CONFIG'))
+    assert.doesNotMatch(bounded, /ghost-nested/)
+    assert.equal(
+      marked.degraded.some((entry) => entry.reason.includes('.opencode')),
+      false,
+      'a nested checkout is skipped silently, not reported as a failed read',
+    )
   })
 })

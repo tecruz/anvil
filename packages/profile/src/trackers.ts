@@ -16,7 +16,7 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CommandSource } from './types.ts'
-import { readText } from './walk.ts'
+import { type ProfileReadBoundary, readText } from './walk.ts'
 
 /** The tracker kinds the candidate contract names. */
 export type TrackerKind = 'github' | 'gitlab' | 'jira' | 'linear' | 'unknown'
@@ -210,7 +210,7 @@ type SafePath = { path: string } | { skipped: true } | null
  * This is a static check, not a race-safe containment guarantee against a tree that is
  * being changed while doctor runs.
  */
-function safePath(root: string, relPath: string, want: 'file' | 'directory'): SafePath {
+function safePath(root: string, relPath: string, want: 'file' | 'directory', boundary?: ProfileReadBoundary): SafePath {
   const segments = safeSegments(relPath)
   if (segments === null) return null
   let current = root
@@ -235,18 +235,27 @@ function safePath(root: string, relPath: string, want: 'file' | 'directory'): Sa
       return null
     }
   }
+  // Office mode shares the profile boundary: a nested checkout or a directory link
+  // anywhere between the root and this path is out of scope, exactly as it is for the
+  // rest of the profile. Ordinary runs keep their existing path checks.
+  if (boundary !== undefined && !boundary.contains(current)) return { skipped: true }
   return { path: current }
 }
 
 /** Read a repo-relative text file without following a link and without exceeding the bound. */
-function readRepoText(root: string, relPath: string, draft: DetectionDraft): string | null {
-  const resolved = safePath(root, relPath, 'file')
+function readRepoText(
+  root: string,
+  relPath: string,
+  draft: DetectionDraft,
+  boundary?: ProfileReadBoundary,
+): string | null {
+  const resolved = safePath(root, relPath, 'file', boundary)
   if (resolved === null) return null
   if ('skipped' in resolved) {
     draft.skipped.push(relPath)
     return null
   }
-  const text = readText(resolved.path).text
+  const text = boundary === undefined ? readText(resolved.path).text : boundary.readText(resolved.path).text
   if (text === null) draft.skipped.push(relPath)
   return text
 }
@@ -371,8 +380,14 @@ function issuesLinkOn(line: string, host: string, gitlab: boolean): boolean {
  * scanned like a document, so a `config.yml` whose contact links send issues to another
  * tracker produces that tracker too, and the result is `unconfirmed` rather than GitHub.
  */
-function scanTemplate(root: string, relPath: string, kind: TrackerKind, draft: DetectionDraft): void {
-  const text = readRepoText(root, relPath, draft)
+function scanTemplate(
+  root: string,
+  relPath: string,
+  kind: TrackerKind,
+  draft: DetectionDraft,
+  boundary?: ProfileReadBoundary,
+): void {
+  const text = readRepoText(root, relPath, draft, boundary)
   if (text === null) return
   const lines = text.split('\n')
   const index = lines.findIndex((line) => line.trim() !== '')
@@ -390,23 +405,32 @@ function scanTemplate(root: string, relPath: string, kind: TrackerKind, draft: D
  * Sorting before the bound keeps the result independent of directory enumeration order,
  * and a directory over the bound is reported, so a reader knows the scan was partial.
  */
-function templateFiles(root: string, dir: string, draft: DetectionDraft): string[] {
-  const resolved = safePath(root, dir, 'directory')
+function templateFiles(root: string, dir: string, draft: DetectionDraft, boundary?: ProfileReadBoundary): string[] {
+  const resolved = safePath(root, dir, 'directory', boundary)
   if (resolved === null) return []
   if ('skipped' in resolved) {
     draft.skipped.push(dir)
     return []
   }
-  let names: string[]
-  try {
-    names = readdirSync(resolved.path, { withFileTypes: true })
-      .filter((entry) => entry.isFile() || entry.isSymbolicLink())
-      .map((entry) => entry.name)
-      .sort()
-  } catch {
-    draft.skipped.push(dir)
-    return []
+  let entries: Array<import('node:fs').Dirent> | null
+  if (boundary === undefined) {
+    try {
+      entries = readdirSync(resolved.path, { withFileTypes: true })
+    } catch {
+      draft.skipped.push(dir)
+      return []
+    }
+  } else {
+    entries = boundary.readDirectory(resolved.path)
+    if (entries === null) {
+      draft.skipped.push(dir)
+      return []
+    }
   }
+  const names = entries
+    .filter((entry) => entry.isFile() || entry.isSymbolicLink())
+    .map((entry) => entry.name)
+    .sort()
   if (names.length > TRACKER_LIMITS.maxTemplateFiles) draft.truncated.push(dir)
   return names.slice(0, TRACKER_LIMITS.maxTemplateFiles).map((name) => `${dir}/${name}`)
 }
@@ -440,14 +464,19 @@ function hostKindOf(remote: string): TrackerKind | null {
  * A remote alone never creates a candidate: a code host is evidence that code lives there,
  * not that its issue tracker is used. This is why a bare GitHub remote produces `na`.
  */
-function scanRemote(root: string, remote: string | null, draft: DetectionDraft): void {
+function scanRemote(root: string, remote: string | null, draft: DetectionDraft, boundary?: ProfileReadBoundary): void {
   if (remote === null || remote.trim() === '') return
   const kind = hostKindOf(remote)
   if (kind === null) return
   if (!draft.candidates.has(kind)) return
 
-  const config = safePath(root, '.git/config', 'file')
-  const text = config !== null && 'path' in config ? readText(config.path).text : null
+  const config = safePath(root, '.git/config', 'file', boundary)
+  const text =
+    config !== null && 'path' in config
+      ? boundary === undefined
+        ? readText(config.path).text
+        : boundary.readText(config.path).text
+      : null
   if (text !== null) {
     const lines = text.split('\n')
     const index = lines.findIndex((line) => line.includes(remote.trim()))
@@ -568,9 +597,14 @@ const DOC_CANDIDATES: readonly (readonly string[])[] = [
 ]
 
 /** The first document of a group that exists; an inaccessible one is recorded and skipped. */
-function firstDoc(root: string, candidates: readonly string[], draft: DetectionDraft): string | null {
+function firstDoc(
+  root: string,
+  candidates: readonly string[],
+  draft: DetectionDraft,
+  boundary?: ProfileReadBoundary,
+): string | null {
   for (const rel of candidates) {
-    const resolved = safePath(root, rel, 'file')
+    const resolved = safePath(root, rel, 'file', boundary)
     if (resolved === null) continue
     if ('skipped' in resolved) {
       if (!draft.skipped.includes(rel)) draft.skipped.push(rel)
@@ -589,7 +623,11 @@ function firstDoc(root: string, candidates: readonly string[], draft: DetectionD
  * the same (e.g. GitHub Enterprise) host count. The function is synchronous and read-only,
  * which is what makes it safe to run inside `doctor`.
  */
-export function detectTrackerCandidates(root: string, remote: string | null): TrackerDetection {
+export function detectTrackerCandidates(
+  root: string,
+  remote: string | null,
+  boundary?: ProfileReadBoundary,
+): TrackerDetection {
   const host = remote === null ? null : remoteHostOf(remote)
   const hostKind = remote === null ? null : hostKindOf(remote)
   const draft: DetectionDraft = {
@@ -600,25 +638,25 @@ export function detectTrackerCandidates(root: string, remote: string | null): Tr
     remoteHost: host !== null && hostKind !== null ? { host, kind: hostKind } : null,
   }
   try {
-    for (const rel of templateFiles(root, '.github/ISSUE_TEMPLATE', draft)) {
-      scanTemplate(root, rel, 'github', draft)
+    for (const rel of templateFiles(root, '.github/ISSUE_TEMPLATE', draft, boundary)) {
+      scanTemplate(root, rel, 'github', draft, boundary)
     }
-    if (safePath(root, '.github/ISSUE_TEMPLATE.md', 'file') !== null) {
-      scanTemplate(root, '.github/ISSUE_TEMPLATE.md', 'github', draft)
+    if (safePath(root, '.github/ISSUE_TEMPLATE.md', 'file', boundary) !== null) {
+      scanTemplate(root, '.github/ISSUE_TEMPLATE.md', 'github', draft, boundary)
     }
 
-    for (const rel of templateFiles(root, '.gitlab/issue_templates', draft)) {
-      scanTemplate(root, rel, 'gitlab', draft)
+    for (const rel of templateFiles(root, '.gitlab/issue_templates', draft, boundary)) {
+      scanTemplate(root, rel, 'gitlab', draft, boundary)
     }
 
     for (const group of DOC_CANDIDATES) {
-      const rel = firstDoc(root, group, draft)
+      const rel = firstDoc(root, group, draft, boundary)
       if (rel === null) continue
-      const text = readRepoText(root, rel, draft)
+      const text = readRepoText(root, rel, draft, boundary)
       if (text !== null) scanText(text, rel, draft)
     }
 
-    scanRemote(root, remote, draft)
+    scanRemote(root, remote, draft, boundary)
   } catch {
     // Detection is advisory. An unreadable tree is "no evidence", not a command failure.
     return {

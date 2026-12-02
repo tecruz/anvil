@@ -15,7 +15,7 @@
  */
 
 import { lstatSync, realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { skillSearchRoots } from '@anvil/discovery'
 import { userPlaybookDir } from '@anvil/playbooks'
 
@@ -39,9 +39,20 @@ function hasGitEntry(directory: string): boolean {
   }
 }
 
-/** Resolve symlinks for an existing path, or for its nearest existing ancestor. */
-function physicalPath(path: string): string {
-  let current = resolve(path)
+/**
+ * Resolve symlinks for an existing path, or for its nearest existing ancestor.
+ *
+ * The path is walked as written, never passed through `resolve()` first: that would
+ * collapse `..` lexically before the link is resolved, so `/tmp/link/../playbooks` with a
+ * link into a checkout would be checked as `/tmp/playbooks`. Walking leftwards lets
+ * `realpath` apply the link before the `..`, and the missing suffix is then appended to
+ * the canonical prefix.
+ */
+function physicalPath(path: string, base?: string): string {
+  // A relative path is joined to the base *as written*; resolving it first would collapse
+  // `link/../x` lexically before the link is resolved.
+  let current =
+    isAbsolute(path) || base === undefined ? (isAbsolute(path) ? path : resolve(path)) : `${base}${sep}${path}`
   const trailing: string[] = []
   for (;;) {
     try {
@@ -49,7 +60,7 @@ function physicalPath(path: string): string {
       return trailing.length === 0 ? real : join(real, ...trailing.reverse())
     } catch {
       const parent = dirname(current)
-      if (parent === current) return resolve(path)
+      if (parent === current) return current
       trailing.push(basename(current))
       current = parent
     }
@@ -58,7 +69,7 @@ function physicalPath(path: string): string {
 
 /** True when `path` is a checkout root or lies below one. */
 export function resolvesInsideCheckout(path: string, cwd: string): boolean {
-  const target = physicalPath(isAbsolute(path) ? path : resolve(cwd, path))
+  const target = physicalPath(path, cwd)
   let current = target
   for (;;) {
     if (hasGitEntry(current)) return true
@@ -96,24 +107,17 @@ export function createPortfolioGuidancePolicy(options: PortfolioGuidancePolicyOp
     notices.push(sourceNotice(source, path))
   }
 
-  const allowed = (path: string): boolean => !resolvesInsideCheckout(path, cwd)
+  const allowed = (path: string, base: string = cwd): boolean => !resolvesInsideCheckout(path, base)
 
   const override = env.ANVIL_PLAYBOOKS
   if (override !== undefined && override !== '') {
-    const target = isAbsolute(override) ? override : resolve(cwd, override)
-    if (!allowed(target)) reject('ANVIL_PLAYBOOKS', target)
+    if (!allowed(override)) reject('ANVIL_PLAYBOOKS', override)
   }
 
   const configHome = env.ANVIL_CONFIG_HOME
-  const configHomeRejected =
-    configHome !== undefined &&
-    configHome !== '' &&
-    !allowed(isAbsolute(configHome) ? configHome : resolve(cwd, configHome))
+  const configHomeRejected = configHome !== undefined && configHome !== '' && !allowed(configHome)
   if (configHomeRejected) {
-    reject(
-      'ANVIL_CONFIG_HOME',
-      isAbsolute(configHome as string) ? (configHome as string) : resolve(cwd, configHome as string),
-    )
+    reject('ANVIL_CONFIG_HOME', configHome as string)
   }
 
   if (!configHomeRejected) {
@@ -127,7 +131,7 @@ export function createPortfolioGuidancePolicy(options: PortfolioGuidancePolicyOp
   return {
     notices,
     isAllowedPath(path: string, policyCwd: string = cwd): boolean {
-      return allowed(isAbsolute(path) ? path : resolve(policyCwd, path))
+      return allowed(path, policyCwd)
     },
   }
 }

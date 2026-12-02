@@ -46,6 +46,12 @@ export function officeGitEnvironment(env: NodeJS.ProcessEnv = process.env): Node
   for (const key of Object.keys(cleared)) {
     if (GIT_CONFIG_INJECTOR.test(key)) delete cleared[key]
   }
+  // Environment variable names are case-insensitive on Windows. Remove every spelling of
+  // an inherited marker before setting the canonical one, so a lowercase `...=0` cannot
+  // survive beside it and win when the child is launched.
+  for (const key of Object.keys(cleared)) {
+    if (key.toLowerCase() === PORTFOLIO_READ_MARKER.toLowerCase()) delete cleared[key]
+  }
   cleared[PORTFOLIO_READ_MARKER] = '1'
   return cleared
 }

@@ -25,7 +25,7 @@ import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
-import { detectTrackerCandidates, TRACKER_LIMITS } from '@anvil/profile'
+import { createProfileReadBoundary, detectTrackerCandidates, TRACKER_LIMITS } from '@anvil/profile'
 
 const temps: string[] = []
 after(() => {
@@ -224,6 +224,54 @@ describe('issue-key conventions are a labelled guess', () => {
     )
     assert.equal(detection.state, 'na')
     assert.deepEqual(detection.candidates, [])
+  })
+})
+
+describe('portfolio tracker reads share the profile boundary', () => {
+  test('a tracker document in a nested checkout supplies no evidence', () => {
+    const dir = repo({
+      'package.json': '{"name":"host"}\n',
+      'docs/.git': 'gitdir: /elsewhere\n',
+      'docs/README.md': 'File issues at https://github.com/acme/widgets/issues\n',
+    })
+    assert.deepEqual(kinds(detectTrackerCandidates(dir, null)), ['github'])
+
+    const bounded = detectTrackerCandidates(dir, null, createProfileReadBoundary(dir))
+    assert.equal(bounded.state, 'na')
+    assert.deepEqual(bounded.candidates, [])
+  })
+
+  test('a tracker template in a nested checkout supplies no evidence', () => {
+    const dir = repo({
+      'package.json': '{"name":"host"}\n',
+      '.github/.git': 'gitdir: /elsewhere\n',
+      '.github/ISSUE_TEMPLATE/bug.md': 'name: Bug\n',
+    })
+    assert.deepEqual(kinds(detectTrackerCandidates(dir, null)), ['github'])
+
+    const bounded = detectTrackerCandidates(dir, null, createProfileReadBoundary(dir))
+    assert.equal(bounded.state, 'na')
+    assert.deepEqual(bounded.candidates, [])
+  })
+
+  test('a directory link to a sibling tracker document supplies no evidence', (t) => {
+    const outside = temp('anvil-trackers-outside-')
+    mkdirSync(join(outside, 'templates'), { recursive: true })
+    writeFileSync(join(outside, 'templates', 'bug.md'), 'name: Bug\n', 'utf8')
+    const dir = repo({ 'package.json': '{"name":"host"}\n', '.github/keep': 'x\n' })
+    try {
+      symlinkSync(
+        join(outside, 'templates'),
+        join(dir, '.github', 'ISSUE_TEMPLATE'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      )
+    } catch {
+      t.skip('directory links are unavailable here')
+      return
+    }
+    const bounded = detectTrackerCandidates(dir, null, createProfileReadBoundary(dir))
+    assert.equal(bounded.state, 'na')
+    assert.deepEqual(bounded.candidates, [])
   })
 })
 

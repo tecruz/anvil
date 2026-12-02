@@ -14,8 +14,10 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -26,6 +28,7 @@ import { fileURLToPath } from 'node:url'
 import { createCliInvoker } from '../src/mcp.ts'
 import { isPortfolioReadMode, PORTFOLIO_READ_MARKER } from '../src/office/environment.ts'
 import { createOfficeDashboardInvoker } from '../src/office/portfolio-snapshot.ts'
+import { createPortfolioGuidancePolicy } from '../src/office/read-boundary.ts'
 import { createOfficeGitFixture, type OfficeGitFixture } from './helpers/office-git.ts'
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url))
@@ -126,6 +129,22 @@ function unreadableDirectory(): string | null {
     return blocked
   } finally {
     chmodSync(blocked, 0o700)
+  }
+}
+
+function filePermissionsEnforced(): boolean {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return false
+  const root = temp('anvil-office-file-permission-check-')
+  const file = join(root, 'file.txt')
+  writeFileSync(file, 'x', 'utf8')
+  chmodSync(file, 0o000)
+  try {
+    readFileSync(file, 'utf8')
+    return false
+  } catch {
+    return true
+  } finally {
+    chmodSync(file, 0o600)
   }
 }
 
@@ -253,6 +272,32 @@ describe('office profile and audit boundary', () => {
     }
   })
 
+  test('an unreadable tracker template is reported in doctor.degraded', (t) => {
+    if (!filePermissionsEnforced()) {
+      t.skip('file permissions are not enforceable on this host')
+      return
+    }
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(temp('anvil-office-tracker-read-'), 'repo'))
+    const template = join(repo, '.github', 'ISSUE_TEMPLATE', 'bug.md')
+    mkdirSync(dirname(template), { recursive: true })
+    writeFileSync(template, 'name: Bug\n', 'utf8')
+    chmodSync(template, 0o000)
+    try {
+      const marked = portfolioEnv(withoutGuidanceOverrides(env))
+      const doctor = jsonOf(run(repo, ['doctor', '--json'], marked))
+      const degraded = (doctor.data?.degraded ?? []) as Array<{ reason?: string }>
+      assert.ok(
+        degraded.some((entry) =>
+          /could not read '\.github\/ISSUE_TEMPLATE\/bug\.md' \(EACCES\)/.test(entry.reason ?? ''),
+        ),
+        JSON.stringify(degraded),
+      )
+    } finally {
+      chmodSync(template, 0o600)
+    }
+  })
+
   test('an audit read failure becomes an Audit incomplete plan warning', (t) => {
     if (unreadableDirectory() === null) {
       t.skip('file permissions are not enforceable on this host')
@@ -371,6 +416,68 @@ describe('office global guidance boundary', () => {
     assert.equal(
       safeWarnings.some((warning) => warning.includes('Global guidance ignored')),
       false,
+    )
+  })
+})
+
+describe('office guidance physical resolution', () => {
+  test('an absolute link-then-.. alias inside a checkout is ignored', (t) => {
+    const { env, git } = isolated()
+    const root = temp('anvil-office-alias-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    writeFileSync(join(repo, 'boundary-probe.txt'), 'fixture\n', 'utf8')
+    mkdirSync(join(repo, 'nested'))
+    mkdirSync(join(repo, 'playbooks'))
+    writeFileSync(join(repo, 'playbooks', 'boundary-probe.yaml'), playbookYaml('boundary-probe'), 'utf8')
+    const link = join(root, 'link')
+    try {
+      symlinkSync(join(repo, 'nested'), link, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+
+    // Lexically this is <root>/playbooks (outside the checkout); physically it is
+    // <repo>/playbooks because the link is resolved before `..`.
+    const alias = `${link}/../playbooks`
+    const base = portfolioEnv(withoutGuidanceOverrides(env))
+    const json = jsonOf(run(repo, ['plan', '--offline', '--json'], { ...base, ANVIL_PLAYBOOKS: alias }))
+    const playbooks = (json.data?.playbooks ?? []) as Array<{ id?: string }>
+    const warnings = (json.data?.warnings ?? []) as string[]
+    assert.equal(
+      playbooks.some((playbook) => playbook.id === 'boundary-probe'),
+      false,
+    )
+    assert.ok(
+      warnings.some((warning) => /Global guidance ignored: ANVIL_PLAYBOOKS .*Git checkout or worktree/.test(warning)),
+      JSON.stringify(warnings),
+    )
+  })
+
+  test('a cwd-relative link-then-.. alias is rejected before it is read', (t) => {
+    const { git } = isolated()
+    const root = temp('anvil-office-alias-relative-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    mkdirSync(join(repo, 'nested'))
+    mkdirSync(join(repo, 'playbooks'))
+    try {
+      symlinkSync(join(repo, 'nested'), join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+
+    const policy = createPortfolioGuidancePolicy({
+      cwd: root,
+      env: {
+        ANVIL_CONFIG_HOME: join(root, 'config-home'),
+        ANVIL_PLAYBOOKS: 'link/../playbooks',
+      },
+    })
+    assert.equal(policy.isAllowedPath('link/../playbooks', root), false)
+    assert.ok(
+      policy.notices.some((notice) => notice.includes('ANVIL_PLAYBOOKS')),
+      JSON.stringify(policy.notices),
     )
   })
 })

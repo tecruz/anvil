@@ -113,6 +113,12 @@ export interface BuildProfileResult {
   failedDetectors: Array<{ id: string; error: string }>
   /** True when the walk hit its file cap, meaning the profile may be incomplete. */
   truncated: boolean
+  /**
+   * Office-only boundary used for every profile read. Shared with downstream readers
+   * (audit and tracker detection) so they enforce the same containment and accumulate
+   * failures in one place. Absent for ordinary CLI/profile runs.
+   */
+  readBoundary?: ProfileReadBoundary
 }
 
 export function buildProfile(root: string, vcs: Vcs, options: BuildProfileOptions = {}): BuildProfileResult {
@@ -245,7 +251,12 @@ export function buildProfile(root: string, vcs: Vcs, options: BuildProfileOption
   // A no-op when the project is at the root, because `resolve` is then the identity.
   resolveProfileEvidence(profile, resolve)
 
-  return { profile, failedDetectors, truncated }
+  return {
+    profile,
+    failedDetectors,
+    truncated,
+    ...(boundary === undefined ? {} : { readBoundary: boundary }),
+  }
 }
 
 /**

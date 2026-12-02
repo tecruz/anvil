@@ -12,7 +12,7 @@
  */
 
 import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { normalizeRelPath, type ProfileReadFailure, toPosix } from './types.ts'
 
 export type { ProfileReadFailure }
@@ -29,10 +29,16 @@ export interface ProfileReadBoundary {
   root: string
   /** Every failed in-scope read, deduplicated by path and code. */
   failures: ProfileReadFailure[]
+  /**
+   * True when a read is in scope: inside the canonical root, with no directory link or
+   * nested checkout anywhere between the root and the path.
+   */
   contains(path: string): boolean
   isFile(path: string): boolean
   exists(path: string): boolean
   readText(path: string): ReadTextResult
+  /** Read a directory, refusing links and nested checkouts and recording failures. */
+  readDirectory(path: string): Dirent[] | null
   recordDirectoryFailure(path: string, error: unknown): void
 }
 
@@ -44,8 +50,16 @@ function hasGitEntry(path: string): boolean {
   }
 }
 
+/**
+ * Resolve a path with filesystem semantics, including `..` after a symlink.
+ *
+ * `resolve()` collapses `..` lexically before any link is resolved, so `/tmp/link/../x`
+ * becomes `/tmp/x` even when `link` points into a checkout. Walking leftwards from the
+ * path *as written* lets `realpath` apply the link before the `..`, then the missing
+ * suffix is appended to the canonical prefix.
+ */
 function physicalPath(path: string): string {
-  let current = resolve(path)
+  let current = isAbsolute(path) ? path : resolve(path)
   const trailing: string[] = []
   for (;;) {
     try {
@@ -53,8 +67,8 @@ function physicalPath(path: string): string {
       return trailing.length === 0 ? real : join(real, ...trailing.reverse())
     } catch {
       const parent = dirname(current)
-      if (parent === current) return resolve(path)
-      trailing.push(current.slice(parent.length).replace(/^[\\/]/, ''))
+      if (parent === current) return current
+      trailing.push(basename(current))
       current = parent
     }
   }
@@ -68,11 +82,12 @@ function within(root: string, candidate: string): boolean {
 }
 
 export function createProfileReadBoundary(root: string): ProfileReadBoundary {
+  const lexicalRoot = resolve(root)
   let canonicalRoot: string
   try {
-    canonicalRoot = realpathSync.native(root)
+    canonicalRoot = realpathSync.native(lexicalRoot)
   } catch {
-    canonicalRoot = resolve(root)
+    canonicalRoot = lexicalRoot
   }
   const failures: ProfileReadFailure[] = []
   const seen = new Set<string>()
@@ -93,49 +108,81 @@ export function createProfileReadBoundary(root: string): ProfileReadBoundary {
     failures.push({ path: display, code })
   }
 
+  /**
+   * A read is out of scope when the path escapes the canonical root, or when a component
+   * between the root and the target is a directory link/junction or a nested checkout
+   * (a directory holding a `.git` file or directory).
+   *
+   * The literal path is walked -- not its realpath -- because resolving a link first loses
+   * the fact that it was a link at all.
+   */
+  const blocked = (path: string): boolean => {
+    const literal = resolve(path)
+    if (!within(canonicalRoot, physicalPath(literal))) return true
+    const rel = relative(lexicalRoot, literal)
+    if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
+    let current = lexicalRoot
+    for (const segment of rel.split(sep)) {
+      current = join(current, segment)
+      let stat: ReturnType<typeof lstatSync>
+      try {
+        stat = lstatSync(current, { throwIfNoEntry: false })
+      } catch {
+        return true
+      }
+      if (stat === undefined) return false
+      if (stat.isSymbolicLink()) return true
+      if (current !== lexicalRoot && stat.isDirectory() && hasGitEntry(current)) return true
+    }
+    return false
+  }
+
   return {
     root: canonicalRoot,
     failures,
     contains(path: string): boolean {
-      return within(canonicalRoot, physicalPath(path))
+      return !blocked(path)
     },
     isFile(path: string): boolean {
-      const absolute = physicalPath(path)
-      if (!within(canonicalRoot, absolute)) return false
+      if (blocked(path)) return false
       try {
-        return statSync(absolute).isFile()
+        return statSync(resolve(path)).isFile()
       } catch {
         return false
       }
     },
     exists(path: string): boolean {
-      const absolute = physicalPath(path)
-      if (!within(canonicalRoot, absolute)) return false
+      if (blocked(path)) return false
       try {
-        return lstatSync(absolute, { throwIfNoEntry: false }) !== undefined
+        return lstatSync(resolve(path), { throwIfNoEntry: false }) !== undefined
       } catch {
         return false
       }
     },
     readText(path: string): ReadTextResult {
-      let absolute: string
+      if (blocked(path)) return { text: null, bytes: 0 }
+      const literal = resolve(path)
       try {
-        absolute = realpathSync.native(path)
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code
-        if (code !== 'ENOENT' && code !== 'ENOTDIR') record(path, err, false)
-        return { text: null, bytes: 0 }
-      }
-      if (!within(canonicalRoot, absolute)) return { text: null, bytes: 0 }
-      try {
-        const stat = statSync(absolute)
+        const stat = statSync(literal)
         if (!stat.isFile()) return { text: null, bytes: 0 }
-        const text = readFileSync(absolute, 'utf8')
+        const text = readFileSync(literal, 'utf8')
         if (text.includes('\0')) return { text: null, bytes: 0 }
         return { text, bytes: Buffer.byteLength(text) }
       } catch (err) {
-        record(path, err, false)
+        const code = (err as NodeJS.ErrnoException).code
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') record(literal, err, false)
         return { text: null, bytes: 0 }
+      }
+    },
+    readDirectory(path: string): Dirent[] | null {
+      if (blocked(path)) return null
+      const literal = resolve(path)
+      try {
+        return readdirSync(literal, { withFileTypes: true })
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') record(literal, err, true)
+        return null
       }
     },
     recordDirectoryFailure(path: string, error: unknown): void {
