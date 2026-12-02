@@ -39,6 +39,24 @@ function originFor(repo: string): string {
   return `https://github.com/tecruz/${repo}`
 }
 
+/**
+ * A valid main worktree whose metadata lives outside the checkout, created with
+ * `git init --separate-git-dir`. Its `.git` is a gitfile, its absolute git dir is the
+ * metadata directory, and its common dir is that same metadata directory -- so a
+ * main-worktree check must not assume the common dir is named `.git`.
+ */
+function makeSeparateGitDirRepo(directory: string, metadata: string, origin: string | null): string {
+  mkdirSync(directory, { recursive: true })
+  git(directory, 'init', '--initial-branch=main', '--separate-git-dir', metadata)
+  git(directory, 'config', 'user.email', 'test@example.com')
+  git(directory, 'config', 'user.name', 'Test')
+  writeFileSync(join(directory, 'README.md'), '# fixture\n', 'utf8')
+  git(directory, 'add', '.')
+  git(directory, 'commit', '-m', 'init')
+  if (origin !== null) git(directory, 'remote', 'add', 'origin', origin)
+  return directory
+}
+
 function byName(results: readonly OfficeSlotValidation[], name: OfficeSlotName): OfficeSlotValidation {
   const found = results.find((result) => result.name === name)
   assert.ok(found, `missing validation for ${name}`)
@@ -206,6 +224,57 @@ describe('office slots', () => {
     const anvil = byName(results, 'anvil')
     assert.equal(anvil.status, 'unavailable')
     assert.match(anvil.reason ?? '', /linked worktree/)
+    assert.equal(anvil.canonicalRoot, null)
+    assert.deepEqual(await sourceCallsFor(results), [])
+  })
+
+  test('separate-git-dir main worktree validates when its origin matches', async () => {
+    const root = temp('anvil-office-separate-root-')
+    const metadataParent = temp('anvil-office-separate-meta-')
+    const metadata = join(metadataParent, 'repo.git')
+    const checkout = makeSeparateGitDirRepo(join(root, 'anvil'), metadata, originFor('anvil'))
+
+    const canonicalMetadata = realpathSync.native(metadata)
+    assert.equal(realpathSync.native(git(checkout, 'rev-parse', '--absolute-git-dir').trim()), canonicalMetadata)
+    assert.equal(
+      realpathSync.native(git(checkout, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim()),
+      canonicalMetadata,
+    )
+
+    const manager = createOfficeSlotManager()
+    const results = await manager.validate({ roots: { anvil: checkout }, youthAcademy: [] })
+    const anvil = byName(results, 'anvil')
+    assert.equal(anvil.status, 'validated', anvil.reason ?? undefined)
+    assert.equal(anvil.canonicalRoot, realpathSync.native(checkout))
+    assert.equal(anvil.pinnedRoot, realpathSync.native(checkout))
+  })
+
+  test('linked worktree of a separate-git-dir main worktree stays unavailable', async () => {
+    const root = temp('anvil-office-separate-linked-')
+    const metadataParent = temp('anvil-office-separate-linked-meta-')
+    const checkout = makeSeparateGitDirRepo(join(root, 'anvil'), join(metadataParent, 'repo.git'), originFor('anvil'))
+    const linked = join(root, 'linked worktree')
+    git(checkout, 'worktree', 'add', '-b', 'linked-slot', linked)
+
+    const manager = createOfficeSlotManager()
+    const results = await manager.validate({ roots: { anvil: linked }, youthAcademy: [] })
+    const anvil = byName(results, 'anvil')
+    assert.equal(anvil.status, 'unavailable')
+    assert.match(anvil.reason ?? '', /linked worktree/)
+    assert.equal(anvil.canonicalRoot, null)
+    assert.deepEqual(await sourceCallsFor(results), [])
+  })
+
+  test('bare repository stays unavailable because it has no work tree', async () => {
+    const root = temp('anvil-office-bare-')
+    const bare = join(root, 'anvil.git')
+    execFileSync('git', ['init', '--bare', bare], { encoding: 'utf8', stdio: 'pipe' })
+
+    const manager = createOfficeSlotManager()
+    const results = await manager.validate({ roots: { anvil: bare }, youthAcademy: [] })
+    const anvil = byName(results, 'anvil')
+    assert.equal(anvil.status, 'unavailable')
+    assert.match(anvil.reason ?? '', /not a Git checkout/)
     assert.equal(anvil.canonicalRoot, null)
     assert.deepEqual(await sourceCallsFor(results), [])
   })

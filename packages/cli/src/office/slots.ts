@@ -14,7 +14,6 @@
  */
 
 import { lstatSync, realpathSync } from 'node:fs'
-import { basename, dirname } from 'node:path'
 import type { OfficeSlotName, OfficeSlotValidation } from '@anvil/dashboard'
 import { OFFICE_SLOT_NAMES } from '@anvil/dashboard'
 import { type GitRunner, git, normalizeGitPath, type RunResult, readOnlyGitEnv } from '@anvil/git'
@@ -236,8 +235,11 @@ export function createOfficeSlotManager(options: CreateOfficeSlotManagerOptions 
     const gitDir = normalizeGitPath(gitDirResult.stdout)
 
     // A linked worktree has its own absolute git dir but shares the main repository's common
-    // dir. It is explicitly unavailable; it is never redirected to the main worktree root.
-    if (!sameCanonicalPath(commonDir, gitDir)) {
+    // dir. A main worktree -- including one created with `git init --separate-git-dir` -- has
+    // a git dir equal to its common dir. Comparing the two physical directories is the whole
+    // test: never derive the root from the common dir's basename or parent, because a
+    // separate metadata directory need not be named `.git` or sit inside the worktree.
+    if (!sameCanonicalPath(gitDir, commonDir)) {
       return unavailable(
         name,
         configuredRoot,
@@ -247,6 +249,8 @@ export function createOfficeSlotManager(options: CreateOfficeSlotManagerOptions 
       )
     }
 
+    // For a main worktree the canonical top level Git reports *is* the main worktree root.
+    // It must still equal the canonical configured root or the existing pin.
     if (!sameCanonicalPath(topLevel, canonical)) {
       return identityMismatch(
         name,
@@ -254,26 +258,6 @@ export function createOfficeSlotManager(options: CreateOfficeSlotManagerOptions 
         pin,
         youthAcademy,
         `identity mismatch: Git top level ${topLevel} does not match the configured root`,
-      )
-    }
-
-    const mainRoot = basename(commonDir) === '.git' ? dirname(commonDir) : null
-    if (mainRoot === null) {
-      return unavailable(
-        name,
-        configuredRoot,
-        pin,
-        youthAcademy,
-        'the main worktree root could not be derived from the common Git directory',
-      )
-    }
-    if (!sameCanonicalPath(mainRoot, canonical)) {
-      return identityMismatch(
-        name,
-        configuredRoot,
-        pin,
-        youthAcademy,
-        `identity mismatch: main worktree root ${mainRoot} does not match the configured root`,
       )
     }
 
