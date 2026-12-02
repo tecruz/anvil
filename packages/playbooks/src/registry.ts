@@ -34,6 +34,11 @@ export interface LoadPlaybooksOptions {
    * its own, because the caller reports the guidance-boundary notice.
    */
   allowDirectory?: (directory: string) => boolean
+  /**
+   * Office-only boundary for a playbook file candidate. When omitted, `allowDirectory` is
+   * used so existing callers still report a linked file without changing their options.
+   */
+  allowFile?: (file: string) => boolean
 }
 
 const playbookId = (file: string): string => file.replace(/\.ya?ml$/, '')
@@ -99,7 +104,7 @@ export function loadPlaybooks(env: NodeJS.ProcessEnv = process.env, options: Loa
 
   const configuredDirs = hasOverride ? [userDir, override as string] : [userDir]
   const dirs = configuredDirs.filter(allowed)
-  return mergeWithBuiltins(dirs, new Set(dirs.filter((d) => d !== userDir)))
+  return mergeWithBuiltins(dirs, new Set(dirs.filter((d) => d !== userDir)), options)
 }
 
 /** Load playbooks from a directory of YAML files, merged over the built-ins. */
@@ -113,10 +118,15 @@ export function loadPlaybooksFromDirectory(dir: string): LoadResult {
  * `warnAbout` names the directories whose absence or emptiness is worth reporting, which
  * is every explicitly configured one and not the default home directory.
  */
-function mergeWithBuiltins(dirs: readonly string[], warnAbout: ReadonlySet<string>): LoadResult {
+function mergeWithBuiltins(
+  dirs: readonly string[],
+  warnAbout: ReadonlySet<string>,
+  options: LoadPlaybooksOptions = {},
+): LoadResult {
   const builtins = loadBuiltins()
   const byId = new Map<string, Playbook>(builtins.playbooks.map((p) => [p.id, p]))
   const warnings = [...builtins.warnings]
+  const allowFile = options.allowFile ?? options.allowDirectory
 
   for (const dir of dirs) {
     if (!existsSync(dir)) {
@@ -125,7 +135,15 @@ function mergeWithBuiltins(dirs: readonly string[], warnAbout: ReadonlySet<strin
     }
     const files = new Map<string, string>()
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isFile() || !/\.ya?ml$/.test(entry.name)) continue
+      if (!/\.ya?ml$/.test(entry.name)) continue
+      // A linked playbook file is skipped by the ordinary-file check below. In portfolio
+      // mode the policy sees the candidate first so a link into a checkout is reported;
+      // the loader itself does not follow or read it.
+      if (entry.isSymbolicLink()) {
+        if (allowFile !== undefined) allowFile(join(dir, entry.name))
+        continue
+      }
+      if (!entry.isFile()) continue
       const path = join(dir, entry.name)
       files.set(path, readFileSync(path, 'utf8'))
     }

@@ -84,8 +84,10 @@ describe('portfolio worktree status', () => {
   })
 
   test('filter override arguments neutralize every configured filter attribute', () => {
-    const args = filterOverrideArgs(['filter.demo.clean', 'filter.demo.required', 'filter.with.dot.process'])
-    assert.deepEqual(args, [
+    const result = filterOverrideArgs('filter.demo.clean\0filter.demo.required\0filter.with.dot.process\0')
+    assert.equal(result.ok, true, result.ok ? '' : result.reason)
+    if (!result.ok) return
+    assert.deepEqual(result.args, [
       '-c',
       'filter.demo.clean=',
       '-c',
@@ -103,6 +105,95 @@ describe('portfolio worktree status', () => {
       '-c',
       'filter.with.dot.required=false',
     ])
+  })
+
+  test('an unrepresentable filter driver name fails closed instead of building a bad -c', () => {
+    const result = filterOverrideArgs('filter.foo=bar.clean\0filter.demo.clean\0')
+    assert.equal(result.ok, false)
+    if (result.ok) return
+    assert.match(result.reason, /filter name.*cannot be represented|represented safely/i)
+  })
+
+  test('malformed or unterminated filter output fails closed', () => {
+    for (const output of ['filter.demo.clean', 'filter.demo.clean\0\0', 'not-a-filter.clean\0']) {
+      const result = filterOverrideArgs(output)
+      assert.equal(result.ok, false, output)
+      if (result.ok) continue
+      assert.match(result.reason, /parse configured Git filter names/i)
+    }
+  })
+
+  test('a filter driver name containing = makes status unknown and never runs it', async () => {
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(env.HOME as string, 'filter-equals-repo'))
+    writeFileSync(join(repo, 'tracked.txt'), 'unchanged\n', 'utf8')
+    writeFileSync(join(repo, '.gitattributes'), 'tracked.txt filter=foo=bar\n', 'utf8')
+    const script = join(repo, 'filter.cjs')
+    writeFileSync(
+      script,
+      "const fs=require('node:fs');fs.writeFileSync('FILTER-RAN','bad');process.stdout.write(fs.readFileSync(0));",
+      'utf8',
+    )
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-m', 'filter fixture')
+    // Configure only after committing: Git parses `filter.foo=bar.clean` as a subsection
+    // named `foo=bar`, which cannot be expressed safely as one `-c key=value` argument.
+    git(repo, 'config', 'filter.foo=bar.clean', `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`)
+    git(repo, 'config', 'filter.foo=bar.required', 'true')
+    utimesSync(join(repo, 'tracked.txt'), new Date('2020-01-01'), new Date('2020-01-01'))
+
+    let statusInvoked = false
+    const runner: GitRunner = async (args, options) => {
+      if (args.includes('status')) statusInvoked = true
+      return runGit(args, options)
+    }
+    const status = await worktreeStatus(repo, runner, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, false)
+    assert.match(status.statusReadError ?? '', /filter name.*represented safely/i)
+    assert.deepEqual(status.changes, [])
+    assert.equal(statusInvoked, false, 'status must not run with an incomplete filter guard')
+    assert.equal(existsSync(join(repo, 'FILTER-RAN')), false)
+  })
+
+  test('a filter driver name containing dots is neutralized and never runs', async () => {
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(env.HOME as string, 'filter-dots-repo'))
+    writeFileSync(join(repo, 'tracked.txt'), 'unchanged\n', 'utf8')
+    writeFileSync(join(repo, '.gitattributes'), 'tracked.txt filter=with.dot\n', 'utf8')
+    const script = join(repo, 'filter.cjs')
+    writeFileSync(
+      script,
+      "const fs=require('node:fs');fs.writeFileSync('FILTER-RAN','bad');process.stdout.write(fs.readFileSync(0));",
+      'utf8',
+    )
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-m', 'filter fixture')
+    git(repo, 'config', 'filter.with.dot.clean', `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`)
+    git(repo, 'config', 'filter.with.dot.required', 'true')
+    utimesSync(join(repo, 'tracked.txt'), new Date('2020-01-01'), new Date('2020-01-01'))
+
+    const status = await worktreeStatus(repo, undefined, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, true, status.statusReadError ?? '')
+    assert.equal(status.changes.length, 0)
+    assert.equal(existsSync(join(repo, 'FILTER-RAN')), false)
+  })
+
+  test('unterminated filter output makes status unknown and is not read', async () => {
+    const { env } = isolated()
+    const repo = join(env.HOME as string, 'malformed-filter-repo')
+    mkdirSync(repo, { recursive: true })
+    let statusInvoked = false
+    const runner: GitRunner = async (args, options) => {
+      if (args.includes('--get-regexp')) return { stdout: 'filter.demo.clean', stderr: '', exitCode: 0 }
+      if (args.includes('status')) statusInvoked = true
+      return git(args, options)
+    }
+
+    const status = await worktreeStatus(repo, runner, { portfolioRead: true, env })
+    assert.equal(status.statusReadOk, false)
+    assert.match(status.statusReadError ?? '', /parse configured Git filter names/i)
+    assert.deepEqual(status.changes, [])
+    assert.equal(statusInvoked, false)
   })
 
   test('split-index detection reports a warning as unknown, not active or clear', async () => {

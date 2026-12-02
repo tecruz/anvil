@@ -576,6 +576,26 @@ describe('anvil setup', () => {
     assert.equal(existsSync(join(root, 'FILTER-RAN')), false)
   })
 
+  test('a filter driver name that cannot be represented as -c leaves state unknown', () => {
+    const root = repo()
+    writeFileSync(join(root, 'tracked.txt'), 'unchanged\n')
+    writeFileSync(join(root, '.gitattributes'), 'tracked.txt filter=foo=bar\n')
+    const script = join(root, 'filter.cjs')
+    writeFileSync(
+      script,
+      "const fs=require('node:fs');fs.writeFileSync('FILTER-RAN','bad');process.stdout.write(fs.readFileSync(0));",
+    )
+    commit(root)
+    // `filter.foo=bar.clean` is a valid Git key, but the name cannot be embedded in one
+    // `-c key=value` argument. The snapshot must stay unknown rather than run status with
+    // the real driver still active.
+    git(root, 'config', 'filter.foo=bar.clean', `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`)
+    git(root, 'config', 'filter.foo=bar.required', 'true')
+    utimesSync(join(root, 'tracked.txt'), new Date('2020-01-01'), new Date('2020-01-01'))
+    assert.equal(proposal(root).repository.worktree, 'unknown')
+    assert.equal(existsSync(join(root, 'FILTER-RAN')), false)
+  })
+
   test('a submodule makes repository state unknown without recursive helper execution', () => {
     const root = repo()
     const head = git(root, 'rev-parse', 'HEAD').trim()

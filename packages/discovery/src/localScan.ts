@@ -185,8 +185,15 @@ export function scanLocalSkills(options: LocalScanOptions = {}): LocalSkill[] {
       continue
     }
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue
       const skillFile = join(root, entry.name, 'SKILL.md')
+      if (!entry.isDirectory()) {
+        // A directory link is skipped by the type check above, but in portfolio mode the
+        // guidance policy still has to see the candidate: a link resolving into a checkout
+        // would otherwise disappear without the boundary notice. The policy resolves the
+        // target to decide; the scan itself does not follow or read the link.
+        if (entry.isSymbolicLink() && options.allowPath !== undefined) options.allowPath(skillFile)
+        continue
+      }
       if (options.allowPath !== undefined && !options.allowPath(skillFile)) continue
       if (!existsSync(skillFile)) continue
       let text: string

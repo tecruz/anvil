@@ -95,12 +95,19 @@ export async function repositoryState(root: string, run: typeof git = git): Prom
   // A warning during the promisor probe leaves configuration partly unread, so the
   // snapshot cannot be called clean even when every later command succeeds.
   if (!promisor.complete) return state
-  if ((filters.exitCode !== 0 && filters.exitCode !== 1) || filters.stderr.trim() !== '') return state
+  // An exit of 1 is only "no configured filters" when no names were printed. Any other
+  // non-zero exit, or a warning, leaves the configuration partly unread.
+  const filtersComplete = filters.exitCode === 0 || (filters.exitCode === 1 && filters.stdout.trim() === '')
+  if (!filtersComplete || filters.stderr.trim() !== '') return state
   // Do not run status or read the index when a split index would be rewritten on read.
   // Active and unknown both refuse, exactly as the previous boolean probe did.
   if (split.state !== 'clear') return state
-  // Filter keys are validated by the shared helper; they are names, not commands.
-  options.push(...filterOverrideArgs(filters.stdout.split('\0').filter(Boolean)))
+  // Filter keys are validated by the shared helper; they are names, not commands. A name
+  // that cannot be represented as `-c key=value` leaves the real driver active, so the
+  // snapshot stays unknown rather than reading status with an incomplete guard.
+  const overrides = filterOverrideArgs(filters.exitCode === 0 ? filters.stdout : '')
+  if (!overrides.ok) return state
+  options.push(...overrides.args)
   // One index read supplies both mode (gitlinks, 160000) and the -v flag column.
   const index = await call(['ls-files', '--stage', '-v', '-z'])
   if (!succeeded(index)) return state

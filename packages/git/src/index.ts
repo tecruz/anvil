@@ -717,19 +717,72 @@ export async function splitIndexActive(
   }
 }
 
+/** A validated set of filter overrides, or why the configuration cannot be overridden safely. */
+export type FilterOverrideResult = { ok: true; args: string[] } | { ok: false; reason: string }
+
+const FILTER_OUTPUT_UNKNOWN_REASON = 'could not parse configured Git filter names; refusing to read status'
+const FILTER_NAME_UNSAFE_REASON =
+  'a configured Git filter name cannot be represented safely in -c; refusing to read status'
+
 /**
- * Overrides for every configured filter driver, from `config --name-only` output.
+ * Overrides for every configured filter driver, from NUL-delimited `config --name-only` output.
  *
  * Names only: the configured command may contain credentials and is never copied out. A
  * filter can be invoked by `status` even when it is marked optional, so every attribute
  * that could run a helper is neutralised and `required` is cleared.
+ *
+ * The output is validated before any override is built. `-c key=value` splits on `=`, so a
+ * legal subsection such as `foo=bar` cannot be written as `filter.foo=bar.clean=` without
+ * becoming a different key; such a name is rejected instead of leaving the real driver
+ * active. A subsection may contain dots, so the driver name is everything between the first
+ * `filter.` and the *last* dot. Any malformed or unterminated record is rejected too.
+ *
+ * The array overload is kept for callers that already split the output; it performs the same
+ * name validation but cannot check NUL termination. Production readers pass the raw output.
  */
-export function filterOverrideArgs(configNames: readonly string[]): string[] {
-  const names = new Set<string>()
-  for (const key of configNames) {
-    const match = /^filter\.(.+)\.(?:clean|smudge|process|required)$/.exec(key)
-    if (match !== null) names.add(match[1] as string)
+export function filterOverrideArgs(configOutput: string): FilterOverrideResult
+/** @deprecated Pass the raw NUL-delimited output so termination is validated too. */
+export function filterOverrideArgs(configNames: readonly string[]): string[]
+export function filterOverrideArgs(input: string | readonly string[]): FilterOverrideResult | string[] {
+  if (typeof input !== 'string') {
+    const parsed = validatedFilterOverrideArgs(input.map((name) => `${name}\0`).join(''))
+    if (!parsed.ok) throw new Error(parsed.reason)
+    return parsed.args
   }
+  return validatedFilterOverrideArgs(input)
+}
+
+function validatedFilterOverrideArgs(configOutput: string): FilterOverrideResult {
+  const records: string[] = []
+  if (configOutput !== '') {
+    // `--null` terminates every record with NUL. Without the final terminator the tail may
+    // be truncated, so it cannot prove which filter names are configured.
+    if (!configOutput.endsWith('\0')) return { ok: false, reason: FILTER_OUTPUT_UNKNOWN_REASON }
+    records.push(...configOutput.slice(0, -1).split('\0'))
+  }
+
+  const names = new Set<string>()
+  for (const record of records) {
+    if (record === '' || !record.startsWith('filter.')) {
+      return { ok: false, reason: FILTER_OUTPUT_UNKNOWN_REASON }
+    }
+    const rest = record.slice('filter.'.length)
+    const lastDot = rest.lastIndexOf('.')
+    if (lastDot <= 0 || lastDot === rest.length - 1) {
+      return { ok: false, reason: FILTER_OUTPUT_UNKNOWN_REASON }
+    }
+    const name = rest.slice(0, lastDot)
+    // An empty name cannot be overridden; `=` changes the meaning of the whole -c
+    // argument; NUL or a line break cannot appear in one argument at all.
+    if (name === '' || name.includes('=') || name.includes('\0') || name.includes('\n') || name.includes('\r')) {
+      return { ok: false, reason: FILTER_NAME_UNSAFE_REASON }
+    }
+    const variable = rest.slice(lastDot + 1)
+    if (variable === 'clean' || variable === 'smudge' || variable === 'process' || variable === 'required') {
+      names.add(name)
+    }
+  }
+
   const args: string[] = []
   for (const name of names) {
     args.push(
@@ -743,7 +796,7 @@ export function filterOverrideArgs(configNames: readonly string[]): string[] {
       `filter.${name}.required=false`,
     )
   }
-  return args
+  return { ok: true, args }
 }
 
 export interface WorktreeStatusOptions {
@@ -851,7 +904,8 @@ export async function worktreeStatus(
           `could not verify configured Git filters (exit ${filters.exitCode}); refusing to read status`,
       )
     }
-    const filterNames = filters.exitCode === 0 ? filters.stdout.split('\0').filter((name) => name !== '') : []
+    const overrides = filterOverrideArgs(filters.exitCode === 0 ? filters.stdout : '')
+    if (!overrides.ok) return unknownWorktreeStatus(overrides.reason)
 
     const guardedCall = async (args: string[]): Promise<RunResult> => run([...base, ...args], optionsWithEnv)
     let split: SplitIndexProbe
@@ -864,7 +918,6 @@ export async function worktreeStatus(
       return unknownWorktreeStatus(split.reason ?? SPLIT_INDEX_UNKNOWN_REASON)
     }
 
-    const overrides = filterOverrideArgs(filterNames)
     call = (args: string[]) =>
       run(
         [
@@ -875,7 +928,7 @@ export async function worktreeStatus(
           'core.fsmonitor=false',
           '-c',
           'core.untrackedCache=false',
-          ...overrides,
+          ...overrides.args,
           ...args,
         ],
         optionsWithEnv,

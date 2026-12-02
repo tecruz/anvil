@@ -208,6 +208,35 @@ describe('office portfolio Git reads', () => {
     }
   })
 
+  test('a filter driver name containing = makes office status unknown without running it', () => {
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(temp('anvil-office-filter-equals-'), 'repo'))
+    writeFileSync(join(repo, 'tracked.txt'), 'unchanged\n', 'utf8')
+    writeFileSync(join(repo, '.gitattributes'), 'tracked.txt filter=foo=bar\n', 'utf8')
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-m', 'filter fixture')
+
+    const script = join(repo, 'filter.cjs')
+    writeFileSync(
+      script,
+      "const fs=require('node:fs');fs.writeFileSync('FILTER-RAN','bad');process.stdout.write(fs.readFileSync(0));",
+      'utf8',
+    )
+    // A valid Git subsection containing `=` cannot be written as one `-c key=value`
+    // argument, so the status probe must refuse rather than leave the real driver active.
+    git(repo, 'config', 'filter.foo=bar.clean', `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`)
+    git(repo, 'config', 'filter.foo=bar.required', 'true')
+    utimesSync(join(repo, 'tracked.txt'), new Date('2020-01-01'), new Date('2020-01-01'))
+    writeClaim(repo, repo)
+
+    const json = jsonOf(run(repo, ['crew', 'status', '--json'], portfolioEnv(withoutGuidanceOverrides(env))))
+    const member = ((json.data?.crew ?? []) as Array<Record<string, unknown>>)[0]
+    assert.equal(member?.statusReadOk, false)
+    assert.equal(typeof member?.statusReason, 'string')
+    assert.notEqual(member?.statusReason, '')
+    assert.equal(existsSync(join(repo, 'FILTER-RAN')), false)
+  })
+
   test('office reads do not execute a configured fsmonitor hook', () => {
     const { env, git } = isolated()
     const repo = makeRepo(git, join(temp('anvil-office-fsmonitor-'), 'repo'))
@@ -525,6 +554,82 @@ describe('office global guidance boundary', () => {
       suggestions.some((suggestion) => JSON.stringify(suggestion).includes('boundary-linked')),
       false,
       'the linked skill must not contribute guidance',
+    )
+  })
+
+  test('a skill directory link into a checkout is reported and not read', (t) => {
+    const { env, git } = isolated()
+    const root = temp('anvil-office-skill-dir-link-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    writeFileSync(join(repo, 'boundary-probe.txt'), 'fixture\n', 'utf8')
+
+    const safeDir = join(root, 'safe-playbooks')
+    mkdirSync(safeDir)
+    writeFileSync(join(safeDir, 'boundary-probe.yaml'), playbookYaml('boundary-probe'), 'utf8')
+
+    // The skill directory lives in the checkout; only a link to it sits in the skill root.
+    writeSkill(join(repo, 'linked-skills'), 'boundary-dir-linked', 'boundary probe')
+    const skillRoot = join(env.HOME as string, '.agents', 'skills')
+    mkdirSync(skillRoot, { recursive: true })
+    try {
+      symlinkSync(
+        join(repo, 'linked-skills', 'boundary-dir-linked'),
+        join(skillRoot, 'boundary-dir-linked'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      )
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+
+    const marked = { ...portfolioEnv(withoutGuidanceOverrides(env)), ANVIL_PLAYBOOKS: safeDir }
+    const plan = jsonOf(run(repo, ['plan', '--offline', '--json'], marked))
+    const warnings = (plan.data?.warnings ?? []) as string[]
+    assert.ok(
+      warnings.some((warning) =>
+        /Global guidance ignored: skill file 'boundary-dir-linked' .*Git checkout or worktree/.test(warning),
+      ),
+      JSON.stringify(warnings),
+    )
+    const suggestions = (plan.data?.suggestions ?? []) as Array<Record<string, unknown>>
+    assert.equal(
+      suggestions.some((suggestion) => JSON.stringify(suggestion).includes('boundary-dir-linked')),
+      false,
+      'the linked skill must not contribute guidance',
+    )
+  })
+
+  test('a playbook YAML link into a checkout is reported and not read', (t) => {
+    const { env, git } = isolated()
+    const root = temp('anvil-office-playbook-link-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    writeFileSync(join(repo, 'boundary-probe.txt'), 'fixture\n', 'utf8')
+
+    const target = join(repo, 'boundary-probe.yaml')
+    writeFileSync(target, playbookYaml('boundary-probe'), 'utf8')
+    const safeDir = join(root, 'safe-playbooks')
+    mkdirSync(safeDir)
+    try {
+      symlinkSync(target, join(safeDir, 'boundary-probe.yaml'), 'file')
+    } catch {
+      t.skip('file links are not available on this host')
+      return
+    }
+
+    const marked = { ...portfolioEnv(withoutGuidanceOverrides(env)), ANVIL_PLAYBOOKS: safeDir }
+    const plan = jsonOf(run(repo, ['plan', '--offline', '--json'], marked))
+    const warnings = (plan.data?.warnings ?? []) as string[]
+    assert.ok(
+      warnings.some((warning) =>
+        /Global guidance ignored: playbook file 'boundary-probe\.yaml' .*Git checkout or worktree/.test(warning),
+      ),
+      JSON.stringify(warnings),
+    )
+    const playbooks = (plan.data?.playbooks ?? []) as Array<{ id?: string }>
+    assert.equal(
+      playbooks.some((playbook) => playbook.id === 'boundary-probe'),
+      false,
+      'the linked playbook must not be loaded',
     )
   })
 })
