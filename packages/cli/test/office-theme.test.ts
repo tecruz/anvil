@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { crc32 } from 'node:zlib'
 import { OFFICE_THEME_MAX_JSON_BYTES, OFFICE_THEME_MAX_PNG_BYTES, OFFICE_THEME_MAX_SIDE } from '@anvil/dashboard'
-import { loadOfficeTheme, type OfficeThemeSelection } from '../src/office/theme.ts'
+import { loadOfficeTheme, type OfficeThemeSelection, officeThemeDirectory } from '../src/office/theme.ts'
 import { createOfficeGitFixture, type OfficeGitFixture } from './helpers/office-git.ts'
 
 const roots: string[] = []
@@ -147,6 +147,25 @@ describe('Office private theme selection', () => {
     const configHome = temp('anvil-office-theme-invalid-id-')
     const ids = ['', 'UPPER', 'with space', '-leading', 'a'.repeat(33), '../escape', 'a/b', 'a\\b', '.', 'a.b']
     for (const id of ids) {
+      const result = load(configHome, id)
+      assertDefault(result, 'Theme rejected: invalid theme id; using the default theme.')
+    }
+  })
+
+  test('the exported theme directory helper rejects traversal ids before joining', () => {
+    const configHome = temp('anvil-office-theme-directory-')
+    for (const id of ['../outside', '..', 'a/b', 'a\\b', '']) {
+      assert.throws(() => officeThemeDirectory(configHome, id), /invalid theme id/, id)
+    }
+    assert.equal(officeThemeDirectory(configHome, 'valid-id'), join(configHome, 'themes', 'valid-id'))
+  })
+
+  test('traversal ids are rejected by the loader with a sanitized notice and no reads', () => {
+    // A file where the config home should be means any attempted read fails with a
+    // different category. Only the id check can produce this notice.
+    const configHome = join(temp('anvil-office-theme-traversal-'), 'config-home-is-a-file')
+    writeFileSync(configHome, 'not a directory', 'utf8')
+    for (const id of ['../outside', '..', 'a/b', 'a\\b', '']) {
       const result = load(configHome, id)
       assertDefault(result, 'Theme rejected: invalid theme id; using the default theme.')
     }

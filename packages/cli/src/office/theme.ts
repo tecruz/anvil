@@ -261,8 +261,16 @@ export function loadOfficeTheme(options: LoadOfficeThemeOptions): OfficeThemeSel
   }
 }
 
-/** The directory a selected theme would live in. Exported for tests and later wiring. */
+/**
+ * The directory a selected theme would live in. Exported for tests and later wiring.
+ *
+ * The id is validated before it is joined so a traversal value such as `../outside` can
+ * never escape `themes/`, even by a caller that has not read `office.json` through the loader.
+ */
 export function officeThemeDirectory(configHome: string, themeId: string): string {
+  if (!OFFICE_THEME_ID.test(themeId)) {
+    throw new Error(`invalid theme id: ${JSON.stringify(themeId)}`)
+  }
   return join(resolve(configHome), 'themes', themeId)
 }
 

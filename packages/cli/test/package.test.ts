@@ -63,6 +63,76 @@ function allFiles(directory: string): string[] {
   return files
 }
 
+function writeSyntheticPrivateTheme(configHome: string): string[] {
+  const directory = join(configHome, 'themes', 'sentinel-theme')
+  mkdirSync(directory, { recursive: true })
+  const themeJson = join(directory, 'theme.json')
+  const officePng = join(directory, 'office.png')
+  writeFileSync(
+    themeJson,
+    JSON.stringify({
+      version: 1,
+      name: PRIVATE_THEME_SENTINEL,
+      labels: { presidency: PRIVATE_THEME_SENTINEL },
+    }),
+    'utf8',
+  )
+  // The payload need not decode: the point is that these exact bytes would be visible in a
+  // tarball that picked the fixture up.
+  writeFileSync(officePng, Buffer.concat([readFileSync(ATLAS_FILE), Buffer.from(PRIVATE_THEME_SENTINEL, 'utf8')]))
+  return [themeJson, officePng]
+}
+
+interface PrivateThemeFixture {
+  /** Environment for a pack/build that could read ANVIL_CONFIG_HOME or a user home. */
+  env: NodeJS.ProcessEnv
+  /** Every file written with the sentinel, so the fixture cannot silently go missing. */
+  files: string[]
+  cleanup: () => void
+}
+
+/**
+ * Build a synthetic private theme in every place a pack or build could plausibly read one:
+ * an explicit ANVIL_CONFIG_HOME, a temporary user home standing in for ~/.anvil, and a
+ * repository path outside both `files` allowlists. The real home directory is never touched.
+ * `npm pack` reads the repository rather than the environment, so the repo fixture keeps the
+ * sentinel scan honest even when the env-based copies are invisible to the pack step.
+ */
+function createPrivateThemeFixture(prefix: string): PrivateThemeFixture {
+  const root = tempDir(prefix)
+  const environmentHome = join(root, 'environment-config-home')
+  const userHome = join(root, 'user-home')
+  const repositoryFixture = mkdtempSync(join(CLI_DIR, '.private-theme-fixture-'))
+  temps.push(repositoryFixture)
+  const files = [
+    ...writeSyntheticPrivateTheme(environmentHome),
+    ...writeSyntheticPrivateTheme(join(userHome, '.anvil')),
+    ...writeSyntheticPrivateTheme(repositoryFixture),
+  ]
+  return {
+    env: {
+      ...process.env,
+      ANVIL_CONFIG_HOME: environmentHome,
+      HOME: userHome,
+      USERPROFILE: userHome,
+      npm_config_cache: join(root, 'npm-cache'),
+    },
+    files,
+    cleanup: () => {
+      rmSync(repositoryFixture, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
+    },
+  }
+}
+
+function assertFixtureWasWritten(fixture: PrivateThemeFixture): void {
+  const sentinel = Buffer.from(PRIVATE_THEME_SENTINEL, 'utf8')
+  assert.ok(fixture.files.length >= 6, 'the private-theme fixture should cover all three locations')
+  for (const file of fixture.files) {
+    assert.ok(readFileSync(file).includes(sentinel), `the fixture did not write the sentinel to ${file}`)
+  }
+}
+
 /**
  * Inspect the packed members, not the source tree: the default atlas must be in the bundle
  * as Base64, the README must carry the notice, and no private-theme fixture may ship.
@@ -469,55 +539,64 @@ describe('the packed tarball installs and runs', () => {
   test('the packed tarball contains only the allowlisted files', {
     timeout: 120_000,
   }, async () => {
-    const packDir = tempDir('anvil-pack-contents-')
-    const packed = await runProcess('npm', ['pack', '--pack-destination', packDir], { cwd: REPO_ROOT })
-    assert.equal(packed.exitCode, 0, `npm pack failed: ${packed.stderr}`)
+    const fixture = createPrivateThemeFixture('anvil-pack-private-theme-')
+    try {
+      assertFixtureWasWritten(fixture)
+      const packDir = tempDir('anvil-pack-contents-')
+      const packed = await runProcess('npm', ['pack', '--pack-destination', packDir], {
+        cwd: REPO_ROOT,
+        env: fixture.env,
+      })
+      assert.equal(packed.exitCode, 0, `npm pack failed: ${packed.stderr}`)
 
-    const tarball = join(packDir, `${String(ROOT_PKG.name)}-${String(ROOT_PKG.version)}.tgz`)
-    assert.ok(existsSync(tarball), `expected ${tarball} to exist`)
+      const tarball = join(packDir, `${String(ROOT_PKG.name)}-${String(ROOT_PKG.version)}.tgz`)
+      assert.ok(existsSync(tarball), `expected ${tarball} to exist`)
 
-    // List the tarball's contents. Every path must be inside the package root and match the
-    // `files` allowlist: the bundle, the licence, the README, and the manifest itself.
-    const listed = await runProcess('tar', ['tzf', tarball])
-    assert.equal(listed.exitCode, 0, `tar failed: ${listed.stderr}`)
+      // List the tarball's contents. Every path must be inside the package root and match the
+      // `files` allowlist: the bundle, the licence, the README, and the manifest itself.
+      const listed = await runProcess('tar', ['tzf', tarball])
+      assert.equal(listed.exitCode, 0, `tar failed: ${listed.stderr}`)
 
-    const allowed = new Set([
-      'package/',
-      'package/package.json',
-      'package/README.md',
-      'package/LICENSE',
-      'package/packages/cli/dist/cli.js',
-    ])
-    const paths = listed.stdout
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line !== '')
+      const allowed = new Set([
+        'package/',
+        'package/package.json',
+        'package/README.md',
+        'package/LICENSE',
+        'package/packages/cli/dist/cli.js',
+      ])
+      const paths = listed.stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line !== '')
 
-    for (const path of paths) {
-      assert.ok(
-        allowed.has(path) || path.startsWith('package/packages/cli/dist/'),
-        `tarball contains an unexpected path: ${path}`,
-      )
-    }
-
-    // No source, tests, fixtures, transcripts, credentials, or build-tool dependencies.
-    const forbidden = [
-      '/src/',
-      '/test/',
-      '/fixtures/',
-      '/eval-results/',
-      '/.anvil/',
-      'node_modules',
-      '.git',
-      '.tsbuildinfo',
-    ]
-    for (const path of paths) {
-      for (const bad of forbidden) {
-        assert.ok(!path.includes(bad), `tarball contains ${bad}: ${path}`)
+      for (const path of paths) {
+        assert.ok(
+          allowed.has(path) || path.startsWith('package/packages/cli/dist/'),
+          `tarball contains an unexpected path: ${path}`,
+        )
       }
-    }
 
-    await assertBundledTheme(tarball, 'package/packages/cli/dist/cli.js')
+      // No source, tests, fixtures, transcripts, credentials, or build-tool dependencies.
+      const forbidden = [
+        '/src/',
+        '/test/',
+        '/fixtures/',
+        '/eval-results/',
+        '/.anvil/',
+        'node_modules',
+        '.git',
+        '.tsbuildinfo',
+      ]
+      for (const path of paths) {
+        for (const bad of forbidden) {
+          assert.ok(!path.includes(bad), `tarball contains ${bad}: ${path}`)
+        }
+      }
+
+      await assertBundledTheme(tarball, 'package/packages/cli/dist/cli.js')
+    } finally {
+      fixture.cleanup()
+    }
   })
 })
 
@@ -894,11 +973,19 @@ describe('the registry tarball (ADR-0012)', () => {
       copyFileSync(join(REPO_ROOT, file), join(packageDir, file))
     }
 
-    const packed = await runProcess('npm', ['pack', '--pack-destination', packDir], { cwd: packageDir })
-    assert.equal(packed.exitCode, 0, `npm pack failed: ${packed.stderr}`)
-
     const tarball = join(packDir, tarballName())
-    assert.ok(existsSync(tarball), `expected ${tarball} to exist`)
+    const fixture = createPrivateThemeFixture('anvil-registry-private-theme-')
+    try {
+      assertFixtureWasWritten(fixture)
+      const packed = await runProcess('npm', ['pack', '--pack-destination', packDir], {
+        cwd: packageDir,
+        env: fixture.env,
+      })
+      assert.equal(packed.exitCode, 0, `npm pack failed: ${packed.stderr}`)
+      assert.ok(existsSync(tarball), `expected ${tarball} to exist`)
+    } finally {
+      fixture.cleanup()
+    }
     const paths = await listTarball(tarball)
 
     // ADR-0012's allowlist, and the four documents the release deliberately carries.

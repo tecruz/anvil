@@ -255,6 +255,22 @@ describe('Office theme manifest', () => {
     }
   })
 
+  test('rejects duplicate object keys, including escaped-equivalent spellings', () => {
+    const documents = [
+      '{"version":1,"version":1,"name":"Club","labels":{}}',
+      '{"version":1,"name":"Club","name":"Club","labels":{}}',
+      '{"version":1,"name":"Club","labels":{"medical":"A","medical":"B"}}',
+      '{"version":1,"name":"Club","labels":{"medical":"A","medic\\u0061l":"B"}}',
+    ]
+    for (const document of documents) {
+      assert.equal(
+        category(() => parseOfficeThemeDocument(Buffer.from(document, 'utf8'))),
+        'theme.json invalid',
+        document,
+      )
+    }
+  })
+
   test('rejects markup, controls, bidi, zero-width characters, BOM and whitespace padding', () => {
     const bad = [
       '',
@@ -297,6 +313,55 @@ describe('Office theme manifest', () => {
         'invalid label text',
       )
     }
+  })
+
+  test('rejects invisible and format characters that can hide or split display text', () => {
+    const bad = [
+      '\u00ad',
+      '\u034f',
+      '\u115f',
+      '\u1160',
+      '\u17b4',
+      '\u17b5',
+      '\u180e',
+      '\u2061',
+      '\u2062',
+      '\u2063',
+      '\u2064',
+      '\u206a',
+      '\u206b',
+      '\u206c',
+      '\u206d',
+      '\u206e',
+      '\u206f',
+      '\u3164',
+      '\uffa0',
+      '\ufff9',
+      '\ufffa',
+      '\ufffb',
+    ]
+    for (const char of bad) {
+      const value = `a${char}b`
+      const codePoint = char.codePointAt(0)?.toString(16) ?? 'unknown'
+      assert.equal(
+        category(() => parseOfficeThemeDocument(manifest({ name: value }))),
+        'invalid label text',
+        `name U+${codePoint}`,
+      )
+      assert.equal(
+        category(() => parseOfficeThemeDocument(manifest({ labels: { medical: value } }))),
+        'invalid label text',
+        `label U+${codePoint}`,
+      )
+    }
+  })
+
+  test('allows emoji variation selectors and subdivision flag tag characters', () => {
+    const name = '\u2764\ufe0f'
+    const subdivisionFlag = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}'
+    const parsed = parseOfficeThemeDocument(manifest({ name, labels: { medical: subdivisionFlag } }))
+    assert.equal(parsed.name, name)
+    assert.equal(parsed.labels.medical, subdivisionFlag)
   })
 
   test('rejects invalid UTF-8, malformed JSON and a document over 16 KiB', () => {

@@ -116,15 +116,80 @@ function isLabelKey(value: string): value is OfficeThemeLabelKey {
   return (OFFICE_THEME_LABEL_KEYS as readonly string[]).includes(value)
 }
 
+type JsonFrame = { kind: 'object'; keys: Set<string>; expectKey: boolean } | { kind: 'array' }
+
+/**
+ * Reject duplicate object keys at any depth.
+ *
+ * `JSON.parse` silently keeps the last value, which lets a manifest depend on member order
+ * in a way the author cannot see. This is a small RFC 8259 scanner over text that
+ * `JSON.parse` has already accepted: it only walks strings and object/array depth, and it
+ * decodes each key with `JSON.parse` so spellings such as `a` and `\u0061` compare equal.
+ * Values still come from `JSON.parse`, so valid unique-key input parses exactly as before.
+ */
+function assertNoDuplicateObjectKeys(text: string): void {
+  const stack: JsonFrame[] = []
+  let index = 0
+  while (index < text.length) {
+    const char = text.charCodeAt(index)
+    if (char === 0x22) {
+      // A JSON string. Find its closing quote without being fooled by an escaped quote.
+      const start = index
+      index++
+      while (index < text.length) {
+        const code = text.charCodeAt(index)
+        if (code === 0x5c) {
+          index += 2
+          continue
+        }
+        index++
+        if (code === 0x22) break
+      }
+      const frame = stack[stack.length - 1]
+      if (frame?.kind === 'object' && frame.expectKey) {
+        const key = JSON.parse(text.slice(start, index)) as string
+        if (frame.keys.has(key)) {
+          throw new OfficeThemeError('theme.json invalid', `duplicate object key "${key}"`)
+        }
+        frame.keys.add(key)
+        frame.expectKey = false
+      }
+      continue
+    }
+    if (char === 0x7b) {
+      stack.push({ kind: 'object', keys: new Set(), expectKey: true })
+      index++
+      continue
+    }
+    if (char === 0x5b) {
+      stack.push({ kind: 'array' })
+      index++
+      continue
+    }
+    if (char === 0x7d || char === 0x5d) {
+      stack.pop()
+      index++
+      continue
+    }
+    if (char === 0x2c) {
+      const frame = stack[stack.length - 1]
+      if (frame?.kind === 'object') frame.expectKey = true
+    }
+    index++
+  }
+}
+
 /**
  * Markup-like and invisible characters ADR-0029 rejects in display text.
  *
  * This covers `<` and `>`, C0/C1 controls (including tab and newline), the bidi controls
- * that can reorder text visually, zero-width characters, and a byte-order mark. Ordinary
- * ampersands, quotes, accents, other Unicode letters and emoji remain allowed.
+ * that can reorder text visually, zero-width and other format characters, fillers, and a
+ * byte-order mark. Ordinary ampersands, quotes, accents, other Unicode letters and emoji
+ * remain allowed; emoji variation selectors (U+FE0E, U+FE0F) and tag characters
+ * (U+E0020-U+E007F, used by subdivision flag emoji) are deliberately not forbidden.
  */
 const FORBIDDEN_DISPLAY_TEXT =
-  /[<>\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/u
+  /[<>\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufff9-\ufffb]|\u00ad|\u034f|\u061c|\u115f|\u1160|\u17b4|\u17b5|\u180e|\u3164|\ufeff|\uffa0/u
 
 /**
  * Validate one display string and return its NFC-normalised form.
@@ -187,6 +252,7 @@ export function parseOfficeThemeDocument(bytes: Uint8Array): OfficeThemeManifest
   } catch {
     throw new OfficeThemeError('theme.json invalid', 'theme.json must be valid JSON')
   }
+  assertNoDuplicateObjectKeys(text)
   if (!isRecord(value)) {
     throw new OfficeThemeError('theme.json invalid', 'theme.json must contain a JSON object')
   }
