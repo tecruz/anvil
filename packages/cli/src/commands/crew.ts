@@ -722,9 +722,9 @@ async function crewStatusFlow(
     let sessionStatus: 'present' | 'absent' | 'unavailable' = 'absent'
     let sessionReason: string | null = null
     if (portfolioRead) {
-      const canonical = st.canonicalWorktreePath
-      if (st.worktreeMembership === 'verified' && canonical !== null && canonical !== undefined) {
-        const read = readAgentSessionForPortfolio(canonical)
+      const identity = st.worktreeRootIdentity
+      if (st.worktreeMembership === 'verified' && identity !== null && identity !== undefined) {
+        const read = readAgentSessionForPortfolio(identity)
         session = read.session
         sessionStatus = read.status
         sessionReason = read.reason

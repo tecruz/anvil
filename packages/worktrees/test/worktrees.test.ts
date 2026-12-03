@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import {
+  type BigIntStats,
   chmodSync,
   constants,
   existsSync,
@@ -10,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -42,6 +44,7 @@ import { LocalTicketProvider, parseTicketFile, renderTicketFile } from '@anvil/p
 import { branchNameFor, parseRef, slugify, type Ticket } from '@anvil/tickets'
 import { AGENTS_OVERLAY, CONTEXT_FILE, renderAgentsOverlay, renderContextBundle } from '@anvil/tickets/context'
 import {
+  captureClaimWorktreeRootIdentity,
   claimRegistryOpenFlags,
   claimStatuses,
   claimTicket,
@@ -52,6 +55,7 @@ import {
   releaseClaim,
   updateClaims,
   verifyClaimWorktreeMembership,
+  verifyClaimWorktreeRootIdentity,
   verifyRegistryFile,
   writeClaims,
 } from '@anvil/worktrees'
@@ -1697,6 +1701,91 @@ describe('claim worktree membership', () => {
     }
   })
 
+  test('a prunable registration over a replacement repository never runs Git from that path', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    // Delete the worktree directory (not its registration) and put a different repository
+    // at the same path. On hosts that mark the stale registration prunable, membership must
+    // reject it before any Git command is run inside the replacement.
+    rmSync(worktree, { recursive: true, force: true })
+    mkdirSync(worktree)
+    git(worktree, 'init', '--initial-branch=main')
+    git(worktree, 'config', 'user.email', 'test@example.com')
+    git(worktree, 'config', 'user.name', 'Test')
+    writeFileSync(join(worktree, 'README.md'), '# replacement\n', 'utf8')
+    git(worktree, 'add', '.')
+    git(worktree, 'commit', '-m', 'replacement')
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+
+    const head = git(repo, 'rev-parse', 'HEAD').trim()
+    const listing = [
+      `worktree ${repo}\0HEAD ${head}\0branch refs/heads/main\0\0`,
+      `worktree ${worktree}\0HEAD ${head}\0branch refs/heads/feat/local-1\0prunable gitdir file points to non-existent location\0\0`,
+    ].join('')
+    const calls: Array<{ args: string[]; cwd?: string }> = []
+    const membershipRunner: GitRunner = async (args, options) => {
+      calls.push({ args, ...(options?.cwd === undefined ? {} : { cwd: options.cwd }) })
+      if (args.includes('worktree') && args.includes('list')) {
+        return { stdout: listing, stderr: '', exitCode: 0 }
+      }
+      return runGit(args, options)
+    }
+    let statusCalls = 0
+    const statusRunner: GitRunner = async (args, options) => {
+      statusCalls += 1
+      return runGit(args, options)
+    }
+
+    const [status] = await claimStatuses(repo, { portfolioRead: true, membershipRunner, statusRunner })
+    assert.equal(statusCalls, 0)
+    assert.equal(status?.worktreeMembership, 'unavailable')
+    assert.equal(status?.worktreeMembershipReason, 'claim worktree is not present')
+    assert.equal(status?.canonicalWorktreePath, null)
+    assert.ok(calls.length > 0)
+    assert.equal(
+      calls.every(
+        (call) =>
+          call.cwd !== undefined && !sameCanonicalPath(realpathSync.native(call.cwd), realpathSync.native(worktree)),
+      ),
+      true,
+      'the replacement path must never be used to resolve Git metadata',
+    )
+  })
+
+  test('a replacement repository at a stale registered path is unavailable', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    rmSync(worktree, { recursive: true, force: true })
+    mkdirSync(worktree)
+    git(worktree, 'init', '--initial-branch=main')
+    git(worktree, 'config', 'user.email', 'test@example.com')
+    git(worktree, 'config', 'user.name', 'Test')
+    writeFileSync(join(worktree, 'README.md'), '# replacement\n', 'utf8')
+    git(worktree, 'add', '.')
+    git(worktree, 'commit', '-m', 'replacement')
+
+    const result = await verifyClaimWorktreeMembership(repo, {
+      branch: 'feat/local-1',
+      worktreePath: worktree,
+    })
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /different Git repository/)
+    assert.equal(result.rootIdentity, null)
+  })
+
   test('a directory link to the registered worktree passes and uses its canonical target', async (t) => {
     if (!canCreateDirectoryLink()) {
       t.skip('directory links are not available on this host')
@@ -1730,7 +1819,18 @@ describe('claim worktree membership', () => {
       return
     }
     const short = (probe.stdout ?? '').trim()
-    if (short === '' || sameCanonicalPath(short, worktree)) {
+    if (short === '') {
+      t.skip('could not obtain an 8.3 short path on this host')
+      return
+    }
+    let canonicalShort: string
+    try {
+      canonicalShort = realpathSync.native(short)
+    } catch {
+      t.skip('could not resolve the 8.3 short path on this host')
+      return
+    }
+    if (sameCanonicalPath(canonicalShort, realpathSync.native(worktree))) {
       t.skip('8.3 short names are disabled on this host')
       return
     }
@@ -1888,6 +1988,66 @@ describe('claim worktree membership', () => {
     }
   })
 
+  test('a root replaced after verification is unavailable before the status probe', async (t) => {
+    const { repo, worktree } = repoWithWorktree()
+    const canonicalWorktree = realpathSync.native(worktree)
+    const probe = lstatSync(canonicalWorktree, { throwIfNoEntry: false, bigint: true })
+    if (probe === undefined || probe.ino === 0n) {
+      t.skip('this host does not expose a stable inode')
+      return
+    }
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+
+    let rootChecks = 0
+    const swappedInode = (stat: BigIntStats): BigIntStats =>
+      new Proxy(stat, {
+        get(target, property, receiver) {
+          if (property === 'ino') return target.ino + 1n
+          return Reflect.get(target, property, receiver)
+        },
+      })
+    const membershipRootLstat = (path: string): BigIntStats | undefined => {
+      const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
+      if (stat === undefined || !sameCanonicalPath(path, canonicalWorktree)) return stat
+      rootChecks += 1
+      // Capture and the verifier's closing check are the first two probes. Everything after
+      // that sees a different directory at the same canonical path.
+      return rootChecks <= 2 ? stat : swappedInode(stat)
+    }
+    let statusCalls = 0
+    const statusRunner: GitRunner = async (args, options) => {
+      statusCalls += 1
+      return runGit(args, options)
+    }
+
+    const [status] = await claimStatuses(repo, {
+      portfolioRead: true,
+      membershipRootLstat,
+      statusRunner,
+    })
+    assert.equal(statusCalls, 0)
+    assert.equal(status?.worktreeMembership, 'unavailable')
+    assert.match(status?.worktreeMembershipReason ?? '', /root changed/)
+    assert.equal(status?.statusProbe, 'unavailable')
+    assert.equal(status?.statusReadOk, false)
+    assert.equal(status?.uncommitted, null)
+  })
+
   test('membership runs before any status probe', async () => {
     const { repo, worktree } = repoWithWorktree('feat/other')
     writeClaims(repo, {
@@ -2016,5 +2176,82 @@ describe('portfolio agent session containment', () => {
         assert.deepEqual(result, { status: 'absent', session: null, reason: null }, `${target} ${code}`)
       }
     }
+  })
+
+  test('a root replaced after verification is refused before the session read', (t) => {
+    const dir = sessionFixture()
+    writeFileSync(join(dir, '.anvil', 'session.json'), JSON.stringify({ sessionId: 'ses_old' }), 'utf8')
+    const identity = captureClaimWorktreeRootIdentity(dir)
+    assert.ok(identity)
+    if (identity === null || identity.ino === null) {
+      t.skip('this host does not expose a stable inode')
+      return
+    }
+
+    // Move the original aside and create a new directory at the same canonical path. Keeping
+    // the old directory allocated prevents the filesystem from handing the same inode back.
+    const moved = `${dir}-moved`
+    renameSync(dir, moved)
+    temps.push(moved)
+    mkdirSync(join(dir, '.anvil'), { recursive: true })
+    writeFileSync(join(dir, '.anvil', 'session.json'), JSON.stringify({ sessionId: 'ses_replacement' }), 'utf8')
+
+    const result = readAgentSessionForPortfolio(identity)
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /root changed/)
+    assert.equal(result.session, null)
+  })
+
+  test('a root changed during the session read is unavailable afterwards', (t) => {
+    const dir = sessionFixture()
+    writeFileSync(join(dir, '.anvil', 'session.json'), JSON.stringify({ sessionId: 'ses_ok' }), 'utf8')
+    const identity = captureClaimWorktreeRootIdentity(dir)
+    assert.ok(identity)
+    if (identity === null || identity.ino === null) {
+      t.skip('this host does not expose a stable inode')
+      return
+    }
+
+    let rootChecks = 0
+    const rootLstat = (path: string): BigIntStats | undefined => {
+      const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
+      if (stat === undefined || !sameCanonicalPath(path, identity.path)) return stat
+      rootChecks += 1
+      if (rootChecks === 1) return stat
+      return new Proxy(stat, {
+        get(target, property, receiver) {
+          if (property === 'ino') return target.ino + 1n
+          return Reflect.get(target, property, receiver)
+        },
+      })
+    }
+
+    const result = readAgentSessionForPortfolio(identity, { rootLstat })
+    assert.equal(rootChecks, 2)
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /root changed/)
+    assert.equal(result.session, null)
+  })
+
+  test('a host without inode support still pins the canonical root path', () => {
+    const dir = sessionFixture()
+    writeFileSync(join(dir, '.anvil', 'session.json'), JSON.stringify({ sessionId: 'ses_ok' }), 'utf8')
+    const noInode = (path: string): BigIntStats | undefined => {
+      const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
+      if (stat === undefined) return stat
+      return new Proxy(stat, {
+        get(target, property, receiver) {
+          if (property === 'ino') return 0n
+          return Reflect.get(target, property, receiver)
+        },
+      })
+    }
+    const identity = captureClaimWorktreeRootIdentity(dir, { lstat: noInode })
+    assert.ok(identity)
+    assert.equal(identity?.ino, null)
+    assert.equal(verifyClaimWorktreeRootIdentity(identity!, { lstat: noInode }), true)
+    const result = readAgentSessionForPortfolio(identity!, { rootLstat: noInode })
+    assert.equal(result.status, 'present')
+    assert.equal(result.session?.sessionId, 'ses_ok')
   })
 })

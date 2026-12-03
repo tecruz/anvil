@@ -563,6 +563,10 @@ export interface WorktreePorcelainEntry {
   path: string
   /** The checked-out ref, e.g. `refs/heads/feat/task`; null when HEAD is detached. */
   branchRef: string | null
+  /** Git considers the registration stale, usually because its directory is gone. */
+  prunable: boolean
+  /** The registration is locked against pruning. */
+  locked: boolean
 }
 
 /**
@@ -589,6 +593,8 @@ export function parseWorktreeListPorcelainZ(output: string): WorktreePorcelainEn
     let path: string | null = null
     let branchRef: string | null = null
     let hasHead = false
+    let prunable = false
+    let locked = false
     for (const field of fields) {
       if (field === '') throw new Error('git worktree list output has an empty field')
       const separator = field.indexOf(' ')
@@ -603,8 +609,13 @@ export function parseWorktreeListPorcelainZ(output: string): WorktreePorcelainEn
       } else if (key === 'branch') {
         if (branchRef !== null || value === '') throw new Error('git worktree list has an invalid branch')
         branchRef = value
-      } else if (key === 'bare' || key === 'detached' || key === 'locked' || key === 'prunable') {
-        // Allowed metadata; not needed for membership. `locked` and `prunable` may carry a reason.
+      } else if (key === 'prunable') {
+        // Git permits a reason after the marker; the marker itself is what membership needs.
+        prunable = true
+      } else if (key === 'locked') {
+        locked = true
+      } else if (key === 'bare' || key === 'detached') {
+        // Allowed metadata; the branch/detached checks below use these fields directly.
       } else {
         throw new Error(`git worktree list has an unknown field: ${key}`)
       }
@@ -618,7 +629,7 @@ export function parseWorktreeListPorcelainZ(output: string): WorktreePorcelainEn
     if (branchRef !== null && (fields.includes('detached') || fields.includes('bare'))) {
       throw new Error('git worktree list record has both a branch and a detached marker')
     }
-    entries.push({ path, branchRef })
+    entries.push({ path, branchRef, prunable, locked })
   }
   return entries
 }

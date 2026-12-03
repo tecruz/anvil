@@ -239,6 +239,29 @@ describe('portfolio claim membership through crew status', () => {
     assert.equal(member.present, false)
   })
 
+  test('a stale registration over a replacement repository never reads its session', () => {
+    const { env, git } = isolated()
+    const root = temp('anvil-claim-membership-replaced-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    const worktree = addWorktree(git, repo, root)
+    // Delete the worktree directory but leave Git's registration, then put a different
+    // repository at the same path. The replacement's session file must never be read.
+    rmSync(worktree, { recursive: true, force: true })
+    makeRepo(git, worktree)
+    writeSession(worktree, { sessionId: 'ses_replacement' })
+    writeClaim(repo, worktree, { pid: process.pid })
+
+    const { member } = successful(repo, portfolioEnv(env))
+    assert.equal(member.worktreeMembership, 'unavailable')
+    assert.equal(member.statusProbe, 'unavailable')
+    assert.equal(member.statusReadOk, false)
+    assert.equal(member.uncommitted, null)
+    assert.equal(member.agentAlive, true)
+    assert.equal(member.agentSessionStatus, 'unavailable')
+    assert.equal(member.agentSessionId, null)
+    assert.equal(member.agentSessionReason, member.worktreeMembershipReason)
+  })
+
   test('a directory link to the registered worktree passes, and to an unregistered checkout fails', (t) => {
     if (!canCreateDirectoryLink()) {
       t.skip('directory links are not available on this host')

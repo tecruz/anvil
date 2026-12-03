@@ -274,12 +274,16 @@ describe('worktree list porcelain -z', () => {
       record('/repos/main repo', 'a'.repeat(40), 'refs/heads/main'),
       record('/repos/detached\nentry', 'b'.repeat(40), undefined, ['detached']),
       record('/repos/locked', 'c'.repeat(40), 'refs/heads/feat/task', ['locked reason']),
+      record('/repos/stale', 'd'.repeat(40), 'refs/heads/feat/stale', [
+        'prunable gitdir file points to non-existent location',
+      ]),
     ].join('')
 
     assert.deepEqual(parseWorktreeListPorcelainZ(output), [
-      { path: '/repos/main repo', branchRef: 'refs/heads/main' },
-      { path: '/repos/detached\nentry', branchRef: null },
-      { path: '/repos/locked', branchRef: 'refs/heads/feat/task' },
+      { path: '/repos/main repo', branchRef: 'refs/heads/main', prunable: false, locked: false },
+      { path: '/repos/detached\nentry', branchRef: null, prunable: false, locked: false },
+      { path: '/repos/locked', branchRef: 'refs/heads/feat/task', prunable: false, locked: true },
+      { path: '/repos/stale', branchRef: 'refs/heads/feat/stale', prunable: true, locked: false },
     ])
   })
 
@@ -327,7 +331,7 @@ describe('worktree list porcelain -z', () => {
     }
 
     const entries = await listWorktreesPorcelainZ('/repos/main', { env: { PATH: '/bin' }, run })
-    assert.deepEqual(entries, [{ path: '/repos/main', branchRef: 'refs/heads/main' }])
+    assert.deepEqual(entries, [{ path: '/repos/main', branchRef: 'refs/heads/main', prunable: false, locked: false }])
     assert.deepEqual(calls[0]?.args, [
       '--no-pager',
       '--no-optional-locks',
