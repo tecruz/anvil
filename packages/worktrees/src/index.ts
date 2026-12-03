@@ -1295,6 +1295,7 @@ export async function verifyClaimWorktreeMembership(
     reason,
   })
   const cannotVerify = (): ClaimMembershipResult => unavailable('claim worktree membership could not be verified')
+  const rootChanged = (): ClaimMembershipResult => unavailable('claim worktree root changed while it was being read')
   const run = options.run ?? git
   const env = readOnlyGitEnv(options.env ?? process.env)
   const lstat = options.lstat ?? portfolioLstat
@@ -1337,7 +1338,6 @@ export async function verifyClaimWorktreeMembership(
   } catch {
     return cannotVerify()
   }
-
   const matches: Array<{ index: number; branchRef: string | null; prunable: boolean }> = []
   for (const [index, entry] of entries.entries()) {
     let listed: string
@@ -1369,6 +1369,19 @@ export async function verifyClaimWorktreeMembership(
   const expectedRef = `refs/heads/${claim.branch}`
   if (match.branchRef !== expectedRef) return unavailable('claim branch is not checked out')
 
+  // Pin the identity again now that the canonical claim path has matched a registered entry.
+  // A directory that replaced the claim root during the listing is a change, not the claim's
+  // worktree, so no Git command may run from that path.
+  const matchedIdentity = captureClaimWorktreeRootIdentity(canonicalClaim, { lstat: rootLstat })
+  if (matchedIdentity === null) return rootChanged()
+  if (
+    !sameCanonicalPath(matchedIdentity.path, rootIdentity.path) ||
+    matchedIdentity.dev !== rootIdentity.dev ||
+    matchedIdentity.ino !== rootIdentity.ino
+  ) {
+    return rootChanged()
+  }
+
   const read = async (cwd: string, args: string[]): Promise<string | null> => {
     let result: RunResult
     try {
@@ -1377,6 +1390,21 @@ export async function verifyClaimWorktreeMembership(
       return null
     }
     return result.exitCode === 0 && result.stderr.trim() === '' ? result.stdout : null
+  }
+  // Every probe whose cwd is the candidate is bracketed by the pinned identity. If the root
+  // changes before or after a probe, that probe's output is untrusted and no later probe runs.
+  let identityChanged = false
+  const readCandidate = async (args: string[]): Promise<string | null> => {
+    if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: rootLstat })) {
+      identityChanged = true
+      return null
+    }
+    const raw = await read(canonicalClaim, args)
+    if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: rootLstat })) {
+      identityChanged = true
+      return null
+    }
+    return raw
   }
   const canonicalReportedPath = (raw: string): string | null => {
     const value = singleLine(raw)
@@ -1388,14 +1416,16 @@ export async function verifyClaimWorktreeMembership(
     }
   }
 
-  const topRaw = await read(canonicalClaim, ['rev-parse', '--show-toplevel'])
+  const topRaw = await readCandidate(['rev-parse', '--show-toplevel'])
+  if (identityChanged) return rootChanged()
   const topLevel = topRaw === null ? null : canonicalReportedPath(topRaw)
   if (topLevel === null) return cannotVerify()
   if (!sameCanonicalPath(topLevel, canonicalClaim)) {
     return unavailable('claim worktree is not the Git top-level root')
   }
 
-  const candidateCommonRaw = await read(canonicalClaim, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  const candidateCommonRaw = await readCandidate(['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  if (identityChanged) return rootChanged()
   const slotCommonRaw = await read(canonicalSlot, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   const candidateCommon = candidateCommonRaw === null ? null : canonicalReportedPath(candidateCommonRaw)
   const slotCommon = slotCommonRaw === null ? null : canonicalReportedPath(slotCommonRaw)
@@ -1404,12 +1434,13 @@ export async function verifyClaimWorktreeMembership(
     return unavailable('claim worktree belongs to a different Git repository')
   }
 
-  const symbolicRaw = await read(canonicalClaim, ['symbolic-ref', '--quiet', 'HEAD'])
+  const symbolicRaw = await readCandidate(['symbolic-ref', '--quiet', 'HEAD'])
+  if (identityChanged) return rootChanged()
   const symbolic = symbolicRaw === null ? null : singleLine(symbolicRaw)
   if (symbolic === null || symbolic !== expectedRef) {
     return unavailable('claim branch is not checked out')
   }
-  if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: rootLstat })) return cannotVerify()
+  if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: rootLstat })) return rootChanged()
 
   return {
     status: 'verified',

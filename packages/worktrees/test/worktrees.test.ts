@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, resolve, win32 } from 'node:path'
 import { after, describe, test } from 'node:test'
 
 import {
@@ -1766,6 +1766,109 @@ describe('claim worktree membership', () => {
     )
   })
 
+  test('a root replaced after the listing is never probed from the candidate', async (t) => {
+    const { repo, worktree } = repoWithWorktree()
+    const canonicalWorktree = realpathSync.native(worktree)
+    const probe = lstatSync(canonicalWorktree, { throwIfNoEntry: false, bigint: true })
+    if (probe === undefined || probe.ino === 0n) {
+      t.skip('this host does not expose a stable inode')
+      return
+    }
+    const swappedInode = (stat: BigIntStats): BigIntStats =>
+      new Proxy(stat, {
+        get(target, property, receiver) {
+          if (property === 'ino') return target.ino + 1n
+          return Reflect.get(target, property, receiver)
+        },
+      })
+    let captures = 0
+    const rootLstat = (path: string): BigIntStats | undefined => {
+      const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
+      if (stat === undefined || !sameCanonicalPath(path, canonicalWorktree)) return stat
+      captures += 1
+      // The first capture happens before the listing; a replacement after the listing must be
+      // visible to the re-capture that follows the registered-root match.
+      return captures === 1 ? stat : swappedInode(stat)
+    }
+    const calls: Array<{ args: string[]; cwd?: string }> = []
+    const membershipRunner: GitRunner = async (args, options) => {
+      calls.push({ args, ...(options?.cwd === undefined ? {} : { cwd: options.cwd }) })
+      return runGit(args, options)
+    }
+
+    const result = await verifyClaimWorktreeMembership(
+      repo,
+      { branch: 'feat/local-1', worktreePath: worktree },
+      { rootLstat, run: membershipRunner },
+    )
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /root changed/)
+    assert.equal(
+      calls.some((call) => call.args.includes('worktree') && call.args.includes('list')),
+      true,
+      'the slot listing still runs',
+    )
+    assert.equal(
+      calls.some(
+        (call) => call.cwd !== undefined && sameCanonicalPath(realpathSync.native(call.cwd), canonicalWorktree),
+      ),
+      false,
+      'no Git command may run from a root replaced after the listing',
+    )
+  })
+
+  test('a root swapped between candidate probes stops the next probe', async (t) => {
+    for (const boundary of ['toplevel', 'common'] as const) {
+      const { repo, worktree } = repoWithWorktree()
+      const canonicalWorktree = realpathSync.native(worktree)
+      const probe = lstatSync(canonicalWorktree, { throwIfNoEntry: false, bigint: true })
+      if (probe === undefined || probe.ino === 0n) {
+        t.skip('this host does not expose a stable inode')
+        return
+      }
+      let swapped = false
+      const rootLstat = (path: string): BigIntStats | undefined => {
+        const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
+        if (stat === undefined || !sameCanonicalPath(path, canonicalWorktree)) return stat
+        if (!swapped) return stat
+        return new Proxy(stat, {
+          get(target, property, receiver) {
+            if (property === 'ino') return target.ino + 1n
+            return Reflect.get(target, property, receiver)
+          },
+        })
+      }
+      const calls: Array<{ args: string[]; cwd?: string }> = []
+      const membershipRunner: GitRunner = async (args, options) => {
+        calls.push({ args, ...(options?.cwd === undefined ? {} : { cwd: options.cwd }) })
+        const result = await runGit(args, options)
+        const isCandidate =
+          options?.cwd !== undefined && sameCanonicalPath(realpathSync.native(options.cwd), canonicalWorktree)
+        const isBoundary =
+          boundary === 'toplevel' ? args.includes('--show-toplevel') : args.includes('--git-common-dir')
+        if (isCandidate && isBoundary) swapped = true
+        return result
+      }
+
+      const result = await verifyClaimWorktreeMembership(
+        repo,
+        { branch: 'feat/local-1', worktreePath: worktree },
+        { rootLstat, run: membershipRunner },
+      )
+      assert.equal(result.status, 'unavailable', boundary)
+      assert.match(result.reason ?? '', /root changed/, boundary)
+      const candidateCalls = calls.filter(
+        (call) => call.cwd !== undefined && sameCanonicalPath(realpathSync.native(call.cwd), canonicalWorktree),
+      )
+      assert.equal(candidateCalls.length, boundary === 'toplevel' ? 1 : 2, boundary)
+      assert.equal(
+        candidateCalls.some((call) => call.args.includes('symbolic-ref')),
+        false,
+        `${boundary}: the probe after the swap must not run`,
+      )
+    }
+  })
+
   test('a replacement repository at a stale registered path is unavailable', async () => {
     const { repo, worktree } = repoWithWorktree()
     rmSync(worktree, { recursive: true, force: true })
@@ -1823,14 +1926,9 @@ describe('claim worktree membership', () => {
       t.skip('could not obtain an 8.3 short path on this host')
       return
     }
-    let canonicalShort: string
-    try {
-      canonicalShort = realpathSync.native(short)
-    } catch {
-      t.skip('could not resolve the 8.3 short path on this host')
-      return
-    }
-    if (sameCanonicalPath(canonicalShort, realpathSync.native(worktree))) {
+    // The valid alias canonicalizes to the long path, so compare the raw strings instead.
+    // Skip only when the command did not produce a distinct alias at all.
+    if (win32.normalize(short).toLowerCase() === win32.normalize(worktree).toLowerCase()) {
       t.skip('8.3 short names are disabled on this host')
       return
     }
