@@ -2146,6 +2146,67 @@ describe('claim worktree membership', () => {
     assert.equal(status?.uncommitted, null)
   })
 
+  test('a root replaced during the status probe stops the next Git call', async (t) => {
+    const { repo, worktree } = repoWithWorktree()
+    const canonicalWorktree = realpathSync.native(worktree)
+    const probe = lstatSync(canonicalWorktree, { throwIfNoEntry: false, bigint: true })
+    if (probe === undefined || probe.ino === 0n) {
+      t.skip('this host does not expose a stable inode')
+      return
+    }
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+
+    let swapped = false
+    const membershipRootLstat = (path: string): BigIntStats | undefined => {
+      const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
+      if (stat === undefined || !sameCanonicalPath(path, canonicalWorktree)) return stat
+      if (!swapped) return stat
+      return new Proxy(stat, {
+        get(target, property, receiver) {
+          if (property === 'ino') return target.ino + 1n
+          return Reflect.get(target, property, receiver)
+        },
+      })
+    }
+    let statusCalls = 0
+    const statusRunner: GitRunner = async (args, options) => {
+      statusCalls += 1
+      const result = await runGit(args, options)
+      // Replace the root after the first status-probe invocation returns. The wrapper's
+      // closing check must see the change and refuse every later invocation.
+      if (statusCalls === 1) swapped = true
+      return result
+    }
+
+    const [status] = await claimStatuses(repo, {
+      portfolioRead: true,
+      membershipRootLstat,
+      statusRunner,
+    })
+    assert.equal(statusCalls, 1)
+    assert.equal(status?.worktreeMembership, 'unavailable')
+    assert.equal(status?.worktreeMembershipReason, 'claim worktree root changed while it was being read')
+    assert.equal(status?.statusProbe, 'unavailable')
+    assert.equal(status?.statusReadOk, false)
+    assert.equal(status?.uncommitted, null)
+    assert.equal(status?.canonicalWorktreePath, null)
+  })
+
   test('membership runs before any status probe', async () => {
     const { repo, worktree } = repoWithWorktree('feat/other')
     writeClaims(repo, {

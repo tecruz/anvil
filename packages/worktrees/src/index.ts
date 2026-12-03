@@ -1258,6 +1258,8 @@ export interface ClaimMembershipResult {
 
 const MEMBERSHIP_GUARD = ['--no-pager', '--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false'] as const
 
+const CLAIM_ROOT_CHANGED_REASON = 'claim worktree root changed while it was being read'
+
 /** Read a single path/ref from Git output, removing exactly one final newline. */
 function singleLine(stdout: string): string | null {
   if (!stdout.endsWith('\n')) return null
@@ -1295,7 +1297,7 @@ export async function verifyClaimWorktreeMembership(
     reason,
   })
   const cannotVerify = (): ClaimMembershipResult => unavailable('claim worktree membership could not be verified')
-  const rootChanged = (): ClaimMembershipResult => unavailable('claim worktree root changed while it was being read')
+  const rootChanged = (): ClaimMembershipResult => unavailable(CLAIM_ROOT_CHANGED_REASON)
   const run = options.run ?? git
   const env = readOnlyGitEnv(options.env ?? process.env)
   const lstat = options.lstat ?? portfolioLstat
@@ -1548,18 +1550,43 @@ export async function claimStatuses(
 
       const canonicalPath = membership.canonicalWorktreePath
       const rootIdentity = membership.rootIdentity
-      // Membership pinned a directory identity. A root replaced after verification must not
-      // redirect the status probe into whatever now occupies the path.
+      // Membership pinned a directory identity. worktreeStatus runs several Git commands, so a
+      // check only around the whole call would let a replaced root answer the commands in
+      // between. Bracket every invocation instead: the first change stops the next command and
+      // makes the whole claim unavailable rather than trusting a status from the new occupant.
       if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: membershipRootLstat })) {
-        out.push(membershipUnavailable(claim, present, 'claim worktree root changed while it was being read'))
+        out.push(membershipUnavailable(claim, present, CLAIM_ROOT_CHANGED_REASON))
         continue
       }
-      const status = await worktreeStatus(canonicalPath, statusRunner, {
+      const rootChangedError = new Error(CLAIM_ROOT_CHANGED_REASON)
+      let statusRootChanged = false
+      const guardedStatusRunner: GitRunner = async (args, runOptions) => {
+        if (statusRootChanged) throw rootChangedError
+        if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: membershipRootLstat })) {
+          statusRootChanged = true
+          throw rootChangedError
+        }
+        let result: RunResult
+        try {
+          result = await statusRunner(args, runOptions)
+        } catch (err) {
+          if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: membershipRootLstat })) {
+            statusRootChanged = true
+          }
+          throw err
+        }
+        if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: membershipRootLstat })) {
+          statusRootChanged = true
+          throw rootChangedError
+        }
+        return result
+      }
+      const status = await worktreeStatus(canonicalPath, guardedStatusRunner, {
         portfolioRead: true,
         ...(options.env === undefined ? {} : { env: options.env }),
       })
-      if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: membershipRootLstat })) {
-        out.push(membershipUnavailable(claim, present, 'claim worktree root changed while it was being read'))
+      if (statusRootChanged || !verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: membershipRootLstat })) {
+        out.push(membershipUnavailable(claim, present, CLAIM_ROOT_CHANGED_REASON))
         continue
       }
       out.push({
