@@ -15,6 +15,7 @@ import {
   mkdirSync,
   openSync,
   readSync,
+  realpathSync,
   renameSync,
   writeFileSync,
 } from 'node:fs'
@@ -29,11 +30,17 @@ import {
   runProcess,
   tokenizeCommand,
 } from '@anvil/core'
-import { gitDirFromMetadata, readOnlyGitEnv } from '@anvil/git'
+import { gitDirFromMetadata, readOnlyGitEnv, sameCanonicalPath } from '@anvil/git'
 import { buildProfile, verificationPlan } from '@anvil/profile'
 import { requireCapability } from '@anvil/providers'
 import type { Ticket, TicketRef } from '@anvil/tickets'
-import { claimAgentPid, claimStatuses, readAgentSession, readClaims } from '@anvil/worktrees'
+import {
+  claimAgentPid,
+  claimStatuses,
+  readAgentSession,
+  readAgentSessionForPortfolio,
+  readClaims,
+} from '@anvil/worktrees'
 import {
   type CrewVerifyResult,
   crewUp,
@@ -682,7 +689,25 @@ async function crewStatusFlow(
   args: ReturnType<typeof parseCliArgs>,
 ): Promise<number | undefined> {
   const portfolioRead = isPortfolioReadMode(process.env)
-  const statuses = await claimStatuses(repoRoot, portfolioRead ? { portfolioRead: true } : {})
+  const cwdRoot = ctx.cwd
+  if (portfolioRead) {
+    // The registry must live in the same canonical root the portfolio supplied as cwd, not
+    // in a root derived from wherever the process happened to start.
+    let sameRoot = false
+    try {
+      sameRoot = sameCanonicalPath(realpathSync.native(repoRoot), realpathSync.native(cwdRoot))
+    } catch {
+      sameRoot = false
+    }
+    if (!sameRoot) {
+      throw new AnvilError(
+        ErrorCode.PreflightFailed,
+        'Refusing to read a claim registry outside the validated portfolio root',
+        { hint: 'Portfolio reads must run from the validated slot root.' },
+      )
+    }
+  }
+  const statuses = await claimStatuses(repoRoot, portfolioRead ? { portfolioRead: true, env: process.env } : {})
   const registry = readClaims(repoRoot)
 
   const rows = await mapWithConcurrency(statuses, 8, async (st) => {
@@ -690,11 +715,29 @@ async function crewStatusFlow(
     const pid = claimAgentPid(claim)
     const liveness = pid === null ? null : probeProcessLiveness(pid)
     const alive = liveness === null ? null : liveness === 'unknown' ? null : liveness === 'alive'
-    // The session the agent opened, as the opencode plugin recorded it in the worktree.
-    // Absent when the plugin is not installed, which is a fact about the machine rather
-    // than an error.
-    const session = readAgentSession(claim.worktreePath)
-    return { status: st, pid, alive, sessionId: session?.sessionId ?? null }
+    // PID liveness comes from the registry, so it survives a failed membership or session
+    // read. Session metadata is only read after membership is verified, using the canonical
+    // worktree root rather than the registry's raw path.
+    let session: { sessionId: string } | null = null
+    let sessionStatus: 'present' | 'absent' | 'unavailable' = 'absent'
+    let sessionReason: string | null = null
+    if (portfolioRead) {
+      const canonical = st.canonicalWorktreePath
+      if (st.worktreeMembership === 'verified' && canonical !== null && canonical !== undefined) {
+        const read = readAgentSessionForPortfolio(canonical)
+        session = read.session
+        sessionStatus = read.status
+        sessionReason = read.reason
+      } else {
+        sessionStatus = 'unavailable'
+        sessionReason = st.worktreeMembershipReason ?? 'claim worktree membership could not be verified'
+      }
+    } else {
+      // Unmarked callers keep the original reader and behavior.
+      session = readAgentSession(claim.worktreePath)
+      sessionStatus = session === null ? 'absent' : 'present'
+    }
+    return { status: st, pid, alive, sessionId: session?.sessionId ?? null, sessionStatus, sessionReason }
   })
 
   // Cost is opt-in and read from the host's usage ledger, so it is only looked up when
@@ -730,6 +773,14 @@ async function crewStatusFlow(
         state: r.status.claim.state,
         orphaned: r.status.orphaned,
         pr: r.status.claim.pr ?? null,
+        ...(portfolioRead
+          ? {
+              worktreeMembership: r.status.worktreeMembership ?? 'unavailable',
+              worktreeMembershipReason: r.status.worktreeMembershipReason ?? null,
+              agentSessionStatus: r.sessionStatus,
+              agentSessionReason: r.sessionReason,
+            }
+          : {}),
       }
     }),
     cost: {

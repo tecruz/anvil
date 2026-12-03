@@ -13,7 +13,10 @@ import {
   git,
   gitOrThrow,
   hasPromisorRemote,
+  listWorktreesPorcelainZ,
+  parseWorktreeListPorcelainZ,
   probePromisorRemote,
+  readOnlyGitEnv,
 } from '@anvil/git'
 
 const roots: string[] = []
@@ -259,5 +262,95 @@ describe('discoverRepo', () => {
     const info = await discoverRepo(dir)
     assert.ok(info)
     assert.ok(!info?.root.includes('/') || process.platform !== 'win32', 'no forward slashes on Windows')
+  })
+})
+
+describe('worktree list porcelain -z', () => {
+  const record = (path: string, head: string, branch?: string, extra: string[] = []): string =>
+    `${[`worktree ${path}`, `HEAD ${head}`, ...(branch === undefined ? [] : [`branch ${branch}`]), ...extra].join('\0')}\0\0`
+
+  test('parses paths with spaces and newlines, full refs and detached entries', () => {
+    const output = [
+      record('/repos/main repo', 'a'.repeat(40), 'refs/heads/main'),
+      record('/repos/detached\nentry', 'b'.repeat(40), undefined, ['detached']),
+      record('/repos/locked', 'c'.repeat(40), 'refs/heads/feat/task', ['locked reason']),
+    ].join('')
+
+    assert.deepEqual(parseWorktreeListPorcelainZ(output), [
+      { path: '/repos/main repo', branchRef: 'refs/heads/main' },
+      { path: '/repos/detached\nentry', branchRef: null },
+      { path: '/repos/locked', branchRef: 'refs/heads/feat/task' },
+    ])
+  })
+
+  test('empty output is an empty list', () => {
+    assert.deepEqual(parseWorktreeListPorcelainZ(''), [])
+  })
+
+  const malformed: Array<[string, string, RegExp]> = [
+    ['unterminated record', record('/repos/a', 'a'.repeat(40), 'refs/heads/main').slice(0, -1), /NUL-terminated/],
+    ['empty record', '\0\0', /empty record/],
+    ['missing HEAD', `worktree /repos/a\0branch refs/heads/main\0\0`, /incomplete/],
+    [
+      'duplicate worktree',
+      `worktree /repos/a\0worktree /repos/b\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0\0`,
+      /invalid worktree path/,
+    ],
+    [
+      'unknown field',
+      `worktree /repos/a\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0surprise value\0\0`,
+      /unknown field/,
+    ],
+    ['branch without detached marker', `worktree /repos/a\0HEAD ${'a'.repeat(40)}\0\0`, /no branch or detached marker/],
+    [
+      'branch and detached together',
+      `worktree /repos/a\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0detached\0\0`,
+      /both a branch and a detached marker/,
+    ],
+  ]
+  for (const [name, output, pattern] of malformed) {
+    test(`fails closed on ${name}`, () => {
+      assert.throws(() => parseWorktreeListPorcelainZ(output), pattern)
+    })
+  }
+
+  test('runs the exact read-only argv and returns parsed entries', async () => {
+    const calls: Array<{ args: string[]; cwd?: string; env?: NodeJS.ProcessEnv }> = []
+    const output = record('/repos/main', 'a'.repeat(40), 'refs/heads/main')
+    const run: GitRunner = async (args, options) => {
+      calls.push({
+        args,
+        ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
+        ...(options?.env === undefined ? {} : { env: options.env }),
+      })
+      return { stdout: output, stderr: '', exitCode: 0 }
+    }
+
+    const entries = await listWorktreesPorcelainZ('/repos/main', { env: { PATH: '/bin' }, run })
+    assert.deepEqual(entries, [{ path: '/repos/main', branchRef: 'refs/heads/main' }])
+    assert.deepEqual(calls[0]?.args, [
+      '--no-pager',
+      '--no-optional-locks',
+      '--no-lazy-fetch',
+      '-c',
+      'core.fsmonitor=false',
+      'worktree',
+      'list',
+      '--porcelain',
+      '-z',
+    ])
+    assert.equal(calls[0]?.cwd, '/repos/main')
+    assert.equal(calls[0]?.env?.GIT_NO_LAZY_FETCH, '1')
+    assert.deepEqual(calls[0]?.env, readOnlyGitEnv({ PATH: '/bin' }))
+  })
+
+  test('a failing command or stderr warning fails closed', async () => {
+    for (const result of [
+      { stdout: record('/repos/main', 'a'.repeat(40), 'refs/heads/main'), stderr: 'warning', exitCode: 0 },
+      { stdout: '', stderr: '', exitCode: 1 },
+    ]) {
+      const run: GitRunner = async () => result
+      await assert.rejects(() => listWorktreesPorcelainZ('/repos/main', { run }), /failed/)
+    }
   })
 })

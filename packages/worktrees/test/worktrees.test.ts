@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -31,6 +32,7 @@ import {
   removeWorktree,
   resolveBaseRef,
   git as runGit,
+  sameCanonicalPath,
   WINDOWS_SAFE_PATH_BUDGET,
   withFetchLock,
   worktreeStatus,
@@ -45,9 +47,11 @@ import {
   claimTicket,
   defaultWorktreeRoot,
   findOrphanWorktrees,
+  readAgentSessionForPortfolio,
   readClaims,
   releaseClaim,
   updateClaims,
+  verifyClaimWorktreeMembership,
   verifyRegistryFile,
   writeClaims,
 } from '@anvil/worktrees'
@@ -1607,5 +1611,307 @@ describe('shared state resolves against the main worktree', () => {
     const provider = new LocalTicketProvider({ dir })
     await provider.create({ title: 'Shared ticket' })
     assert.equal((await provider.fetch({ provider: 'local', id: '1', key: 'local-1' })).title, 'Shared ticket')
+  })
+})
+
+// ===========================================================================
+// Portfolio claim membership and session containment
+// ===========================================================================
+
+describe('claim worktree membership', () => {
+  function repoWithWorktree(branch = 'feat/local-1') {
+    const repo = makeRepo()
+    const root = temp('anvil-membership-')
+    const worktree = join(root, 'worktree')
+    git(repo, 'worktree', 'add', '-b', branch, worktree)
+    return { repo, root, worktree }
+  }
+
+  test('verifies a registered worktree on the claim branch', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: worktree })
+    assert.equal(result.status, 'verified')
+    assert.equal(result.canonicalWorktreePath, realpathSync.native(worktree))
+    assert.equal(result.reason, null)
+  })
+
+  test('the slot main root is not a claim worktree', async () => {
+    const repo = makeRepo()
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'main', worktreePath: repo })
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /not a registered worktree/)
+  })
+
+  test('a wrong branch is unavailable', async () => {
+    const { repo, worktree } = repoWithWorktree('feat/other')
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: worktree })
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.reason, 'claim branch is not checked out')
+  })
+
+  test('a detached worktree is unavailable', async () => {
+    const repo = makeRepo()
+    const root = temp('anvil-membership-detached-')
+    const worktree = join(root, 'worktree')
+    git(repo, 'worktree', 'add', '--detach', worktree)
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: worktree })
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.reason, 'claim branch is not checked out')
+  })
+
+  test('a subdirectory of a registered worktree is not the registered root', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    const subdirectory = join(worktree, 'nested')
+    mkdirSync(subdirectory)
+    const result = await verifyClaimWorktreeMembership(repo, {
+      branch: 'feat/local-1',
+      worktreePath: subdirectory,
+    })
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /not a registered worktree/)
+  })
+
+  test('a removed worktree is not present', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    git(repo, 'worktree', 'remove', '--force', worktree)
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: worktree })
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.reason, 'claim worktree is not present')
+  })
+
+  test('a path reused by another repository is not a registered worktree', async () => {
+    const { repo } = repoWithWorktree()
+    const other = makeRepo()
+    const otherRoot = temp('anvil-membership-other-')
+    const otherWorktree = join(otherRoot, 'worktree')
+    // A linked worktree of another repository, on the same branch name.
+    git(other, 'worktree', 'add', '-b', 'feat/local-1', otherWorktree)
+
+    for (const candidate of [other, otherWorktree]) {
+      const result = await verifyClaimWorktreeMembership(repo, {
+        branch: 'feat/local-1',
+        worktreePath: candidate,
+      })
+      assert.equal(result.status, 'unavailable')
+      assert.match(result.reason ?? '', /not a registered worktree/)
+    }
+  })
+
+  test('a directory link to the registered worktree passes and uses its canonical target', async (t) => {
+    if (!canCreateDirectoryLink()) {
+      t.skip('directory links are not available on this host')
+      return
+    }
+    const { repo, worktree } = repoWithWorktree()
+    const alias = join(temp('anvil-membership-alias-'), 'alias')
+    try {
+      symlinkSync(worktree, alias, directoryLinkType)
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: alias })
+    assert.equal(result.status, 'verified')
+    assert.equal(result.canonicalWorktreePath, realpathSync.native(worktree))
+  })
+
+  test('a directory link to an unregistered checkout fails', async (t) => {
+    if (!canCreateDirectoryLink()) {
+      t.skip('directory links are not available on this host')
+      return
+    }
+    const { repo } = repoWithWorktree()
+    const unregistered = makeRepo()
+    const alias = join(temp('anvil-membership-unregistered-alias-'), 'alias')
+    try {
+      symlinkSync(unregistered, alias, directoryLinkType)
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: alias })
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /not a registered worktree/)
+  })
+
+  test('an unregistered path runs Git only from the slot root and never probes status', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    const subdirectory = join(worktree, 'nested')
+    mkdirSync(subdirectory)
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: subdirectory,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+    const calls: Array<{ args: string[]; cwd?: string }> = []
+    const membershipRunner: GitRunner = async (args, options) => {
+      calls.push({ args, ...(options?.cwd === undefined ? {} : { cwd: options.cwd }) })
+      return runGit(args, options)
+    }
+    let statusCalls = 0
+    const statusRunner: GitRunner = async (args, options) => {
+      statusCalls += 1
+      return runGit(args, options)
+    }
+
+    const [status] = await claimStatuses(repo, { portfolioRead: true, membershipRunner, statusRunner })
+    assert.equal(statusCalls, 0)
+    assert.match(status?.worktreeMembershipReason ?? '', /not a registered worktree/)
+    assert.ok(calls.length > 0)
+    assert.equal(
+      calls.every((call) => call.cwd !== undefined && sameCanonicalPath(realpathSync.native(call.cwd), subdirectory)),
+      false,
+      'the candidate path must never be used to resolve Git metadata',
+    )
+    assert.equal(
+      calls.every(
+        (call) => call.cwd !== undefined && sameCanonicalPath(realpathSync.native(call.cwd), realpathSync.native(repo)),
+      ),
+      true,
+    )
+  })
+
+  test('a rejected membership probe is unavailable without a status probe', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+    let statusCalls = 0
+    const membershipRunner: GitRunner = async () => {
+      throw new Error('membership spawn failed')
+    }
+    const statusRunner: GitRunner = async (args, options) => {
+      statusCalls += 1
+      return runGit(args, options)
+    }
+
+    const [status] = await claimStatuses(repo, { portfolioRead: true, membershipRunner, statusRunner })
+    assert.equal(statusCalls, 0)
+    assert.equal(status?.worktreeMembership, 'unavailable')
+    assert.equal(status?.worktreeMembershipReason, 'claim worktree membership could not be verified')
+  })
+
+  test('membership runs before any status probe', async () => {
+    const { repo, worktree } = repoWithWorktree('feat/other')
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+    let statusCalls = 0
+    const statusRunner: GitRunner = async (args, options) => {
+      statusCalls += 1
+      return runGit(args, options)
+    }
+    const [status] = await claimStatuses(repo, { portfolioRead: true, statusRunner })
+    assert.equal(statusCalls, 0)
+    assert.equal(status?.worktreeMembership, 'unavailable')
+    assert.equal(status?.statusReason, 'claim branch is not checked out')
+    assert.equal(status?.uncommitted, null)
+  })
+})
+
+describe('portfolio agent session containment', () => {
+  function sessionFixture(): string {
+    const dir = temp('anvil-portfolio-session-')
+    mkdirSync(join(dir, '.anvil'))
+    return dir
+  }
+
+  test('a missing session file is absent', () => {
+    const dir = sessionFixture()
+    assert.deepEqual(readAgentSessionForPortfolio(dir), { status: 'absent', session: null, reason: null })
+  })
+
+  test('a regular session file is present', () => {
+    const dir = sessionFixture()
+    writeFileSync(join(dir, '.anvil', 'session.json'), JSON.stringify({ sessionId: 'ses_ok' }), 'utf8')
+    const result = readAgentSessionForPortfolio(dir)
+    assert.equal(result.status, 'present')
+    assert.equal(result.session?.sessionId, 'ses_ok')
+  })
+
+  test('a session file link is unavailable', (t) => {
+    const dir = sessionFixture()
+    const outside = join(temp('anvil-portfolio-session-link-target-'), 'session.json')
+    writeFileSync(outside, JSON.stringify({ sessionId: 'ses_outside' }), 'utf8')
+    try {
+      symlinkSync(outside, join(dir, '.anvil', 'session.json'), 'file')
+    } catch {
+      t.skip('file links are not available on this host')
+      return
+    }
+    const result = readAgentSessionForPortfolio(dir)
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.reason, 'session metadata is a link')
+  })
+
+  test('a linked .anvil directory is unavailable', (t) => {
+    const dir = temp('anvil-portfolio-session-parent-')
+    const outside = join(temp('anvil-portfolio-session-parent-target-'), 'anvil')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'session.json'), JSON.stringify({ sessionId: 'ses_outside' }), 'utf8')
+    try {
+      symlinkSync(outside, join(dir, '.anvil'), directoryLinkType)
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+    const result = readAgentSessionForPortfolio(dir)
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.reason, 'session metadata parent is not a real directory')
+  })
+
+  test('a non-regular session path is unavailable', () => {
+    const dir = sessionFixture()
+    mkdirSync(join(dir, '.anvil', 'session.json'))
+    const result = readAgentSessionForPortfolio(dir)
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.reason, 'session metadata is not a regular file')
+  })
+
+  test('corrupt or wrongly shaped session JSON is unavailable, not absent', () => {
+    for (const text of ['{"sessionId":', JSON.stringify({ sessionId: '   ' }), JSON.stringify(['ses'])]) {
+      const dir = sessionFixture()
+      writeFileSync(join(dir, '.anvil', 'session.json'), text, 'utf8')
+      const result = readAgentSessionForPortfolio(dir)
+      assert.equal(result.status, 'unavailable')
+      assert.equal(result.reason, 'session metadata is invalid')
+    }
   })
 })
