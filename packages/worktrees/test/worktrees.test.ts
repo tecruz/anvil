@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve, win32 } from 'node:path'
+import { basename, dirname, join, resolve, win32 } from 'node:path'
 import { after, describe, test } from 'node:test'
 
 import {
@@ -69,6 +69,25 @@ function temp(prefix: string): string {
   const d = mkdtempSync(join(tmpdir(), prefix))
   temps.push(d)
   return d
+}
+
+/**
+ * Canonicalize a path for an injected filesystem seam, even when its leaf does not exist.
+ *
+ * Production canonicalizes the worktree root before probing, so the seam sees the real path
+ * (`/private/var/...` on macOS, long names on Windows), not the raw temp path. Resolving the
+ * parent keeps a missing session file comparable to the same canonical form.
+ */
+function canonicalSeamPath(path: string): string {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    try {
+      return join(realpathSync.native(dirname(path)), basename(path))
+    } catch {
+      return resolve(path)
+    }
+  }
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -1803,6 +1822,7 @@ describe('claim worktree membership', () => {
     )
     assert.equal(result.status, 'unavailable')
     assert.match(result.reason ?? '', /root changed/)
+    assert.ok(captures > 0, 'the root identity seam fired')
     assert.equal(
       calls.some((call) => call.args.includes('worktree') && call.args.includes('list')),
       true,
@@ -1827,9 +1847,11 @@ describe('claim worktree membership', () => {
         return
       }
       let swapped = false
+      let rootChecks = 0
       const rootLstat = (path: string): BigIntStats | undefined => {
         const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
         if (stat === undefined || !sameCanonicalPath(path, canonicalWorktree)) return stat
+        rootChecks += 1
         if (!swapped) return stat
         return new Proxy(stat, {
           get(target, property, receiver) {
@@ -1857,6 +1879,7 @@ describe('claim worktree membership', () => {
       )
       assert.equal(result.status, 'unavailable', boundary)
       assert.match(result.reason ?? '', /root changed/, boundary)
+      assert.ok(rootChecks > 0, `${boundary}: the root identity seam fired`)
       const candidateCalls = calls.filter(
         (call) => call.cwd !== undefined && sameCanonicalPath(realpathSync.native(call.cwd), canonicalWorktree),
       )
@@ -1991,9 +2014,12 @@ describe('claim worktree membership', () => {
     assert.equal(statusCalls, 0)
     assert.match(status?.worktreeMembershipReason ?? '', /not a registered worktree/)
     assert.ok(calls.length > 0)
+    const canonicalSubdirectory = realpathSync.native(subdirectory)
     assert.equal(
-      calls.every((call) => call.cwd !== undefined && sameCanonicalPath(realpathSync.native(call.cwd), subdirectory)),
-      false,
+      calls.every(
+        (call) => call.cwd === undefined || !sameCanonicalPath(realpathSync.native(call.cwd), canonicalSubdirectory),
+      ),
+      true,
       'the candidate path must never be used to resolve Git metadata',
     )
     assert.equal(
@@ -2061,12 +2087,14 @@ describe('claim worktree membership', () => {
     ]
     for (const failure of failures) {
       let statusCalls = 0
+      let seamCalls = 0
       const statusRunner: GitRunner = async (args, options) => {
         statusCalls += 1
         return runGit(args, options)
       }
       const membershipLstat = (path: string) => {
-        if (sameCanonicalPath(path, failure.path)) {
+        if (sameCanonicalPath(canonicalSeamPath(path), canonicalSeamPath(failure.path))) {
+          seamCalls += 1
           throw Object.assign(new Error(`cannot stat ${failure.name}`), { code: 'EIO' })
         }
         return lstatSync(path, { throwIfNoEntry: false })
@@ -2077,6 +2105,7 @@ describe('claim worktree membership', () => {
         membershipLstat,
         statusRunner,
       })
+      assert.ok(seamCalls > 0, `${failure.name}: the injected lstat seam fired`)
       assert.equal(statusCalls, 0, failure.name)
       assert.equal(status?.worktreeMembership, 'unavailable', failure.name)
       assert.equal(status?.worktreeMembershipReason, 'claim worktree membership could not be verified', failure.name)
@@ -2141,6 +2170,7 @@ describe('claim worktree membership', () => {
     assert.equal(statusCalls, 0)
     assert.equal(status?.worktreeMembership, 'unavailable')
     assert.match(status?.worktreeMembershipReason ?? '', /root changed/)
+    assert.ok(rootChecks > 0, 'the root identity seam fired')
     assert.equal(status?.statusProbe, 'unavailable')
     assert.equal(status?.statusReadOk, false)
     assert.equal(status?.uncommitted, null)
@@ -2172,9 +2202,11 @@ describe('claim worktree membership', () => {
     })
 
     let swapped = false
+    let rootChecks = 0
     const membershipRootLstat = (path: string): BigIntStats | undefined => {
       const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
       if (stat === undefined || !sameCanonicalPath(path, canonicalWorktree)) return stat
+      rootChecks += 1
       if (!swapped) return stat
       return new Proxy(stat, {
         get(target, property, receiver) {
@@ -2201,6 +2233,7 @@ describe('claim worktree membership', () => {
     assert.equal(statusCalls, 1)
     assert.equal(status?.worktreeMembership, 'unavailable')
     assert.equal(status?.worktreeMembershipReason, 'claim worktree root changed while it was being read')
+    assert.ok(rootChecks > 0, 'the root identity seam fired')
     assert.equal(status?.statusProbe, 'unavailable')
     assert.equal(status?.statusReadOk, false)
     assert.equal(status?.uncommitted, null)
@@ -2312,11 +2345,16 @@ describe('portfolio agent session containment', () => {
     const sessionPath = join(dir, '.anvil', 'session.json')
     writeFileSync(sessionPath, JSON.stringify({ sessionId: 'ses_ok' }), 'utf8')
     for (const target of [join(dir, '.anvil'), sessionPath]) {
+      let seamCalls = 0
       const lstat = (path: string) => {
-        if (path === target) throw Object.assign(new Error('cannot stat session metadata'), { code: 'EIO' })
+        if (sameCanonicalPath(canonicalSeamPath(path), canonicalSeamPath(target))) {
+          seamCalls += 1
+          throw Object.assign(new Error('cannot stat session metadata'), { code: 'EIO' })
+        }
         return lstatSync(path, { throwIfNoEntry: false })
       }
       const result = readAgentSessionForPortfolio(dir, { lstat })
+      assert.ok(seamCalls > 0, `${target}: the injected lstat seam fired`)
       assert.equal(result.status, 'unavailable', target)
       assert.equal(result.reason, 'session metadata could not be read', target)
     }
@@ -2327,11 +2365,16 @@ describe('portfolio agent session containment', () => {
     const sessionPath = join(dir, '.anvil', 'session.json')
     for (const target of [join(dir, '.anvil'), sessionPath]) {
       for (const code of ['ENOENT', 'ENOTDIR']) {
+        let seamCalls = 0
         const lstat = (path: string) => {
-          if (path === target) throw Object.assign(new Error(code), { code })
+          if (sameCanonicalPath(canonicalSeamPath(path), canonicalSeamPath(target))) {
+            seamCalls += 1
+            throw Object.assign(new Error(code), { code })
+          }
           return lstatSync(path, { throwIfNoEntry: false })
         }
         const result = readAgentSessionForPortfolio(dir, { lstat })
+        assert.ok(seamCalls > 0, `${target} ${code}: the injected lstat seam fired`)
         assert.deepEqual(result, { status: 'absent', session: null, reason: null }, `${target} ${code}`)
       }
     }
