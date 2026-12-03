@@ -492,6 +492,36 @@ function sessionAbsent(): AgentSessionReadResult {
   return { status: 'absent', session: null, reason: null }
 }
 
+/**
+ * Test seam for filesystem failures in portfolio reads.
+ *
+ * Production callers use Node's `lstatSync`; tests inject a function that throws to prove a
+ * filesystem error degrades one claim instead of rejecting the whole crew status.
+ */
+export type PortfolioLstat = (path: string) => Stats | undefined
+
+function portfolioLstat(path: string): Stats | undefined {
+  return lstatSync(path, { throwIfNoEntry: false })
+}
+
+type LstatOutcome = { kind: 'missing' } | { kind: 'error' } | { kind: 'present'; stat: Stats }
+
+/**
+ * Treat only ENOENT/ENOTDIR as absence; every other filesystem error is uncertainty.
+ *
+ * `lstatSync(..., { throwIfNoEntry: false })` returns undefined for ENOENT but still throws
+ * for EACCES, EIO, ELOOP and some not-a-directory path components.
+ */
+function safeLstat(lstat: PortfolioLstat, path: string): LstatOutcome {
+  try {
+    const stat = lstat(path)
+    return stat === undefined ? { kind: 'missing' } : { kind: 'present', stat }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    return code === 'ENOENT' || code === 'ENOTDIR' ? { kind: 'missing' } : { kind: 'error' }
+  }
+}
+
 function verifySessionParent(stateDir: string, expectedStateDir: string, before: Stats): boolean {
   try {
     verifyStateDirectory(stateDir, expectedStateDir, before)
@@ -510,14 +540,18 @@ function verifySessionParent(stateDir: string, expectedStateDir: string, before:
  * identities are rechecked after the read. A missing file is a stable absent result; every
  * unsafe path, non-regular file, read failure or invalid shape is unavailable, never absent.
  */
-export function readAgentSessionForPortfolio(verifiedWorktreeRoot: string): AgentSessionReadResult {
+export function readAgentSessionForPortfolio(
+  verifiedWorktreeRoot: string,
+  options: { lstat?: PortfolioLstat } = {},
+): AgentSessionReadResult {
   const unavailable = () => sessionUnavailable('session metadata could not be read')
   const parentUnavailable = () => sessionUnavailable('session metadata parent is not a real directory')
+  const lstat = options.lstat ?? portfolioLstat
 
   let root: string
   try {
     root = realpathSync.native(verifiedWorktreeRoot)
-    const rootStat = lstatSync(root, { throwIfNoEntry: false })
+    const rootStat = lstat(root)
     if (rootStat === undefined || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return unavailable()
   } catch {
     return unavailable()
@@ -525,23 +559,31 @@ export function readAgentSessionForPortfolio(verifiedWorktreeRoot: string): Agen
 
   const stateDir = join(root, '.anvil')
   const expectedStateDir = join(root, '.anvil')
-  const dirStat = lstatSync(stateDir, { throwIfNoEntry: false })
-  if (dirStat === undefined) {
+  const dir = safeLstat(lstat, stateDir)
+  if (dir.kind === 'error') return unavailable()
+  if (dir.kind === 'missing') {
     // A missing parent is a verified absence only if it is still absent at the second
     // check. Anything that appeared in between is a path swap, not a missing session.
-    if (lstatSync(stateDir, { throwIfNoEntry: false }) !== undefined) return parentUnavailable()
+    const again = safeLstat(lstat, stateDir)
+    if (again.kind === 'error') return unavailable()
+    if (again.kind !== 'missing') return parentUnavailable()
     return sessionAbsent()
   }
+  const dirStat = dir.stat
   if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return parentUnavailable()
   if (!verifySessionParent(stateDir, expectedStateDir, dirStat)) return parentUnavailable()
 
   const path = join(root, AGENT_SESSION_FILE)
-  const stat = lstatSync(path, { throwIfNoEntry: false })
-  if (stat === undefined) {
+  const file = safeLstat(lstat, path)
+  if (file.kind === 'error') return unavailable()
+  if (file.kind === 'missing') {
     if (!verifySessionParent(stateDir, expectedStateDir, dirStat)) return parentUnavailable()
-    if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) return unavailable()
+    const again = safeLstat(lstat, path)
+    if (again.kind === 'error') return unavailable()
+    if (again.kind !== 'missing') return unavailable()
     return sessionAbsent()
   }
+  const stat = file.stat
   if (stat.isSymbolicLink()) return sessionUnavailable('session metadata is a link')
   if (!stat.isFile()) return sessionUnavailable('session metadata is not a regular file')
 
@@ -557,18 +599,25 @@ export function readAgentSessionForPortfolio(verifiedWorktreeRoot: string): Agen
     if ((err as NodeJS.ErrnoException).code === 'ELOOP') return sessionUnavailable('session metadata is a link')
     return unavailable()
   } finally {
-    if (fd !== undefined) closeSync(fd)
+    if (fd !== undefined) {
+      try {
+        closeSync(fd)
+      } catch {
+        // The verdict is already determined by the read above; a close failure cannot make
+        // an unsafe session safe or a missing one present.
+      }
+    }
   }
 
   if (!verifySessionParent(stateDir, expectedStateDir, dirStat)) return parentUnavailable()
   if (opened === undefined) return unavailable()
-  const after = lstatSync(path, { throwIfNoEntry: false })
+  const after = safeLstat(lstat, path)
   if (
-    after === undefined ||
-    after.isSymbolicLink() ||
-    !after.isFile() ||
-    after.dev !== opened.dev ||
-    after.ino !== opened.ino
+    after.kind !== 'present' ||
+    after.stat.isSymbolicLink() ||
+    !after.stat.isFile() ||
+    after.stat.dev !== opened.dev ||
+    after.stat.ino !== opened.ino
   ) {
     return unavailable()
   }
@@ -1128,10 +1177,17 @@ function singleLine(stdout: string): string | null {
  * resolution into itself. A missing or ambiguous match fails closed without probing the
  * candidate at all.
  */
+export interface ClaimMembershipOptions {
+  env?: NodeJS.ProcessEnv
+  run?: GitRunner
+  /** Test seam for filesystem failures; production uses `lstatSync`. */
+  lstat?: PortfolioLstat
+}
+
 export async function verifyClaimWorktreeMembership(
   slotRoot: string,
   claim: Pick<Claim, 'branch' | 'worktreePath'>,
-  options: { env?: NodeJS.ProcessEnv; run?: GitRunner } = {},
+  options: ClaimMembershipOptions = {},
 ): Promise<ClaimMembershipResult> {
   const unavailable = (reason: string): ClaimMembershipResult => ({
     status: 'unavailable',
@@ -1141,6 +1197,7 @@ export async function verifyClaimWorktreeMembership(
   const cannotVerify = (): ClaimMembershipResult => unavailable('claim worktree membership could not be verified')
   const run = options.run ?? git
   const env = readOnlyGitEnv(options.env ?? process.env)
+  const lstat = options.lstat ?? portfolioLstat
 
   let canonicalSlot: string
   try {
@@ -1148,8 +1205,10 @@ export async function verifyClaimWorktreeMembership(
   } catch {
     return cannotVerify()
   }
-  const slotStat = lstatSync(canonicalSlot, { throwIfNoEntry: false })
-  if (slotStat === undefined || slotStat.isSymbolicLink() || !slotStat.isDirectory()) return cannotVerify()
+  const slotStat = safeLstat(lstat, canonicalSlot)
+  if (slotStat.kind !== 'present' || slotStat.stat.isSymbolicLink() || !slotStat.stat.isDirectory()) {
+    return cannotVerify()
+  }
 
   let canonicalClaim: string
   try {
@@ -1162,8 +1221,9 @@ export async function verifyClaimWorktreeMembership(
         : 'claim worktree membership could not be verified',
     )
   }
-  const claimStat = lstatSync(canonicalClaim, { throwIfNoEntry: false })
-  if (claimStat === undefined || claimStat.isSymbolicLink() || !claimStat.isDirectory()) {
+  const claimStat = safeLstat(lstat, canonicalClaim)
+  if (claimStat.kind === 'error') return cannotVerify()
+  if (claimStat.kind === 'missing' || claimStat.stat.isSymbolicLink() || !claimStat.stat.isDirectory()) {
     return unavailable('claim worktree is not present')
   }
 
@@ -1281,7 +1341,12 @@ export interface ClaimStatus {
 /** Live status for every claim, reconciled against what git actually reports. */
 export async function claimStatuses(
   repoRoot: string,
-  options: WorktreeStatusOptions & { statusRunner?: GitRunner; membershipRunner?: GitRunner } = {},
+  options: WorktreeStatusOptions & {
+    statusRunner?: GitRunner
+    membershipRunner?: GitRunner
+    /** Test seam for membership's filesystem probes. */
+    membershipLstat?: PortfolioLstat
+  } = {},
 ): Promise<ClaimStatus[]> {
   const registry = readClaims(repoRoot)
   const out: ClaimStatus[] = []
@@ -1297,6 +1362,7 @@ export async function claimStatuses(
       // probe or session read. The registry path itself is never trusted for metadata reads.
       const membership = await verifyClaimWorktreeMembership(repoRoot, claim, {
         ...(options.env === undefined ? {} : { env: options.env }),
+        ...(options.membershipLstat === undefined ? {} : { lstat: options.membershipLstat }),
         run: membershipRunner,
       })
       if (membership.status !== 'verified' || membership.canonicalWorktreePath === null) {

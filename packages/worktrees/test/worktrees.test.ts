@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import {
   chmodSync,
   constants,
@@ -1715,6 +1715,30 @@ describe('claim worktree membership', () => {
     assert.equal(result.canonicalWorktreePath, realpathSync.native(worktree))
   })
 
+  test('an 8.3 short path to the registered worktree verifies', async (t) => {
+    if (process.platform !== 'win32') {
+      t.skip('8.3 short paths are a Windows filesystem feature')
+      return
+    }
+    const { repo, worktree } = repoWithWorktree()
+    const probe = spawnSync('cmd', ['/d', '/c', `for %I in ("${worktree}") do @echo %~sI`], {
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+    })
+    if (probe.status !== 0) {
+      t.skip('could not obtain an 8.3 short path on this host')
+      return
+    }
+    const short = (probe.stdout ?? '').trim()
+    if (short === '' || sameCanonicalPath(short, worktree)) {
+      t.skip('8.3 short names are disabled on this host')
+      return
+    }
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: short })
+    assert.equal(result.status, 'verified')
+    assert.equal(result.canonicalWorktreePath, realpathSync.native(worktree))
+  })
+
   test('a directory link to an unregistered checkout fails', async (t) => {
     if (!canCreateDirectoryLink()) {
       t.skip('directory links are not available on this host')
@@ -1815,6 +1839,55 @@ describe('claim worktree membership', () => {
     assert.equal(status?.worktreeMembershipReason, 'claim worktree membership could not be verified')
   })
 
+  test('a filesystem error while checking membership is unavailable without a status probe', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+    const failures = [
+      { name: 'slot root', path: realpathSync.native(repo) },
+      { name: 'claim path', path: realpathSync.native(worktree) },
+    ]
+    for (const failure of failures) {
+      let statusCalls = 0
+      const statusRunner: GitRunner = async (args, options) => {
+        statusCalls += 1
+        return runGit(args, options)
+      }
+      const membershipLstat = (path: string) => {
+        if (sameCanonicalPath(path, failure.path)) {
+          throw Object.assign(new Error(`cannot stat ${failure.name}`), { code: 'EIO' })
+        }
+        return lstatSync(path, { throwIfNoEntry: false })
+      }
+
+      const [status] = await claimStatuses(repo, {
+        portfolioRead: true,
+        membershipLstat,
+        statusRunner,
+      })
+      assert.equal(statusCalls, 0, failure.name)
+      assert.equal(status?.worktreeMembership, 'unavailable', failure.name)
+      assert.equal(status?.worktreeMembershipReason, 'claim worktree membership could not be verified', failure.name)
+      assert.equal(status?.statusProbe, 'unavailable', failure.name)
+      assert.equal(status?.statusReadOk, false, failure.name)
+      assert.equal(status?.uncommitted, null, failure.name)
+    }
+  })
+
   test('membership runs before any status probe', async () => {
     const { repo, worktree } = repoWithWorktree('feat/other')
     writeClaims(repo, {
@@ -1912,6 +1985,36 @@ describe('portfolio agent session containment', () => {
       const result = readAgentSessionForPortfolio(dir)
       assert.equal(result.status, 'unavailable')
       assert.equal(result.reason, 'session metadata is invalid')
+    }
+  })
+
+  test('a filesystem error while checking a session path is unavailable', () => {
+    const dir = sessionFixture()
+    const sessionPath = join(dir, '.anvil', 'session.json')
+    writeFileSync(sessionPath, JSON.stringify({ sessionId: 'ses_ok' }), 'utf8')
+    for (const target of [join(dir, '.anvil'), sessionPath]) {
+      const lstat = (path: string) => {
+        if (path === target) throw Object.assign(new Error('cannot stat session metadata'), { code: 'EIO' })
+        return lstatSync(path, { throwIfNoEntry: false })
+      }
+      const result = readAgentSessionForPortfolio(dir, { lstat })
+      assert.equal(result.status, 'unavailable', target)
+      assert.equal(result.reason, 'session metadata could not be read', target)
+    }
+  })
+
+  test('ENOENT and ENOTDIR remain absent, not unavailable', () => {
+    const dir = sessionFixture()
+    const sessionPath = join(dir, '.anvil', 'session.json')
+    for (const target of [join(dir, '.anvil'), sessionPath]) {
+      for (const code of ['ENOENT', 'ENOTDIR']) {
+        const lstat = (path: string) => {
+          if (path === target) throw Object.assign(new Error(code), { code })
+          return lstatSync(path, { throwIfNoEntry: false })
+        }
+        const result = readAgentSessionForPortfolio(dir, { lstat })
+        assert.deepEqual(result, { status: 'absent', session: null, reason: null }, `${target} ${code}`)
+      }
     }
   })
 })

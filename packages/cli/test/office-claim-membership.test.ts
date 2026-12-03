@@ -8,7 +8,16 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -339,6 +348,33 @@ describe('portfolio claim membership through crew status', () => {
       assert.equal(member.agentSessionStatus, 'unavailable', entry.name)
       assert.equal(member.agentSessionId, null, entry.name)
       assert.equal(member.agentSessionReason, entry.reason, entry.name)
+    }
+  })
+
+  test('an unreadable session path is unavailable and keeps PID liveness', (t) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      t.skip('permission-based filesystem errors need a non-root POSIX host')
+      return
+    }
+    const { env, git } = isolated()
+    const root = temp('anvil-claim-membership-session-unreadable-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    const worktree = addWorktree(git, repo, root)
+    writeSession(worktree, { sessionId: 'ses_unreadable' })
+    writeClaim(repo, worktree, { pid: process.pid })
+    const stateDir = join(worktree, '.anvil')
+    chmodSync(stateDir, 0o000)
+    try {
+      const { member } = successful(repo, portfolioEnv(env))
+      assert.equal(member.worktreeMembership, 'verified')
+      // The same permissions can make Git status unknown too; the session verdict and PID
+      // liveness must still be reported independently of that probe.
+      assert.equal(member.agentAlive, true)
+      assert.equal(member.agentSessionStatus, 'unavailable')
+      assert.equal(member.agentSessionId, null)
+      assert.equal(member.agentSessionReason, 'session metadata could not be read')
+    } finally {
+      chmodSync(stateDir, 0o755)
     }
   })
 
