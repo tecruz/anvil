@@ -71,6 +71,76 @@ function recompressedAtlas(level: number, edit?: (filtered: Buffer) => void): Bu
   ])
 }
 
+function paethPredictor(left: number, above: number, upperLeft: number): number {
+  const estimate = left + above - upperLeft
+  const distanceLeft = Math.abs(estimate - left)
+  const distanceAbove = Math.abs(estimate - above)
+  const distanceUpperLeft = Math.abs(estimate - upperLeft)
+  if (distanceLeft <= distanceAbove && distanceLeft <= distanceUpperLeft) return left
+  if (distanceAbove <= distanceUpperLeft) return above
+  return upperLeft
+}
+
+/** Re-encode the committed pixels using the requested PNG filter type for each row. */
+function refilteredAtlas(
+  filterForRow: (row: number) => number,
+  editPixels?: (pixels: Buffer, rowBytes: number) => void,
+): Buffer {
+  const source = readFileSync(committedAtlas)
+  let offset = 8
+  let ihdr = Buffer.alloc(0)
+  const idat: Buffer[] = []
+  while (offset < source.length) {
+    const length = source.readUInt32BE(offset)
+    const type = source.toString('ascii', offset + 4, offset + 8)
+    const data = source.subarray(offset + 8, offset + 8 + length)
+    if (type === 'IHDR') ihdr = Buffer.from(data)
+    if (type === 'IDAT') idat.push(Buffer.from(data))
+    offset += 12 + length
+  }
+
+  const filtered = inflateSync(Buffer.concat(idat))
+  const width = ihdr.readUInt32BE(0)
+  const height = ihdr.readUInt32BE(4)
+  const bytesPerPixel = 4
+  const rowBytes = width * bytesPerPixel
+  const pixels = Buffer.alloc(rowBytes * height)
+  for (let y = 0; y < height; y++) {
+    const start = y * (rowBytes + 1)
+    assert.equal(filtered[start], 0, 'the committed atlas rows use filter type 0')
+    filtered.copy(pixels, y * rowBytes, start + 1, start + 1 + rowBytes)
+  }
+  editPixels?.(pixels, rowBytes)
+
+  const encoded = Buffer.alloc((rowBytes + 1) * height)
+  for (let y = 0; y < height; y++) {
+    const filter = filterForRow(y)
+    assert.ok(filter >= 1 && filter <= 4, `unsupported test filter ${filter}`)
+    const outputStart = y * (rowBytes + 1)
+    const rowStart = y * rowBytes
+    encoded[outputStart] = filter
+    for (let index = 0; index < rowBytes; index++) {
+      const value = pixels[rowStart + index] ?? 0
+      const left = index >= bytesPerPixel ? (pixels[rowStart + index - bytesPerPixel] ?? 0) : 0
+      const above = y > 0 ? (pixels[rowStart - rowBytes + index] ?? 0) : 0
+      const upperLeft = y > 0 && index >= bytesPerPixel ? (pixels[rowStart - rowBytes + index - bytesPerPixel] ?? 0) : 0
+      let predictor: number
+      if (filter === 1) predictor = left
+      else if (filter === 2) predictor = above
+      else if (filter === 3) predictor = Math.floor((left + above) / 2)
+      else predictor = paethPredictor(left, above, upperLeft)
+      encoded[outputStart + 1 + index] = (value - predictor) & 0xff
+    }
+  }
+
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(encoded, { level: 9 })),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
 function manifest(overrides: Record<string, unknown> = {}): Buffer {
   return Buffer.from(JSON.stringify({ version: 1, name: 'Harbour Lantern FC', labels: {}, ...overrides }), 'utf8')
 }
@@ -354,6 +424,28 @@ describe('bundled default atlas', () => {
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
   })
 
+  test('accepts identical pixels re-encoded with each PNG filter type', () => {
+    for (const filter of [1, 2, 3, 4]) {
+      const output = join(temp(`anvil-office-atlas-filter-${filter}-`), 'office.png')
+      writeFileSync(
+        output,
+        refilteredAtlas(() => filter),
+      )
+      const result = spawnSync(process.execPath, [generatedAtlas, '--check', output], { encoding: 'utf8' })
+      assert.equal(result.status, 0, `filter ${filter}: ${result.stdout}\n${result.stderr}`)
+    }
+  })
+
+  test('accepts identical pixels with a different filter type on every row', () => {
+    const output = join(temp('anvil-office-atlas-mixed-filters-'), 'office.png')
+    writeFileSync(
+      output,
+      refilteredAtlas((row) => (row % 4) + 1),
+    )
+    const result = spawnSync(process.execPath, [generatedAtlas, '--check', output], { encoding: 'utf8' })
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
+  })
+
   test('rejects a one-pixel change even when the PNG is otherwise valid', () => {
     const output = join(temp('anvil-office-atlas-pixel-'), 'office.png')
     writeFileSync(
@@ -365,6 +457,22 @@ describe('bundled default atlas', () => {
     const result = spawnSync(process.execPath, [generatedAtlas, '--check', output], { encoding: 'utf8' })
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /no longer matches its source script/)
+  })
+
+  test('rejects a one-pixel change re-encoded with a non-zero filter', () => {
+    const output = join(temp('anvil-office-atlas-filtered-pixel-'), 'office.png')
+    writeFileSync(
+      output,
+      refilteredAtlas(
+        () => 4,
+        (pixels) => {
+          pixels[0] = (pixels[0] ?? 0) ^ 0xff
+        },
+      ),
+    )
+    const result = spawnSync(process.execPath, [generatedAtlas, '--check', output], { encoding: 'utf8' })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /different pixels/)
   })
 
   test('the fixed slot table is unique and inside the 8 by 8 grid', () => {

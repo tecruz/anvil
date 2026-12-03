@@ -411,6 +411,73 @@ function decodePng(bytes) {
   return { ihdr, idat: Buffer.concat(idat), ancillary }
 }
 
+/** The PNG Paeth predictor for filter type 4. */
+function paethPredictor(left, above, upperLeft) {
+  const estimate = left + above - upperLeft
+  const distanceLeft = Math.abs(estimate - left)
+  const distanceAbove = Math.abs(estimate - above)
+  const distanceUpperLeft = Math.abs(estimate - upperLeft)
+  if (distanceLeft <= distanceAbove && distanceLeft <= distanceUpperLeft) return left
+  if (distanceAbove <= distanceUpperLeft) return above
+  return upperLeft
+}
+
+/**
+ * Undo the per-row PNG filters (types 0 through 4) so two encodings can be compared by
+ * pixel bytes rather than by the chosen filter or deflate stream. Interlaced images are
+ * rejected because their scanline layout is not a simple sequence of filtered rows.
+ */
+function unfilterScanlines(filtered, ihdr) {
+  if (ihdr[12] !== 0) throw new Error('is interlaced; --check only supports non-interlaced PNGs')
+
+  const width = ihdr.readUInt32BE(0)
+  const height = ihdr.readUInt32BE(4)
+  const bitDepth = ihdr[8]
+  const colorType = ihdr[9]
+  const channelsByColorType = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }
+  const channels = channelsByColorType[colorType]
+  if (channels === undefined) throw new Error(`has unsupported colour type ${colorType}`)
+
+  const bitsPerPixel = bitDepth * channels
+  const bytesPerPixel = Math.max(1, Math.ceil(bitsPerPixel / 8))
+  const rowBytes = Math.ceil((width * bitsPerPixel) / 8)
+  const expectedLength = (rowBytes + 1) * height
+  if (filtered.length !== expectedLength) {
+    throw new Error(`has ${filtered.length} bytes of IDAT data; expected ${expectedLength}`)
+  }
+
+  const pixels = Buffer.alloc(rowBytes * height)
+  let source = 0
+  let destination = 0
+  let previous = Buffer.alloc(rowBytes)
+  for (let y = 0; y < height; y++) {
+    const filter = filtered[source]
+    source += 1
+    const row = filtered.subarray(source, source + rowBytes)
+    source += rowBytes
+    const current = pixels.subarray(destination, destination + rowBytes)
+
+    for (let index = 0; index < rowBytes; index++) {
+      const left = index >= bytesPerPixel ? current[index - bytesPerPixel] : 0
+      const above = previous[index]
+      const upperLeft = index >= bytesPerPixel ? previous[index - bytesPerPixel] : 0
+      let predictor
+      if (filter === 0) predictor = 0
+      else if (filter === 1) predictor = left
+      else if (filter === 2) predictor = above
+      else if (filter === 3) predictor = Math.floor((left + above) / 2)
+      else if (filter === 4) predictor = paethPredictor(left, above, upperLeft)
+      else throw new Error(`uses unknown scanline filter type ${filter}`)
+
+      current[index] = (row[index] + predictor) & 0xff
+    }
+
+    previous = current
+    destination += rowBytes
+  }
+  return pixels
+}
+
 function decodedAtlasMismatch(current, generated) {
   let decoded
   try {
@@ -418,6 +485,7 @@ function decodedAtlasMismatch(current, generated) {
   } catch (error) {
     return `cannot be decoded: ${error instanceof Error ? error.message : String(error)}`
   }
+  if (decoded.ihdr[12] !== 0) return 'is interlaced; --check only supports non-interlaced PNGs'
   if (!decoded.ihdr.equals(generated.ihdr)) return 'has different IHDR fields'
   if (
     decoded.ancillary.length !== generated.ancillary.length ||
@@ -432,7 +500,16 @@ function decodedAtlasMismatch(current, generated) {
   } catch (error) {
     return `has IDAT data that cannot be inflated: ${error instanceof Error ? error.message : String(error)}`
   }
-  if (!filtered.equals(generated.raw)) return 'has different pixels'
+
+  let actualPixels
+  let expectedPixels
+  try {
+    actualPixels = unfilterScanlines(filtered, decoded.ihdr)
+    expectedPixels = unfilterScanlines(generated.raw, generated.ihdr)
+  } catch (error) {
+    return `has IDAT data that cannot be decoded: ${error instanceof Error ? error.message : String(error)}`
+  }
+  if (!actualPixels.equals(expectedPixels)) return 'has different pixels'
   return null
 }
 
