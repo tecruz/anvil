@@ -26,6 +26,8 @@ export interface RunOptions extends DiscoverOptions {
   /** Skip the network sources. The local scan still runs. */
   localOnly?: boolean
   env?: NodeJS.ProcessEnv
+  /** Office-only boundary for installed-skill roots and files. */
+  allowLocalPath?: (path: string) => boolean
   /** MCP registry base. Defaults to the public one. */
   mcpRegistry?: string
 }
@@ -88,9 +90,12 @@ export function matchTerms(playbookId: string, seeds: DiscoverSeeds): CuratedSki
 export function discoverLocal(
   playbookId: string,
   seeds: DiscoverSeeds,
-  options: { env?: NodeJS.ProcessEnv } = {},
+  options: { env?: NodeJS.ProcessEnv; allowPath?: (path: string) => boolean } = {},
 ): { entries: DiscoveryEntry[]; note: SourceNote } {
-  const skills = scanLocalSkills(options.env === undefined ? {} : { env: options.env })
+  const skills = scanLocalSkills({
+    ...(options.env === undefined ? {} : { env: options.env }),
+    ...(options.allowPath === undefined ? {} : { allowPath: options.allowPath }),
+  })
   const terms = matchTerms(playbookId, seeds)
   const matched = skills.filter((s) => skillMatchesSeeds(s, terms))
 

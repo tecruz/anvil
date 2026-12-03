@@ -16,8 +16,18 @@
  */
 
 import { execFile } from 'node:child_process'
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+} from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { AnvilError, ErrorCode } from '@anvil/core'
 import { withDirectoryLock } from './lock.ts'
@@ -562,6 +572,247 @@ export async function pruneWorktrees(cwd: string): Promise<void> {
 // Worktree state
 // ---------------------------------------------------------------------------
 
+/**
+ * Parse a single path from Git's line output without trimming filename whitespace.
+ *
+ * A leading or trailing space is a valid filename character and changes which directory
+ * Git reads, so only the terminating newline is removed. Output that cannot be parsed
+ * unambiguously (no terminator, or an embedded newline) stays `null` and thus `unknown`.
+ */
+function outputPath(result: RunResult): string | null {
+  if (!result.stdout.endsWith('\n')) return null
+  const path = result.stdout.slice(0, -1)
+  return path === '' || /[\r\n]/.test(path) ? null : path
+}
+
+export type SplitIndexState = 'active' | 'clear' | 'unknown'
+
+/** The answer to a split-index safety probe, with the reason when the index is not clear. */
+export interface SplitIndexProbe {
+  state: SplitIndexState
+  reason: string | null
+}
+
+export interface SplitIndexOptions {
+  /**
+   * Portfolio reads also require the index file itself to be a regular file inside the Git
+   * directory Git reports. Setup keeps its existing index-file semantics.
+   */
+  containIndex?: boolean
+}
+
+const SPLIT_INDEX_ACTIVE_REASON = 'the Git index uses a split index; refusing to read it'
+const SPLIT_INDEX_UNKNOWN_REASON = 'could not verify whether the Git index uses a split index; refusing to read status'
+
+/** Whether `candidate` is `root` or lies below it, using platform path semantics. */
+function pathWithin(root: string, candidate: string): boolean {
+  const base = process.platform === 'win32' ? root.toLowerCase() : root
+  const target = process.platform === 'win32' ? candidate.toLowerCase() : candidate
+  const rel = relative(base, target)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+/**
+ * Strictly validate `git config --bool` output. Only the literal booleans can establish a
+ * fact; a warning, another value or a non-zero exit other than "unset" stays unknown.
+ */
+function splitIndexSetting(value: string): 'true' | 'false' | null {
+  const match = /^(true|false)\r?\n?$/.exec(value)
+  return match === null ? null : (match[1] as 'true' | 'false')
+}
+
+/**
+ * A split index is rewritten (its `sharedindex.*` mtime is refreshed) by merely reading
+ * it, even with `--no-optional-locks`. Detect it before any command that reads the index.
+ *
+ * `sharedindex.*` is not guaranteed to sit beside the index. A relocated `GIT_INDEX_FILE`
+ * can point outside the Git directory while the shared index stays in the Git directory,
+ * and a linked index resolves elsewhere again, so both the index directory (as Git was
+ * given it, without following links) and the resolved Git directory are checked.
+ *
+ * Shared with `setup.ts`; both callers refuse on anything other than a proven clear index.
+ * Portfolio reads additionally use `containIndex` so the index file itself cannot be a
+ * link or resolve outside the Git directory Git reported.
+ */
+export async function splitIndexActive(
+  root: string,
+  call: (args: string[]) => Promise<RunResult>,
+  options: SplitIndexOptions = {},
+): Promise<SplitIndexProbe> {
+  const [config, indexPath, gitDirPath] = await Promise.all([
+    call(['config', '--bool', '--get', 'core.splitIndex']),
+    // No --path-format: Git falls back to a shared index beside the index path *as given*,
+    // and the canonical form resolves a symlinked index away from that directory.
+    call(['rev-parse', '--git-path', 'index']),
+    call(['rev-parse', '--path-format=absolute', '--absolute-git-dir']),
+  ])
+  // A warning means the setting was only partly read, and an unexpected value cannot prove
+  // either active or clear. Only exact `true`/`false` are facts; exit 1 means "unset" only
+  // when Git printed nothing, and exit 0 must have printed a value.
+  if (config.stderr.trim() !== '') return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
+  if (config.exitCode === 0) {
+    if (config.stdout === '') return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
+    const setting = splitIndexSetting(config.stdout)
+    if (setting === 'true') return { state: 'active', reason: SPLIT_INDEX_ACTIVE_REASON }
+    if (setting !== 'false') return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
+  } else if (config.exitCode === 1) {
+    if (config.stdout !== '') return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
+  } else {
+    // The setting cannot be read, so the index cannot be proven safe to read either.
+    return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
+  }
+  const pathOutputOk = (result: RunResult): boolean => result.exitCode === 0 && result.stderr.trim() === ''
+  if (!pathOutputOk(indexPath) || !pathOutputOk(gitDirPath)) {
+    return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
+  }
+  const reportedIndex = outputPath(indexPath)
+  const reportedGitDir = outputPath(gitDirPath)
+  // Ambiguous output cannot be scanned safely, so the index is not read.
+  if (reportedIndex === null || reportedGitDir === null) {
+    return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
+  }
+  const indexLiteral = isAbsolute(reportedIndex) ? reportedIndex : `${root}${sep}${reportedIndex}`
+  try {
+    const gitDir = realpathSync.native(reportedGitDir)
+    if (options.containIndex === true) {
+      const info = lstatSync(indexLiteral, { throwIfNoEntry: false })
+      if (info !== undefined) {
+        // A link or junction means the path Git will read is not the one just verified.
+        if (info.isSymbolicLink()) {
+          return { state: 'unknown', reason: 'the Git index is a link; refusing to read status' }
+        }
+        // `git status` opens and locks the index. A FIFO, socket, device or directory at that
+        // path can block or fail in ways lstat cannot bound, so only a regular file is read.
+        // A missing index is fine: Git treats it as an empty index and never blocks on it.
+        if (!info.isFile()) {
+          return {
+            state: 'unknown',
+            reason: 'the Git index is not a regular file; refusing to read status',
+          }
+        }
+        const indexReal = realpathSync.native(indexLiteral)
+        if (!pathWithin(gitDir, indexReal)) {
+          return {
+            state: 'unknown',
+            reason: 'the Git index resolves outside the Git directory; refusing to read status',
+          }
+        }
+      }
+    }
+    // Resolve the *parent* with filesystem semantics, not `resolve()`, which collapses
+    // `..` lexically. With `link -> /outside/child`, `/repo/link/../index` is really
+    // `/outside/index`, and Git looks for a shared index beside `/outside`. Keeping the
+    // final component unresolved also preserves the directory a linked index was named in.
+    const lexicalParent = dirname(indexLiteral)
+    // No `normalizeGitPath` here: its fallback collapses `..` lexically when realpath
+    // fails, which could scan the wrong directory. A failure must stay `unknown`.
+    const indexParent = realpathSync.native(lexicalParent)
+    const dirs = new Set([indexParent, gitDir])
+    for (const dir of dirs) {
+      // A case-insensitive filesystem can open `sharedindex.*` under any casing, so any
+      // casing is treated as a shared index rather than risk reading one.
+      if (readdirSync(dir).some((name) => name.toLowerCase().startsWith('sharedindex.'))) {
+        return { state: 'active', reason: SPLIT_INDEX_ACTIVE_REASON }
+      }
+    }
+    return { state: 'clear', reason: null }
+  } catch {
+    return { state: 'unknown', reason: SPLIT_INDEX_UNKNOWN_REASON }
+  }
+}
+
+/** A validated set of filter overrides, or why the configuration cannot be overridden safely. */
+export type FilterOverrideResult = { ok: true; args: string[] } | { ok: false; reason: string }
+
+const FILTER_OUTPUT_UNKNOWN_REASON = 'could not parse configured Git filter names; refusing to read status'
+const FILTER_NAME_UNSAFE_REASON =
+  'a configured Git filter name cannot be represented safely in -c; refusing to read status'
+
+/**
+ * Overrides for every configured filter driver, from NUL-delimited `config --name-only` output.
+ *
+ * Names only: the configured command may contain credentials and is never copied out. A
+ * filter can be invoked by `status` even when it is marked optional, so every attribute
+ * that could run a helper is neutralised and `required` is cleared.
+ *
+ * The output is validated before any override is built. `-c key=value` splits on `=`, so a
+ * legal subsection such as `foo=bar` cannot be written as `filter.foo=bar.clean=` without
+ * becoming a different key; such a name is rejected instead of leaving the real driver
+ * active. A subsection may contain dots, so the driver name is everything between the first
+ * `filter.` and the *last* dot. Any malformed or unterminated record is rejected too.
+ *
+ * The array overload is kept for callers that already split the output; it performs the same
+ * name validation but cannot check NUL termination. Production readers pass the raw output.
+ */
+export function filterOverrideArgs(configOutput: string): FilterOverrideResult
+/** @deprecated Pass the raw NUL-delimited output so termination is validated too. */
+export function filterOverrideArgs(configNames: readonly string[]): string[]
+export function filterOverrideArgs(input: string | readonly string[]): FilterOverrideResult | string[] {
+  if (typeof input !== 'string') {
+    const parsed = validatedFilterOverrideArgs(input.map((name) => `${name}\0`).join(''))
+    if (!parsed.ok) throw new Error(parsed.reason)
+    return parsed.args
+  }
+  return validatedFilterOverrideArgs(input)
+}
+
+function validatedFilterOverrideArgs(configOutput: string): FilterOverrideResult {
+  const records: string[] = []
+  if (configOutput !== '') {
+    // `--null` terminates every record with NUL. Without the final terminator the tail may
+    // be truncated, so it cannot prove which filter names are configured.
+    if (!configOutput.endsWith('\0')) return { ok: false, reason: FILTER_OUTPUT_UNKNOWN_REASON }
+    records.push(...configOutput.slice(0, -1).split('\0'))
+  }
+
+  const names = new Set<string>()
+  for (const record of records) {
+    if (record === '' || !record.startsWith('filter.')) {
+      return { ok: false, reason: FILTER_OUTPUT_UNKNOWN_REASON }
+    }
+    const rest = record.slice('filter.'.length)
+    const lastDot = rest.lastIndexOf('.')
+    if (lastDot <= 0 || lastDot === rest.length - 1) {
+      return { ok: false, reason: FILTER_OUTPUT_UNKNOWN_REASON }
+    }
+    const name = rest.slice(0, lastDot)
+    // An empty name cannot be overridden; `=` changes the meaning of the whole -c
+    // argument; NUL or a line break cannot appear in one argument at all.
+    if (name === '' || name.includes('=') || name.includes('\0') || name.includes('\n') || name.includes('\r')) {
+      return { ok: false, reason: FILTER_NAME_UNSAFE_REASON }
+    }
+    const variable = rest.slice(lastDot + 1)
+    if (variable === 'clean' || variable === 'smudge' || variable === 'process' || variable === 'required') {
+      names.add(name)
+    }
+  }
+
+  const args: string[] = []
+  for (const name of names) {
+    args.push(
+      '-c',
+      `filter.${name}.clean=`,
+      '-c',
+      `filter.${name}.smudge=`,
+      '-c',
+      `filter.${name}.process=`,
+      '-c',
+      `filter.${name}.required=false`,
+    )
+  }
+  return { ok: true, args }
+}
+
+export interface WorktreeStatusOptions {
+  /**
+   * Office/portfolio hard boundary: disable configured filters, fsmonitor and the
+   * untracked cache, ignore submodules, and refuse to read a split index.
+   */
+  portfolioRead?: boolean
+  /** Environment for the probe; defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv
+}
+
 export interface WorktreeStatus {
   /** Uncommitted changes in the worktree. */
   dirty: boolean
@@ -580,6 +831,38 @@ export interface WorktreeStatus {
   lastCommitSubject: string | null
 }
 
+function unknownWorktreeStatus(reason: string): WorktreeStatus {
+  return {
+    dirty: false,
+    changes: [],
+    statusReadOk: false,
+    statusReadError: reason,
+    unpushed: null,
+    hasUpstream: false,
+    lastCommitAgeSeconds: null,
+    lastCommitSubject: null,
+  }
+}
+
+/**
+ * Turn a rejected safety probe into a status reason without echoing absolute paths.
+ *
+ * A GitRunner can reject for reasons outside Git's exit-code model (spawn failure, output
+ * buffer overflow), and the rejection message may name paths. Keep only the first line and
+ * replace path-shaped fragments; the status is unknown either way.
+ */
+function sanitizedProbeFailure(action: string, error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  const firstLine = message.split(/\r?\n/, 1)[0]?.trim() ?? ''
+  const sanitized = firstLine
+    .replace(/(?:[A-Za-z]:[\\/]|\/)[^\s"']*/g, '<path>')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return sanitized === ''
+    ? `could not ${action}; refusing to read status`
+    : `could not ${action} (${sanitized}); refusing to read status`
+}
+
 /**
  * Worktree state, with the two "would lose work" conditions reported **separately**.
  *
@@ -591,35 +874,120 @@ export interface WorktreeStatus {
  * `statusReadError` explains why. The injected runner lets tests force that failure without
  * making a broken repository.
  */
-export async function worktreeStatus(cwd: string, run: GitRunner = git): Promise<WorktreeStatus> {
+export async function worktreeStatus(
+  cwd: string,
+  run: GitRunner = git,
+  options: WorktreeStatusOptions = {},
+): Promise<WorktreeStatus> {
   // The dashboard calls this on every load/refresh, so every probe must be read-only: no index
   // refresh, no fsmonitor/filter helpers, no lazy fetch. On Git older than 2.45 the unknown
   // --no-lazy-fetch option fails closed rather than silently fetching.
-  const options = { cwd, env: readOnlyGitEnv() }
-  const call = (args: string[]) =>
-    run(['--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false', ...args], options)
-  const statusRes = await call(['status', '--porcelain'])
-  const statusReadOk = statusRes.exitCode === 0
+  const readEnv = readOnlyGitEnv(options.env ?? process.env)
+  const base = ['--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false']
+  const optionsWithEnv = { cwd, env: readEnv }
+  let call: (args: string[]) => Promise<RunResult>
+
+  if (options.portfolioRead === true) {
+    const probeBase = ['--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false']
+    let filters: RunResult
+    try {
+      filters = await run(
+        [...probeBase, 'config', '--null', '--name-only', '--get-regexp', '^filter\\.'],
+        optionsWithEnv,
+      )
+    } catch (error) {
+      // A rejected runner (spawn failure, output overflow) is not a clean status.
+      return unknownWorktreeStatus(sanitizedProbeFailure('verify configured Git filters', error))
+    }
+    // A warning means the configuration was only partly read. Exit 0 means filters were
+    // printed, so empty stdout is inconsistent; exit 1 means "none" only when stdout is
+    // empty. Anything else cannot prove either presence or absence and must stay unknown.
+    const filtersPrinted = filters.exitCode === 0 && filters.stdout !== ''
+    const filtersAbsent = filters.exitCode === 1 && filters.stdout === ''
+    if (filters.stderr.trim() !== '' || !(filtersPrinted || filtersAbsent)) {
+      return unknownWorktreeStatus(
+        filters.stderr.trim() ||
+          `could not verify configured Git filters (exit ${filters.exitCode}); refusing to read status`,
+      )
+    }
+    const overrides = filterOverrideArgs(filtersPrinted ? filters.stdout : '')
+    if (!overrides.ok) return unknownWorktreeStatus(overrides.reason)
+
+    const guardedCall = async (args: string[]): Promise<RunResult> => run([...base, ...args], optionsWithEnv)
+    let split: SplitIndexProbe
+    try {
+      split = await splitIndexActive(cwd, guardedCall, { containIndex: true })
+    } catch (error) {
+      return unknownWorktreeStatus(sanitizedProbeFailure('inspect the Git index', error))
+    }
+    if (split.state !== 'clear') {
+      return unknownWorktreeStatus(split.reason ?? SPLIT_INDEX_UNKNOWN_REASON)
+    }
+
+    call = (args: string[]) =>
+      run(
+        [
+          '--no-pager',
+          '--no-optional-locks',
+          '--no-lazy-fetch',
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'core.untrackedCache=false',
+          ...overrides.args,
+          ...args,
+        ],
+        optionsWithEnv,
+      )
+  } else {
+    call = (args: string[]) => run([...base, ...args], optionsWithEnv)
+  }
+
+  const statusArgs =
+    options.portfolioRead === true ? ['status', '--porcelain', '--ignore-submodules=all'] : ['status', '--porcelain']
+  let statusRes: RunResult
+  try {
+    statusRes = await call(statusArgs)
+  } catch (error) {
+    // A rejected runner (spawn failure, output overflow) never becomes a clean status. Only
+    // portfolio reads degrade it; ordinary callers keep the existing rejection behaviour.
+    if (options.portfolioRead !== true) throw error
+    return unknownWorktreeStatus(sanitizedProbeFailure('read Git status', error))
+  }
+  // In portfolio mode Git can exit 0 while warning that it could not open a directory; that
+  // is not clean. Ordinary callers keep their existing exit-code-only contract.
+  const statusReadOk = statusRes.exitCode === 0 && (options.portfolioRead !== true || statusRes.stderr.trim() === '')
   const changes = statusReadOk ? statusRes.stdout.split('\n').filter((l) => l.trim() !== '') : []
   const statusReadError = statusReadOk
     ? null
     : statusRes.stderr.trim() || statusRes.stdout.trim() || `git status exited ${statusRes.exitCode}`
 
-  const upstreamRes = await call(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])
-  const hasUpstream = upstreamRes.exitCode === 0
+  // Metadata is secondary to the status verdict: a rejected probe degrades the field it
+  // feeds instead of rejecting the whole portfolio read. Unmarked runs still propagate.
+  const optionalCall = async (args: string[]): Promise<RunResult | null> => {
+    try {
+      return await call(args)
+    } catch (error) {
+      if (options.portfolioRead !== true) throw error
+      return null
+    }
+  }
+
+  const upstreamRes = await optionalCall(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])
+  const hasUpstream = upstreamRes !== null && upstreamRes.exitCode === 0
   let unpushed: number | null = null
   if (hasUpstream) {
-    const count = await call(['rev-list', '--count', '@{upstream}..HEAD'])
-    if (count.exitCode === 0) {
+    const count = await optionalCall(['rev-list', '--count', '@{upstream}..HEAD'])
+    if (count !== null && count.exitCode === 0) {
       const n = Number.parseInt(count.stdout.trim(), 10)
       unpushed = Number.isFinite(n) ? n : null
     }
   }
 
-  const log = await call(['log', '-1', '--format=%ct%x00%s'])
+  const log = await optionalCall(['log', '-1', '--format=%ct%x00%s'])
   let lastCommitAgeSeconds: number | null = null
   let lastCommitSubject: string | null = null
-  if (log.exitCode === 0) {
+  if (log !== null && log.exitCode === 0) {
     const [ts, subject] = log.stdout.trim().split('\0')
     const parsed = Number.parseInt(ts ?? '', 10)
     if (Number.isFinite(parsed)) lastCommitAgeSeconds = Math.max(0, Math.floor(Date.now() / 1000) - parsed)
@@ -638,8 +1006,8 @@ export async function worktreeStatus(cwd: string, run: GitRunner = git): Promise
   }
 }
 
-export async function currentBranch(cwd: string): Promise<string | null> {
-  const res = await git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd })
+export async function currentBranch(cwd: string, run: GitRunner = git): Promise<string | null> {
+  const res = await run(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd })
   if (res.exitCode !== 0) return null
   const b = res.stdout.trim()
   return b === 'HEAD' || b === '' ? null : b

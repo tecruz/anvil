@@ -42,6 +42,7 @@ import {
   probeProcessLiveness,
 } from '@anvil/worktrees/crew'
 import { formatCost, lookupSessionCosts } from '../cost.ts'
+import { isPortfolioReadMode } from '../office/environment.ts'
 import { ticketProviderFor } from '../tickets.ts'
 import {
   type CurrentEvidenceRecord,
@@ -680,7 +681,8 @@ async function crewStatusFlow(
   repoRoot: string,
   args: ReturnType<typeof parseCliArgs>,
 ): Promise<number | undefined> {
-  const statuses = await claimStatuses(repoRoot)
+  const portfolioRead = isPortfolioReadMode(process.env)
+  const statuses = await claimStatuses(repoRoot, portfolioRead ? { portfolioRead: true } : {})
   const registry = readClaims(repoRoot)
 
   const rows = await mapWithConcurrency(statuses, 8, async (st) => {
@@ -715,6 +717,7 @@ async function crewStatusFlow(
         present: r.status.present,
         uncommitted: r.status.uncommitted,
         statusProbe: r.status.statusProbe,
+        ...(portfolioRead ? { statusReadOk: r.status.statusReadOk, statusReason: r.status.statusReason } : {}),
         unpushed: r.status.unpushed,
         lastCommitAgeSeconds: r.status.lastCommitAgeSeconds,
         agentPid: r.pid,

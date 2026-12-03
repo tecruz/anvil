@@ -92,6 +92,7 @@ export {
   type MonorepoTool,
   normalizeRelPath,
   type ProfileDiagnostics,
+  type ProfileReadFailure,
   type ProjectProfile,
   type RiskLevel,
   type RiskPath,
@@ -110,10 +111,13 @@ export {
   verificationPlan,
 } from './verify-plan.ts'
 export {
+  createProfileReadBoundary,
   DEFAULT_MAX_FILES,
   extensionOf,
   firstExisting,
   HIDDEN_DIR_ALLOW,
+  type ProfileLstatKind,
+  type ProfileReadBoundary,
   readText,
   SKIP_DIRS,
   SKIP_TEST_DATA_DIRS,

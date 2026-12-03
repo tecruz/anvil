@@ -130,6 +130,14 @@ export interface Stack {
  * A partial profile is still useful, but it must not be presented as a complete one: a
  * file cap or a detector that threw means a consumer is reasoning from an unknown subset.
  */
+/** One in-scope path the profile could not read, with a stable OS error code. */
+export interface ProfileReadFailure {
+  /** Repo-relative POSIX path. Directories keep a trailing slash. */
+  path: string
+  /** Stable OS error code such as `EACCES`; never an absolute path. */
+  code: string
+}
+
 export interface ProfileDiagnostics {
   /** True when the walk stopped at `fileLimit`. */
   truncated: boolean
@@ -145,6 +153,11 @@ export interface ProfileDiagnostics {
    * has `deps: []` because no resolver ran for its ecosystem, not because it has no edges.
    */
   unanalysedDeps?: Array<{ id: string; path: string; reason: string }>
+  /**
+   * Office-only failed in-scope reads. Additive in schema version 1: absent means the
+   * ordinary profile path, never "there were no failures".
+   */
+  readFailures?: ProfileReadFailure[]
 }
 
 export interface ProjectProfile {

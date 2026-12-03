@@ -10,7 +10,15 @@ import { audit, type ReadinessReport } from '@anvil/audit'
 import { AnvilError, ErrorCode, parseCliArgs, renderTable } from '@anvil/core'
 import { discoverRepo } from '@anvil/git'
 import { buildPlan, loadPlaybooks, matchPlaybooks, type Plan, type PlanTier, trustLabel } from '@anvil/playbooks'
-import { buildProfile, type ProjectProfile, profileWarnings } from '@anvil/profile'
+import {
+  type BuildProfileResult,
+  buildProfile,
+  type ProfileReadBoundary,
+  type ProjectProfile,
+  profileWarnings,
+} from '@anvil/profile'
+import { isPortfolioReadMode } from '../office/environment.ts'
+import { createPortfolioGuidancePolicy } from '../office/read-boundary.ts'
 import { liveEntriesForPlan } from './discover.ts'
 import { toPlaybookMatchInfo } from './matches.ts'
 import type { Command, CommandContext } from './types.ts'
@@ -26,7 +34,11 @@ function detectHost(remote: string | null): 'github' | 'gitlab' | 'bitbucket' | 
   return null
 }
 
-async function loadProfile(ctx: CommandContext, target: string | undefined): Promise<ProjectProfile> {
+async function loadProfile(
+  ctx: CommandContext,
+  target: string | undefined,
+  portfolioRead = false,
+): Promise<BuildProfileResult> {
   const dir = target ?? ctx.repoRoot
   if (dir === undefined || dir === null) {
     throw new AnvilError(ErrorCode.NotAGitRepo, 'Not inside a git repository', {
@@ -35,12 +47,16 @@ async function loadProfile(ctx: CommandContext, target: string | undefined): Pro
   }
   const root = resolve(dir)
   const info = target === undefined ? ctx.repo : await discoverRepo(root)
-  return buildProfile(root, {
+  return buildProfile(
     root,
-    host: detectHost(info?.remote ?? null),
-    remote: info?.remote ?? null,
-    defaultBranch: info?.defaultBranch ?? null,
-  }).profile
+    {
+      root,
+      host: detectHost(info?.remote ?? null),
+      remote: info?.remote ?? null,
+      defaultBranch: info?.defaultBranch ?? null,
+    },
+    portfolioRead ? { portfolioRead: true } : {},
+  )
 }
 
 /**
@@ -114,12 +130,22 @@ export const planCommand: Command = {
     const args = parseCliArgs(rawArgs, planCommand.flags)
     const target = typeof args.values.profile === 'string' ? args.values.profile : undefined
     const includeSatisfied = args.values['include-satisfied'] === true
-    const profile = await loadProfile(ctx, target)
+    const portfolioRead = isPortfolioReadMode(process.env)
+    const built = await loadProfile(ctx, target, portfolioRead)
+    const profile: ProjectProfile = built.profile
+    const boundary: ProfileReadBoundary | undefined = built.readBoundary
+    const guidance = portfolioRead ? createPortfolioGuidancePolicy({ cwd: ctx.cwd, env: process.env }) : null
+    const allowGuidancePath = (path: string): boolean => guidance === null || guidance.isAllowedPath(path, ctx.cwd)
 
-    const { playbooks, warnings } = loadPlaybooks(process.env)
+    const { playbooks, warnings } = loadPlaybooks(
+      process.env,
+      guidance === null ? {} : { allowDirectory: allowGuidancePath },
+    )
     const matches = matchPlaybooks(profile, playbooks)
     const report: ReadinessReport = audit(profile, {
       playbookMatches: toPlaybookMatchInfo(matches, profile),
+      ...(portfolioRead ? { portfolioRead: true } : {}),
+      ...(boundary === undefined ? {} : { boundary }),
     })
 
     // Discovery runs *after* matching, because the cache is keyed by playbook id and a
@@ -134,7 +160,12 @@ export const planCommand: Command = {
     }
     const { live, warnings: liveWarnings } = await liveEntriesForPlan(
       matches.map((m) => m.playbook),
-      { offline, refresh, cwd: ctx.cwd },
+      {
+        offline,
+        refresh,
+        cwd: ctx.cwd,
+        ...(guidance === null ? {} : { allowLocalPath: allowGuidancePath }),
+      },
     )
 
     const profileWarningList = profileWarnings(profile)
@@ -142,7 +173,11 @@ export const planCommand: Command = {
       report,
       profile,
       matches,
-      planWarnings(report, profileWarningList, [...warnings, ...liveWarnings]),
+      planWarnings(report, profileWarningList, [
+        ...warnings,
+        ...liveWarnings,
+        ...(guidance === null ? [] : guidance.notices),
+      ]),
       live,
       { includeSatisfied },
     )

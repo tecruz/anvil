@@ -51,6 +51,7 @@ import {
   removeWorktree,
   resolveBaseRef,
   type WorktreeStatus,
+  type WorktreeStatusOptions,
   withRepoLock,
   worktreeStatus,
 } from '@anvil/git'
@@ -993,6 +994,10 @@ export interface ClaimStatus {
   uncommitted: number | null
   /** Whether the uncommitted count could be sampled. */
   statusProbe: StatusProbe
+  /** True only when the status probe completed and its output was trusted. */
+  statusReadOk: boolean
+  /** Why the status probe was refused or failed, or null when it succeeded. */
+  statusReason: string | null
   /** Commits not on an upstream. */
   unpushed: number | null
   hasUpstream: boolean
@@ -1005,7 +1010,10 @@ export interface ClaimStatus {
 }
 
 /** Live status for every claim, reconciled against what git actually reports. */
-export async function claimStatuses(repoRoot: string): Promise<ClaimStatus[]> {
+export async function claimStatuses(
+  repoRoot: string,
+  options: WorktreeStatusOptions & { statusRunner?: GitRunner } = {},
+): Promise<ClaimStatus[]> {
   const registry = readClaims(repoRoot)
   const out: ClaimStatus[] = []
 
@@ -1017,6 +1025,8 @@ export async function claimStatuses(repoRoot: string): Promise<ClaimStatus[]> {
         present: false,
         uncommitted: null,
         statusProbe: 'unavailable',
+        statusReadOk: false,
+        statusReason: 'worktree is not present',
         unpushed: null,
         hasUpstream: false,
         lastCommitAgeSeconds: null,
@@ -1027,13 +1037,29 @@ export async function claimStatuses(repoRoot: string): Promise<ClaimStatus[]> {
       continue
     }
 
-    const status = await worktreeStatus(claim.worktreePath)
-    const branch = await currentBranch(claim.worktreePath)
+    const status = await worktreeStatus(claim.worktreePath, options.statusRunner ?? git, {
+      ...(options.portfolioRead === true ? { portfolioRead: true } : {}),
+      ...(options.env === undefined ? {} : { env: options.env }),
+    })
+    let branch: string | null
+    try {
+      branch =
+        options.portfolioRead === true
+          ? await currentBranch(claim.worktreePath, options.statusRunner ?? git)
+          : await currentBranch(claim.worktreePath)
+    } catch (error) {
+      // A rejected branch probe must not escape a portfolio status read. The status itself
+      // is still valid; the mismatch simply cannot be established. Unmarked runs unchanged.
+      if (options.portfolioRead !== true) throw error
+      branch = null
+    }
     out.push({
       claim,
       present: true,
       uncommitted: status.statusReadOk ? status.changes.length : null,
       statusProbe: status.statusReadOk ? 'ok' : 'unavailable',
+      statusReadOk: status.statusReadOk,
+      statusReason: status.statusReadError,
       unpushed: status.unpushed,
       hasUpstream: status.hasUpstream,
       lastCommitAgeSeconds: status.lastCommitAgeSeconds,

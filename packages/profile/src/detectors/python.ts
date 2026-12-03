@@ -85,7 +85,7 @@ const UV_SAFE = [
 
 /** Line-based readers for the flat formats Python uses. */
 function readTomlish(ctx: DetectorContext, relPath: string): string | null {
-  const { text } = readText(join(ctx.root, ctx.resolve(relPath)))
+  const { text } = (ctx.readText ?? readText)(join(ctx.root, ctx.resolve(relPath)))
   return text
 }
 

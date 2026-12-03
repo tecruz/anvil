@@ -33,7 +33,7 @@ import { mobileDetectors } from './mobile.ts'
 import { shellDetectors } from './shell.ts'
 
 function read(ctx: DetectorContext, rel: string): string | null {
-  return readText(join(ctx.root, ctx.resolve(rel))).text
+  return (ctx.readText ?? readText)(join(ctx.root, ctx.resolve(rel))).text
 }
 
 /**

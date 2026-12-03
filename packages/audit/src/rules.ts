@@ -14,7 +14,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, posix } from 'node:path'
-import type { CommandEntry, ProjectProfile } from '@anvil/profile'
+import type { CommandEntry, ProfileReadBoundary, ProjectProfile } from '@anvil/profile'
 import { globToRegExp, mentionsRunner, normalizeRelPath, parseJsonc } from '@anvil/profile'
 import { estimateTokens, FAIL_INSTRUCTION_BYTES, formatBytes, WARN_INSTRUCTION_BYTES } from './budget.ts'
 import type { Fix, Layer, PlaybookMatchInfo, Severity, Status } from './types.ts'
@@ -53,6 +53,14 @@ export interface RuleContext {
    * the second means it was asked and the registry had nothing for this repository.
    */
   playbookMatches: readonly PlaybookMatchInfo[] | null
+  /** Office-only reasons for in-scope reads that failed. */
+  readFailures?: string[]
+  /** Office-only recorder used by rule read helpers without a shared boundary. */
+  recordReadFailure?: (path: string, error: unknown) => void
+  /** Office-only containment shared with the profile walk and engine. */
+  boundary?: ProfileReadBoundary
+  /** Boundary failures at this context's creation, so audit reports only its own reads. */
+  readFailureStart?: number
 }
 
 export interface Rule {
@@ -297,7 +305,7 @@ function verifyInstructionSources(ctx: RuleContext): {
     // A directory entry is expanded into the member files the walker recorded; a regular
     // file has no such members and is read directly.
     for (const member of members.length > 0 ? members : [path]) {
-      const text = readRepoText(root, member)
+      const text = readRepoText(root, member, ctx)
       if (text === null) continue
       readSomething = true
       sources.push({ path: member, text, line: evidenceLine(text) })
@@ -612,7 +620,7 @@ const INSTRUCTION_BUDGET: Rule = {
     if (primary !== null) {
       // Null when the primary is a directory (Cursor rules) rather than a file: there are
       // no "first 80 lines" to inspect, and saying so would be a false accusation.
-      const early = firstLinesOf(ctx.profile.root, primary.path, COMMAND_LEAD_LINES)
+      const early = firstLinesOf(ctx.profile.root, primary.path, COMMAND_LEAD_LINES, ctx)
       if (early !== null && !mentionsRunner(early)) {
         parts.push(
           `${primary.path} names no runnable command in its first ${COMMAND_LEAD_LINES} lines, which is where the guidance that pays for itself belongs.`,
@@ -646,14 +654,19 @@ function primaryInstructionFile(
 const COMMAND_LEAD_LINES = 80
 
 /** The first N lines of a file, or null when the path is not a readable file. */
-function firstLinesOf(root: string, path: string, count: number): string | null {
+function firstLinesOf(root: string, path: string, count: number, ctx: RuleContext): string | null {
   try {
+    if (ctx.boundary !== undefined) {
+      const text = ctx.boundary.readText(join(root, ...path.split('/'))).text
+      return text === null ? null : text.split('\n').slice(0, count).join('\n')
+    }
     const absolute = join(root, ...path.split('/'))
     if (!statSync(absolute).isFile()) return null
     const text = readFileSync(absolute, 'utf8')
     return text.split('\n').slice(0, count).join('\n')
-  } catch {
+  } catch (err) {
     // Unreadable is not evidence of anything. The size half of the rule still stands.
+    reportReadFailure(ctx.recordReadFailure, path, err)
     return null
   }
 }
@@ -1309,24 +1322,24 @@ const AGENT_CONFIG: Rule = {
   order: 43,
   evaluate(ctx) {
     const root = ctx.profile.root
-    const commands = filesUnder(root, '.opencode/commands').filter((f) => f.endsWith('.md'))
-    const opencodeFiles = filesUnder(root, '.opencode')
+    const commands = filesUnder(root, '.opencode/commands', ctx).filter((f) => f.endsWith('.md'))
+    const opencodeFiles = filesUnder(root, '.opencode', ctx)
     const skills = [
       ...new Set([
-        ...filesUnder(root, '.agents/skills'),
-        ...filesUnder(root, '.claude/skills'),
-        ...filesUnder(root, '.opencode/skills'),
+        ...filesUnder(root, '.agents/skills', ctx),
+        ...filesUnder(root, '.claude/skills', ctx),
+        ...filesUnder(root, '.opencode/skills', ctx),
       ]),
     ].filter((f) => f.endsWith('/SKILL.md'))
     // Other instruction sources an agent actually loads. Read from disk, not from the
     // profile walk: a truncated walk would otherwise make a stale CLAUDE.md invisible.
     const instructionFiles = [
       ...['CLAUDE.md', '.github/copilot-instructions.md', '.cursorrules'].filter((rel) =>
-        existsSync(join(root, ...rel.split('/'))),
+        relativeExists(root, rel, ctx),
       ),
-      ...filesUnder(root, '.cursor/rules'),
+      ...filesUnder(root, '.cursor/rules', ctx),
     ]
-    const config = readInstructionsConfig(root)
+    const config = readInstructionsConfig(root, ctx)
 
     if (commands.length === 0 && skills.length === 0 && instructionFiles.length === 0 && config.patterns.length === 0) {
       return na('No agent commands, skills, instruction files or instruction globs to check')
@@ -1341,7 +1354,7 @@ const AGENT_CONFIG: Rule = {
     }
 
     for (const file of [...commands, ...skills, ...instructionFiles]) {
-      const text = readRepoText(root, file)
+      const text = readRepoText(root, file, ctx)
       // A file that was listed and then disappeared between walk and read is not evidence
       // of a stale reference; it is evidence that the tree moved while we looked at it.
       if (text === null) continue
@@ -1368,7 +1381,7 @@ const AGENT_CONFIG: Rule = {
         }
         if (skip) continue
 
-        const scripts = scriptsIn(root, dir)
+        const scripts = scriptsIn(root, dir, ctx)
         if (scripts === null) continue
         for (const match of row.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+(?:run|run-script)\s+([A-Za-z0-9:._-]+)/g)) {
           // A script name can contain dots, but the full stop ending the sentence is not
@@ -1402,7 +1415,9 @@ const AGENT_CONFIG: Rule = {
           ? normalizeRelPath(target)
           : posix.normalize(posix.join(posix.dirname(file), target))
         if (resolved.startsWith('..') || resolved === '') continue
-        if (!existsSync(join(root, ...resolved.split('/')))) {
+        // Blocked or unreadable targets are unknown, not stale: the walker intentionally
+        // does not look inside a nested checkout or through a link.
+        if (relativePathState(root, resolved, ctx) === 'missing') {
           note(file, lineAt(text, match.index ?? 0), `links to "${target}", which does not exist`)
         }
       }
@@ -1415,13 +1430,17 @@ const AGENT_CONFIG: Rule = {
         const normalized = normalizeRelPath(pattern)
         const line = lineContaining(config.text, pattern)
         if (!/[*?{}[\]]/.test(normalized)) {
-          if (!existsSync(join(root, ...normalized.split('/')))) {
+          // Blocked or unreadable targets are unknown, not missing.
+          if (relativePathState(root, normalized, ctx) === 'missing') {
             note(config.path, line, `instructions entry "${pattern}" does not exist`)
           }
           continue
         }
-        // A truncated walk cannot prove that a glob matched nothing.
+        // A truncated walk cannot prove that a glob matched nothing. Office mode excludes
+        // nested checkouts and directory links from the walk, so a glob that matched only
+        // an excluded path looks identical to one that matched nothing; leave both alone.
         if (ctx.profile.diagnostics.truncated) continue
+        if (ctx.boundary !== undefined) continue
         const re = globToRegExp(normalized)
         if (!localFiles.some((f) => re.test(f))) {
           note(config.path, line, `instructions entry "${pattern}" matches no tracked file`)
@@ -1453,15 +1472,49 @@ const AGENT_CONFIG: Rule = {
 /** Files under a repo-relative directory, bounded so a pathological config tree cannot hang the audit. */
 const CONFIG_SCAN_LIMIT = 500
 
-function filesUnder(root: string, relDir: string): string[] {
+type RelativePathState = 'exists' | 'missing' | 'unknown'
+
+/**
+ * Repo-relative existence, distinguishing absence from a deliberate exclusion.
+ *
+ * In Office mode a blocked path (nested checkout, directory link, outside link) or an
+ * unreadable in-scope path answers `unknown`, not `missing`: the walker was told not to
+ * look there, so the rule cannot turn that into negative evidence. An unreadable in-scope
+ * path is still recorded on the boundary and surfaces as a degraded reason.
+ */
+function relativePathState(root: string, rel: string, ctx: RuleContext): RelativePathState {
+  const path = join(root, ...rel.split('/'))
+  if (ctx.boundary === undefined) return existsSync(path) ? 'exists' : 'missing'
+  const kind = ctx.boundary.lstat(path)
+  if (kind === 'missing') return 'missing'
+  if (kind === 'blocked' || kind === 'error') return 'unknown'
+  return 'exists'
+}
+
+/** Repo-relative existence for positive detection, bounded in Office mode. */
+function relativeExists(root: string, rel: string, ctx: RuleContext): boolean {
+  return relativePathState(root, rel, ctx) === 'exists'
+}
+
+function filesUnder(root: string, relDir: string, ctx: RuleContext): string[] {
   const out: string[] = []
+  const dirPath = (rel: string): string => join(root, ...rel.split('/'))
   const walk = (rel: string, depth: number): void => {
     if (depth > 8 || out.length >= CONFIG_SCAN_LIMIT) return
-    let entries: Array<import('node:fs').Dirent>
-    try {
-      entries = readdirSync(join(root, ...rel.split('/')), { withFileTypes: true })
-    } catch {
-      return
+    let entries: Array<import('node:fs').Dirent> | null
+    if (ctx.boundary === undefined) {
+      try {
+        entries = readdirSync(dirPath(rel), { withFileTypes: true })
+      } catch (err) {
+        reportReadFailure(ctx.recordReadFailure, rel, err)
+        return
+      }
+    } else {
+      // A directory link or a nested checkout is deliberately out of scope: it supplies
+      // no files and no failure. An unreadable in-scope directory is recorded by the
+      // boundary and becomes a degraded reason.
+      entries = ctx.boundary.readDirectory(dirPath(rel))
+      if (entries === null) return
     }
     for (const entry of entries) {
       if (out.length >= CONFIG_SCAN_LIMIT) return
@@ -1474,17 +1527,31 @@ function filesUnder(root: string, relDir: string): string[] {
   return out
 }
 
-function readRepoText(root: string, rel: string): string | null {
+function reportReadFailure(
+  onFailure: ((path: string, error: unknown) => void) | undefined,
+  path: string,
+  error: unknown,
+): void {
+  const code = (error as NodeJS.ErrnoException).code
+  // A file that disappeared between the walk and the read is not a failed in-scope read.
+  if (code === 'ENOENT' || code === 'ENOTDIR') return
+  onFailure?.(path, error)
+}
+
+function readRepoText(root: string, rel: string, ctx: RuleContext): string | null {
+  const path = join(root, ...rel.split('/'))
+  if (ctx.boundary !== undefined) return ctx.boundary.readText(path).text
   try {
-    return readFileSync(join(root, ...rel.split('/')), 'utf8')
-  } catch {
+    return readFileSync(path, 'utf8')
+  } catch (err) {
+    reportReadFailure(ctx.recordReadFailure, rel, err)
     return null
   }
 }
 
 /** The scripts block of the package.json in `dir`, or null when there is nothing to judge. */
-function scriptsIn(root: string, dir: string): Record<string, string> | null {
-  const text = readRepoText(root, packageJsonPath(dir))
+function scriptsIn(root: string, dir: string, ctx: RuleContext): Record<string, string> | null {
+  const text = readRepoText(root, packageJsonPath(dir), ctx)
   if (text === null) return null
   try {
     const parsed: unknown = JSON.parse(text)
@@ -1520,9 +1587,9 @@ interface InstructionsConfig {
   patterns: string[]
 }
 
-function readInstructionsConfig(root: string): InstructionsConfig {
+function readInstructionsConfig(root: string, ctx: RuleContext): InstructionsConfig {
   for (const rel of ['opencode.json', 'opencode.jsonc']) {
-    const text = readRepoText(root, rel)
+    const text = readRepoText(root, rel, ctx)
     if (text === null) continue
     const parsed = parseJsonc(text)
     if (parsed === null) continue
@@ -1898,15 +1965,11 @@ function isTestDataPath(path: string): boolean {
  * configurations set it with no token in sight. Treating it as one produced a false positive
  * on a file that contained no secret at all.
  */
-function npmrcHasToken(root: string, path: string): boolean {
-  try {
-    const text = readFileSync(join(root, ...path.split('/')), 'utf8')
-    return /(_authToken|_auth\s*=|_password\s*=)/i.test(text)
-  } catch {
-    // Unreadable is not evidence of a token, and guessing "secret" on an unreadable file
-    // is the same false positive by another route.
-    return false
-  }
+function npmrcHasToken(root: string, path: string, ctx: RuleContext): boolean {
+  const text = readRepoText(root, path, ctx)
+  // Unreadable is not evidence of a token, and guessing "secret" on an unreadable file
+  // is the same false positive by another route.
+  return text === null ? false : /(_authToken|_auth\s*=|_password\s*=)/i.test(text)
 }
 
 /**
@@ -1929,13 +1992,13 @@ function npmrcHasToken(root: string, path: string): boolean {
  * nothing proved otherwise, and an unreadable file is reported as unreadable rather than as
  * a secret.
  */
-function pemClassification(root: string, path: string): 'private' | 'public' | 'opaque' | 'unreadable' {
-  let text: string
-  try {
-    text = readFileSync(join(root, ...path.split('/')), 'utf8')
-  } catch {
-    return 'unreadable'
-  }
+function pemClassification(
+  root: string,
+  path: string,
+  ctx: RuleContext,
+): 'private' | 'public' | 'opaque' | 'unreadable' {
+  const text = readRepoText(root, path, ctx)
+  if (text === null) return 'unreadable'
   // Checked before the public arm on purpose: a bundle holding a certificate *and* a private
   // key is a secret, and the certificate must not launder it.
   if (/-----BEGIN (?:[A-Z0-9 ]*)PRIVATE KEY-----/.test(text)) return 'private'
@@ -1977,7 +2040,7 @@ const SECRET_SCAN: Rule = {
     const real: string[] = []
     for (const file of shaped) {
       if (/(^|\/)\.npmrc$/.test(file)) {
-        if (npmrcHasToken(ctx.profile.root, file)) real.push(file)
+        if (npmrcHasToken(ctx.profile.root, file, ctx)) real.push(file)
         else tokenFree.push(file)
         continue
       }
@@ -1990,7 +2053,7 @@ const SECRET_SCAN: Rule = {
         // After the test-path exemption, so a committed fixture key is still reported as a
         // fixture rather than as a leak -- the second pass decided that on purpose. Every
         // other `.pem`/`.key` is opened before it is judged.
-        const kind = pemClassification(ctx.profile.root, file)
+        const kind = pemClassification(ctx.profile.root, file, ctx)
         if (kind === 'private') real.push(file)
         else if (kind === 'public') publishable.push(file)
         else if (kind === 'unreadable') uninspected.push(file)

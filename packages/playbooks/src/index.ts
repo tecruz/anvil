@@ -45,6 +45,7 @@ export {
 } from './plan.ts'
 export {
   BUILTIN_PLAYBOOK_SOURCE,
+  type LoadPlaybooksOptions,
   type LoadResult,
   loadBuiltins,
   loadPlaybooks,

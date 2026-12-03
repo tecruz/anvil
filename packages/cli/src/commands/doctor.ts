@@ -22,14 +22,18 @@ import { AnvilError, ErrorCode, parseCliArgs, renderTable, type Style } from '@a
 import { discoverRepo } from '@anvil/git'
 import { loadPlaybooks, matchPlaybooks } from '@anvil/playbooks'
 import {
+  type BuildProfileResult,
   buildProfile,
   type CommandEntry,
   detectTrackerCandidates,
+  type ProfileReadBoundary,
   type ProjectProfile,
   profileWarnings,
   type TrackerDetection,
   type VcsHost,
 } from '@anvil/profile'
+import { isPortfolioReadMode } from '../office/environment.ts'
+import { createPortfolioGuidancePolicy } from '../office/read-boundary.ts'
 import { toPlaybookMatchInfo } from './matches.ts'
 import type { Command, CommandContext } from './types.ts'
 
@@ -50,11 +54,12 @@ function detectHost(remote: string): VcsHost {
  * with total confidence. The enclosing repo is consulted only for provenance (host,
  * remote, default branch).
  */
-export async function loadProfile(
+async function loadProfileResult(
   ctx: CommandContext,
   target: string | undefined,
   maxFiles?: number,
-): Promise<ProjectProfile> {
+  portfolioRead = false,
+): Promise<BuildProfileResult> {
   const dir = target ?? ctx.repoRoot
   if (dir === undefined || dir === null) {
     throw new AnvilError(ErrorCode.NotAGitRepo, 'Not inside a git repository', {
@@ -73,8 +78,20 @@ export async function loadProfile(
       remote: info?.remote ?? null,
       defaultBranch: info?.defaultBranch ?? null,
     },
-    maxFiles === undefined ? {} : { maxFiles },
-  ).profile
+    {
+      ...(maxFiles === undefined ? {} : { maxFiles }),
+      ...(portfolioRead ? { portfolioRead: true } : {}),
+    },
+  )
+}
+
+export async function loadProfile(
+  ctx: CommandContext,
+  target: string | undefined,
+  maxFiles?: number,
+  portfolioRead = false,
+): Promise<ProjectProfile> {
+  return (await loadProfileResult(ctx, target, maxFiles, portfolioRead)).profile
 }
 
 export function parseMaxFiles(value: unknown): number | undefined {
@@ -316,14 +333,25 @@ export const doctorCommand: Command = {
     const args = parseCliArgs(rawArgs, doctorCommand.flags)
     const target = typeof args.values.profile === 'string' ? args.values.profile : undefined
     const maxFiles = parseMaxFiles(args.values['max-files'])
-    const profile = await loadProfile(ctx, target, maxFiles)
+    const portfolioRead = isPortfolioReadMode(process.env)
+    const built = await loadProfileResult(ctx, target, maxFiles, portfolioRead)
+    const profile = built.profile
+    const boundary: ProfileReadBoundary | undefined = built.readBoundary
 
-    const { playbooks } = loadPlaybooks(process.env)
+    // Unsafe global guidance is simply left out in portfolio mode; if audit coverage was
+    // otherwise unchanged there is nothing to add to `degraded`.
+    const guidance = portfolioRead ? createPortfolioGuidancePolicy({ cwd: ctx.cwd, env: process.env }) : null
+    const { playbooks } = loadPlaybooks(
+      process.env,
+      guidance === null ? {} : { allowDirectory: (directory: string) => guidance.isAllowedPath(directory, ctx.cwd) },
+    )
     const matches = matchPlaybooks(profile, playbooks)
     const layers = parseLayers(args.values.layer)
     const report = audit(profile, {
       ...(layers === null ? {} : { layers }),
       playbookMatches: toPlaybookMatchInfo(matches, profile),
+      ...(portfolioRead ? { portfolioRead: true } : {}),
+      ...(boundary === undefined ? {} : { boundary }),
     })
 
     const failOn = parseSeverity(args.values['fail-on']) ?? (args.values.strict === true ? 'high' : null)
@@ -331,7 +359,16 @@ export const doctorCommand: Command = {
     const located = stackLocations(profile)
     // Advisory only: the candidate set is read-only evidence and is deliberately not a
     // Finding. It never enters the score, the grade, the threshold or the exit code.
-    const tracker = detectTrackerCandidates(profile.root, profile.vcs.remote)
+    const trackerStart = boundary?.failures.length ?? 0
+    const tracker = detectTrackerCandidates(profile.root, profile.vcs.remote, boundary)
+    // A tracker read that failed in scope is lost audit coverage, not just a partial
+    // candidate list: it belongs in the same `degraded` array as every other failed read.
+    if (boundary !== undefined) {
+      for (const failure of boundary.failures.slice(trackerStart)) {
+        const reason = `could not read '${failure.path}' (${failure.code})`
+        if (!report.degraded.some((entry) => entry.reason === reason)) report.degraded.push({ reason })
+      }
+    }
     // Additive to the readiness report, not a new contract: a caller that only knows the
     // report fields is unaffected, and a caller that wants the candidates now gets them.
     const payload = { ...report, runners, tracker }

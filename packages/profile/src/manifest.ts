@@ -14,10 +14,15 @@ export interface JsonObject {
 }
 
 export function readJson(
-  ctx: { root: string; maxFileBytes: number; resolve?: (rel: string) => string },
+  ctx: {
+    root: string
+    maxFileBytes: number
+    resolve?: (rel: string) => string
+    readText?: (path: string) => ReturnType<typeof readText>
+  },
   relPath: string,
 ): JsonObject | null {
-  const { text, bytes } = readText(join(ctx.root, ctx.resolve?.(relPath) ?? relPath))
+  const { text, bytes } = (ctx.readText ?? readText)(join(ctx.root, ctx.resolve?.(relPath) ?? relPath))
   if (text === null || bytes > ctx.maxFileBytes) return null
   try {
     const parsed: unknown = JSON.parse(text)
@@ -29,10 +34,15 @@ export function readJson(
 }
 
 export function readJsonc(
-  ctx: { root: string; maxFileBytes: number; resolve?: (rel: string) => string },
+  ctx: {
+    root: string
+    maxFileBytes: number
+    resolve?: (rel: string) => string
+    readText?: (path: string) => ReturnType<typeof readText>
+  },
   relPath: string,
 ): JsonObject | null {
-  const { text, bytes } = readText(join(ctx.root, ctx.resolve?.(relPath) ?? relPath))
+  const { text, bytes } = (ctx.readText ?? readText)(join(ctx.root, ctx.resolve?.(relPath) ?? relPath))
   if (text === null || bytes > ctx.maxFileBytes) return null
   return parseJsonc(text)
 }

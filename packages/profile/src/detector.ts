@@ -24,6 +24,7 @@ import type {
   Stack,
   Tooling,
 } from './types.ts'
+import type { ProfileReadBoundary, ReadTextResult } from './walk.ts'
 
 /** Mutable accumulator handed to each detector. */
 export interface ProfileDraft {
@@ -66,6 +67,17 @@ export interface DetectorContext {
    * for the ordinary layout.
    */
   resolve(rel: string): string
+  /**
+   * Office-only bounded reader. Absent for ordinary profile runs, where detectors read
+   * through `readText` exactly as before.
+   */
+  readText?: (path: string) => ReadTextResult
+  /**
+   * Office-only containment boundary. Absent for ordinary runs; when present, every
+   * filesystem probe a detector makes against repository-controlled paths must go through
+   * it so a link or nested checkout supplies no evidence.
+   */
+  boundary?: ProfileReadBoundary
 }
 
 export interface Detector {

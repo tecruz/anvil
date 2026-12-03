@@ -360,10 +360,14 @@ function renderProposals(ctx: CommandContext, blocks: readonly string[], warning
 export function loadLocalForPlan(
   playbooks: ReadonlyArray<{ id: string; discover: DiscoverSeeds }>,
   env: NodeJS.ProcessEnv = process.env,
+  allowLocalPath?: (path: string) => boolean,
 ): Map<string, DiscoveryEntry[]> {
   const live = new Map<string, DiscoveryEntry[]>()
   for (const playbook of playbooks) {
-    const entries = discoverLocal(playbook.id, playbook.discover, { env }).entries
+    const entries = discoverLocal(playbook.id, playbook.discover, {
+      env,
+      ...(allowLocalPath === undefined ? {} : { allowPath: allowLocalPath }),
+    }).entries
     if (entries.length > 0) live.set(playbook.id, entries)
   }
   return live
@@ -444,6 +448,8 @@ export async function liveEntriesForPlan(
     cwd: string
     /** Injected in the unit test; the real `process.env` in every other call. */
     env?: NodeJS.ProcessEnv
+    /** Office-only boundary for installed-skill roots and files. */
+    allowLocalPath?: (path: string) => boolean
     /** Injected in the unit test; the real one in every other call. */
     refreshLive?: (
       playbooks: ReadonlyArray<{ id: string; discover: DiscoverSeeds }>,
@@ -452,7 +458,8 @@ export async function liveEntriesForPlan(
   },
 ): Promise<{ live: Map<string, DiscoveryEntry[]>; warnings: string[] }> {
   const env = options.env ?? process.env
-  if (options.offline) return { live: loadLocalForPlan(playbooks, env), warnings: [] }
+  const allowLocalPath = options.allowLocalPath
+  if (options.offline) return { live: loadLocalForPlan(playbooks, env, allowLocalPath), warnings: [] }
 
   const refresh = options.refreshLive ?? refreshLive
 
@@ -464,8 +471,12 @@ export async function liveEntriesForPlan(
       online: true,
       env,
       fetchImpl: liveFetch,
+      ...(allowLocalPath === undefined ? {} : { allowLocalPath }),
     })
-    const live = mergeLive(new Map<string, DiscoveryEntry[]>(), [result.live, loadLocalForPlan(playbooks, env)])
+    const live = mergeLive(new Map<string, DiscoveryEntry[]>(), [
+      result.live,
+      loadLocalForPlan(playbooks, env, allowLocalPath),
+    ])
     return { live, warnings: result.warnings }
   }
 
@@ -500,7 +511,7 @@ export async function liveEntriesForPlan(
     if (hasSeeds(playbook.discover)) pending.push(playbook)
   }
 
-  const local = loadLocalForPlan(playbooks, env)
+  const local = loadLocalForPlan(playbooks, env, allowLocalPath)
   if (pending.length === 0) return { live: mergeLive(new Map<string, DiscoveryEntry[]>(), [local, cached]), warnings }
 
   const result = await refresh(pending, {
@@ -508,6 +519,7 @@ export async function liveEntriesForPlan(
     online: true,
     env,
     fetchImpl: liveFetch,
+    ...(allowLocalPath === undefined ? {} : { allowLocalPath }),
   })
   warnings.push(...result.warnings)
   return { live: mergeLive(new Map<string, DiscoveryEntry[]>(), [local, cached, result.live]), warnings }

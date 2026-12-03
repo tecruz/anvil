@@ -8,4 +8,5 @@
 export * from './config.ts'
 export * from './environment.ts'
 export * from './portfolio-snapshot.ts'
+export * from './read-boundary.ts'
 export * from './slots.ts'

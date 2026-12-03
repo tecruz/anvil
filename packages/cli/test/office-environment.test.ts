@@ -55,6 +55,18 @@ describe('office Git environment', () => {
     assert.equal(env.GIT_CONFIG_COUNT, '1')
   })
 
+  test('an inherited marker in any case is replaced by the canonical marker', () => {
+    const cleared = officeGitEnvironment({
+      PATH: '/bin',
+      anvil_internal_portfolio_read: '0',
+      ANVIL_Internal_Portfolio_Read: '0',
+    })
+
+    assert.equal(cleared.ANVIL_INTERNAL_PORTFOLIO_READ, '1')
+    const markerKeys = Object.keys(cleared).filter((key) => key.toLowerCase() === 'anvil_internal_portfolio_read')
+    assert.deepEqual(markerKeys, ['ANVIL_INTERNAL_PORTFOLIO_READ'])
+  })
+
   test('the PR 1 repository override helper keeps ordinary config injectors intact', () => {
     // officeGitEnvironment is additive: it must not change the single-repo helper's contract.
     const env = {
