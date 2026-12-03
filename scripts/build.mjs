@@ -8,7 +8,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
@@ -16,6 +16,29 @@ import { build } from 'esbuild'
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..')
 const outfile = join(repoRoot, 'packages', 'cli', 'dist', 'cli.js')
+
+/**
+ * The bundled default Office atlas.
+ *
+ * ADR-0029 caps the raw PNG at 48 KiB. The bytes are inlined as Base64 into the one-file
+ * bundle; the source PNG stays a source asset and is not added to either package allowlist.
+ */
+const ATLAS_MAX_BYTES = 48 * 1024
+const atlasPath = join(repoRoot, 'packages', 'dashboard', 'art', 'office.png')
+const atlas = readFileSync(atlasPath)
+if (atlas.byteLength > ATLAS_MAX_BYTES) {
+  console.error(
+    `Default Office atlas is ${atlas.byteLength} bytes, over the ${ATLAS_MAX_BYTES}-byte budget: ${atlasPath}`,
+  )
+  process.exit(1)
+}
+// Fail a real checkout's build when the committed PNG no longer matches its source script.
+// Some isolated eval fixtures copy only the build inputs; they legitimately lack the
+// generator, while the package tests and the dashboard suite still cover reproducibility.
+const atlasGenerator = join(repoRoot, 'scripts', 'generate-office-atlas.mjs')
+if (existsSync(atlasGenerator)) {
+  execFileSync(process.execPath, [atlasGenerator, '--check'], { cwd: repoRoot, stdio: 'inherit' })
+}
 
 /**
  * The version to inject.
@@ -108,6 +131,7 @@ const result = await build({
   define: {
     __ANVIL_VERSION__: JSON.stringify(version),
     __ANVIL_SCHEMA_VERSION__: JSON.stringify(1),
+    __ANVIL_OFFICE_ATLAS_BASE64__: JSON.stringify(atlas.toString('base64')),
   },
   minify: process.env.ANVIL_MINIFY === '1',
   sourcemap: process.env.ANVIL_SOURCEMAP === '1' ? 'inline' : false,
@@ -123,4 +147,5 @@ try {
 
 const bytes = Object.values(result.metafile.outputs).reduce((n, o) => n + o.bytes, 0)
 process.stdout.write(`anvil bundle: ${outfile} (${(bytes / 1024).toFixed(1)} kB)\n`)
+process.stdout.write(`default Office atlas: ${atlasPath} (${atlas.byteLength} bytes)\n`)
 process.stdout.write(`plugin bundle: ${join(pluginOut, 'index.js')}\n`)

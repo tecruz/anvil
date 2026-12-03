@@ -8,7 +8,16 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -34,6 +43,52 @@ function tempDir(prefix: string): string {
   const d = mkdtempSync(join(tmpdir(), prefix))
   temps.push(d)
   return d
+}
+
+const ATLAS_FILE = join(REPO_ROOT, 'packages', 'dashboard', 'art', 'office.png')
+
+/**
+ * A unique string no real theme fixture or asset contains. Private themes are generated in
+ * temporary directories at test time; neither tarball may carry their bytes or files.
+ */
+const PRIVATE_THEME_SENTINEL = 'ANVIL_PRIVATE_THEME_SENTINEL_7f3c9a2b6d'
+
+function allFiles(directory: string): string[] {
+  const files: string[] = []
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const full = join(directory, entry.name)
+    if (entry.isDirectory()) files.push(...allFiles(full))
+    else if (entry.isFile()) files.push(full)
+  }
+  return files
+}
+
+/**
+ * Inspect the packed members, not the source tree: the default atlas must be in the bundle
+ * as Base64, the README must carry the notice, and no private-theme fixture may ship.
+ */
+async function assertBundledTheme(tarball: string, bundleMember: string): Promise<void> {
+  const directory = tempDir('anvil-theme-tarball-')
+  const extracted = await runProcess('tar', ['xzf', tarball, '-C', directory])
+  assert.equal(extracted.exitCode, 0, `tar failed: ${extracted.stderr}`)
+
+  const atlas = readFileSync(ATLAS_FILE)
+  const base64 = atlas.toString('base64')
+  const bundle = readFileSync(join(directory, ...bundleMember.split('/')), 'utf8')
+  assert.ok(bundle.includes(base64), `the bundle is missing the exact committed atlas bytes (${atlas.byteLength})`)
+  assert.ok(Buffer.from(base64, 'base64').equals(atlas), 'the embedded atlas round-trips to the committed PNG')
+
+  const readme = readFileSync(join(directory, 'package', 'README.md'), 'utf8')
+  assert.match(readme, /default Office atlas is original pixel art by \*\*tecruz\*\*/i)
+  assert.match(readme, /MIT license/i)
+
+  const sentinel = Buffer.from(PRIVATE_THEME_SENTINEL, 'utf8')
+  for (const file of allFiles(directory)) {
+    const relative = file.slice(directory.length).replace(/\\/g, '/')
+    assert.ok(!relative.includes('theme.json'), `tarball contains a private theme manifest: ${relative}`)
+    assert.ok(!relative.endsWith('/office.png'), `tarball contains a private theme atlas: ${relative}`)
+    assert.ok(!readFileSync(file).includes(sentinel), `tarball contains a private-theme sentinel: ${relative}`)
+  }
 }
 
 /**
@@ -461,6 +516,8 @@ describe('the packed tarball installs and runs', () => {
         assert.ok(!path.includes(bad), `tarball contains ${bad}: ${path}`)
       }
     }
+
+    await assertBundledTheme(tarball, 'package/packages/cli/dist/cli.js')
   })
 })
 
@@ -858,6 +915,7 @@ describe('the registry tarball (ADR-0012)', () => {
     for (const required of ['package/dist/cli.js', 'package/package.json', 'package/README.md', 'package/LICENSE']) {
       assert.ok(paths.includes(required), `registry tarball is missing ${required}`)
     }
+    await assertBundledTheme(tarball, 'package/dist/cli.js')
 
     // A clean consumer: no workspace links, no devDependencies, and `--ignore-scripts`
     // because a registry install must not need an install step of its own. The git

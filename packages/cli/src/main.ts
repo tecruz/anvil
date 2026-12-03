@@ -43,6 +43,10 @@ import { versionCommand } from './commands/version.ts'
 import { authCommand, claimCommand, issueCommand, releaseCommand, statusCommand } from './commands/work.ts'
 import { renderCommandHelp, renderRootHelp } from './help.ts'
 
+// The built bundle carries the default Office atlas through this internal accessor. It is
+// not a command, flag, route or MCP tool; PR 4 consumes the bytes.
+export { bundledOfficeAtlas } from './office/atlas.ts'
+
 const COMMANDS: Command[] = [
   authCommand,
   briefCommand,

@@ -1,0 +1,349 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, describe, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { crc32 } from 'node:zlib'
+import {
+  bundledOfficeAtlas,
+  OFFICE_ATLAS_COLUMNS,
+  OFFICE_ATLAS_ROWS,
+  OFFICE_ATLAS_SLOTS,
+  OFFICE_DEFAULT_ATLAS_MAX_BYTES,
+  OFFICE_THEME_LABEL_KEYS,
+  OFFICE_THEME_MAX_JSON_BYTES,
+  OFFICE_THEME_MAX_PIXELS,
+  OFFICE_THEME_MAX_PNG_BYTES,
+  OFFICE_THEME_MAX_SIDE,
+  OFFICE_THEME_MAX_TEXT_CODE_POINTS,
+  OFFICE_THEME_MIN_ATLAS_SIDE,
+  OfficeThemeError,
+  parseOfficePngHeader,
+  parseOfficeThemeDocument,
+} from '@anvil/dashboard'
+
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url))
+const committedAtlas = join(repoRoot, 'packages', 'dashboard', 'art', 'office.png')
+const generatedAtlas = join(repoRoot, 'scripts', 'generate-office-atlas.mjs')
+const temps: string[] = []
+after(() => {
+  for (const directory of temps) rmSync(directory, { recursive: true, force: true })
+})
+
+function temp(prefix: string): string {
+  const directory = mkdtempSync(join(tmpdir(), prefix))
+  temps.push(directory)
+  return directory
+}
+
+function manifest(overrides: Record<string, unknown> = {}): Buffer {
+  return Buffer.from(JSON.stringify({ version: 1, name: 'Harbour Lantern FC', labels: {}, ...overrides }), 'utf8')
+}
+
+function pngHeader(
+  width: number,
+  height: number,
+  overrides: Partial<{
+    signature: number[]
+    length: number
+    type: string
+    bitDepth: number
+    colorType: number
+    compression: number
+    filter: number
+    interlace: number
+  }> = {},
+): Buffer {
+  const bytes = Buffer.alloc(33)
+  Buffer.from(overrides.signature ?? [137, 80, 78, 71, 13, 10, 26, 10]).copy(bytes, 0)
+  bytes.writeUInt32BE(overrides.length ?? 13, 8)
+  bytes.write(overrides.type ?? 'IHDR', 12, 'ascii')
+  bytes.writeUInt32BE(width, 16)
+  bytes.writeUInt32BE(height, 20)
+  bytes[24] = overrides.bitDepth ?? 8
+  bytes[25] = overrides.colorType ?? 6
+  bytes[26] = overrides.compression ?? 0
+  bytes[27] = overrides.filter ?? 0
+  bytes[28] = overrides.interlace ?? 0
+  bytes.writeUInt32BE(crc32(bytes.subarray(12, 29)) >>> 0, 29)
+  return bytes
+}
+
+function category(action: () => unknown): string {
+  try {
+    action()
+  } catch (error) {
+    assert.ok(error instanceof OfficeThemeError, `expected OfficeThemeError, got ${String(error)}`)
+    return error.category
+  }
+  assert.fail('expected the parser to reject the input')
+}
+
+describe('Office theme manifest', () => {
+  test('accepts the closed v1 schema with an empty labels object', () => {
+    assert.deepEqual(parseOfficeThemeDocument(manifest()), {
+      version: 1,
+      name: 'Harbour Lantern FC',
+      labels: {},
+    })
+  })
+
+  test('accepts all four optional labels, ordinary punctuation, accents and emoji', () => {
+    const parsed = parseOfficeThemeDocument(
+      manifest({
+        name: 'Café & "Friends" ⚽',
+        labels: {
+          presidency: 'Presidency — board',
+          dressingRoom: 'Dressing room 👕',
+          medical: 'Medical department',
+          youthAcademy: 'Youth academy',
+        },
+      }),
+    )
+    assert.deepEqual(parsed.labels, {
+      presidency: 'Presidency — board',
+      dressingRoom: 'Dressing room 👕',
+      medical: 'Medical department',
+      youthAcademy: 'Youth academy',
+    })
+  })
+
+  test('normalises text to NFC and counts code points, not UTF-16 units', () => {
+    const parsed = parseOfficeThemeDocument(
+      manifest({
+        name: 'Cafe\u0301',
+        labels: { medical: '⚽'.repeat(OFFICE_THEME_MAX_TEXT_CODE_POINTS) },
+      }),
+    )
+    assert.equal(parsed.name, 'Café')
+    assert.equal(parsed.labels.medical, '⚽'.repeat(OFFICE_THEME_MAX_TEXT_CODE_POINTS))
+
+    assert.equal(
+      category(() => parseOfficeThemeDocument(manifest({ name: '⚽'.repeat(OFFICE_THEME_MAX_TEXT_CODE_POINTS + 1) }))),
+      'invalid label text',
+    )
+  })
+
+  test('rejects unknown top-level keys, missing keys and wrong versions or types', () => {
+    const documents: unknown[] = [
+      { version: 1, name: 'Club', labels: {}, extra: true },
+      { version: 1, name: 'Club' },
+      { version: 1, labels: {} },
+      { name: 'Club', labels: {} },
+      { version: 2, name: 'Club', labels: {} },
+      { version: '1', name: 'Club', labels: {} },
+      { version: 1, name: 42, labels: {} },
+      { version: 1, name: 'Club', labels: [] },
+      { version: 1, name: 'Club', labels: null },
+      { version: 1, name: 'Club', labels: { id: 'x' } },
+      { version: 1, name: 'Club', labels: { presidency: 42 } },
+      [],
+      'not an object',
+      null,
+    ]
+    for (const document of documents) {
+      assert.equal(
+        category(() => parseOfficeThemeDocument(Buffer.from(JSON.stringify(document), 'utf8'))),
+        'theme.json invalid',
+        JSON.stringify(document),
+      )
+    }
+  })
+
+  test('rejects markup, controls, bidi, zero-width characters, BOM and whitespace padding', () => {
+    const bad = [
+      '',
+      '   ',
+      '\t',
+      '\n',
+      ' leading',
+      'trailing ',
+      '<board>',
+      'a > b',
+      'a\u0000b',
+      'a\u001fb',
+      'a\u007fb',
+      'a\u0085b',
+      'a\u061cb',
+      'a\u200eb',
+      'a\u200fb',
+      'a\u202ab',
+      'a\u202eb',
+      'a\u2066b',
+      'a\u2069b',
+      'a\u200bb',
+      'a\u200cb',
+      'a\u200db',
+      'a\u2060b',
+      '\ufeffname',
+    ]
+    for (const text of bad) {
+      const value = JSON.stringify({ version: 1, name: text, labels: { presidency: text } })
+      assert.equal(
+        category(() => parseOfficeThemeDocument(Buffer.from(value, 'utf8'))),
+        'invalid label text',
+      )
+      assert.equal(
+        category(() =>
+          parseOfficeThemeDocument(
+            Buffer.from(JSON.stringify({ version: 1, name: 'Club', labels: { medical: text } })),
+          ),
+        ),
+        'invalid label text',
+      )
+    }
+  })
+
+  test('rejects invalid UTF-8, malformed JSON and a document over 16 KiB', () => {
+    const invalidUtf8 = Buffer.concat([
+      Buffer.from('{"version":1,"name":"'),
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from('","labels":{}}'),
+    ])
+    assert.equal(
+      category(() => parseOfficeThemeDocument(invalidUtf8)),
+      'theme.json invalid',
+    )
+    assert.equal(
+      category(() => parseOfficeThemeDocument(Buffer.from('{', 'utf8'))),
+      'theme.json invalid',
+    )
+
+    const padded = Buffer.concat([manifest(), Buffer.alloc(OFFICE_THEME_MAX_JSON_BYTES, 0x20)])
+    assert.equal(
+      category(() => parseOfficeThemeDocument(padded)),
+      'theme.json too large',
+    )
+  })
+
+  test('keeps the label key list closed and ordered', () => {
+    assert.deepEqual(OFFICE_THEME_LABEL_KEYS, ['presidency', 'dressingRoom', 'medical', 'youthAcademy'])
+  })
+})
+
+describe('Office PNG header', () => {
+  test('accepts the default size, larger atlases and both interlace methods', () => {
+    assert.deepEqual(parseOfficePngHeader(pngHeader(512, 512)), { width: 512, height: 512 })
+    assert.deepEqual(parseOfficePngHeader(pngHeader(1024, 768)), { width: 1024, height: 768 })
+    assert.deepEqual(parseOfficePngHeader(pngHeader(512, 512, { interlace: 1 })), { width: 512, height: 512 })
+    assert.deepEqual(parseOfficePngHeader(pngHeader(512, 512, { bitDepth: 1, colorType: 0 })), {
+      width: 512,
+      height: 512,
+    })
+    // 4096 by 1953 is just under the 8,000,000-pixel cap.
+    assert.deepEqual(parseOfficePngHeader(pngHeader(4096, 1953)), { width: 4096, height: 1953 })
+  })
+
+  test('rejects a bad signature, IHDR, length, CRC or colour/compression/filter field', () => {
+    const cases = [
+      pngHeader(512, 512, { signature: [0, 0, 0, 0, 0, 0, 0, 0] }),
+      pngHeader(512, 512, { type: 'IDAT' }),
+      pngHeader(512, 512, { length: 12 }),
+      pngHeader(512, 512, { bitDepth: 4, colorType: 6 }),
+      pngHeader(512, 512, { bitDepth: 8, colorType: 1 }),
+      pngHeader(512, 512, { compression: 1 }),
+      pngHeader(512, 512, { filter: 1 }),
+      pngHeader(512, 512, { interlace: 2 }),
+      pngHeader(0, 512),
+      pngHeader(512, 0),
+    ]
+    for (const bytes of cases)
+      assert.equal(
+        category(() => parseOfficePngHeader(bytes)),
+        'image not a PNG',
+      )
+
+    const badCrc = pngHeader(512, 512)
+    badCrc[29] = (badCrc[29] ?? 0) ^ 0xff
+    assert.equal(
+      category(() => parseOfficePngHeader(badCrc)),
+      'image not a PNG',
+    )
+    assert.equal(
+      category(() => parseOfficePngHeader(Buffer.alloc(10))),
+      'image not a PNG',
+    )
+  })
+
+  test('enforces the minimum atlas and the maximum side and pixel count', () => {
+    for (const [width, height] of [
+      [OFFICE_THEME_MIN_ATLAS_SIDE - 1, 512],
+      [512, OFFICE_THEME_MIN_ATLAS_SIDE - 1],
+    ]) {
+      assert.equal(
+        category(() => parseOfficePngHeader(pngHeader(width as number, height as number))),
+        'image dimensions too small',
+      )
+    }
+    assert.equal(
+      category(() => parseOfficePngHeader(pngHeader(OFFICE_THEME_MAX_SIDE + 1, 512))),
+      'image dimensions too large',
+    )
+    assert.equal(
+      category(() => parseOfficePngHeader(pngHeader(512, OFFICE_THEME_MAX_SIDE + 1))),
+      'image dimensions too large',
+    )
+    assert.equal(
+      category(() => parseOfficePngHeader(pngHeader(4096, 4096))),
+      'image dimensions too large',
+    )
+    assert.equal(
+      category(() => parseOfficePngHeader(pngHeader(OFFICE_THEME_MAX_PIXELS / 512 + 1, 512))),
+      'image dimensions too large',
+    )
+    assert.equal(
+      category(() => parseOfficePngHeader(Buffer.alloc(OFFICE_THEME_MAX_PNG_BYTES + 1))),
+      'image too large',
+    )
+  })
+})
+
+describe('bundled default atlas', () => {
+  test('matches the committed PNG and stays inside the 48 KiB budget', () => {
+    const committed = readFileSync(committedAtlas)
+    const bundled = bundledOfficeAtlas()
+    assert.ok(bundled.equals(committed), 'the bundled accessor and the committed PNG must be identical')
+    assert.ok(bundled.byteLength <= OFFICE_DEFAULT_ATLAS_MAX_BYTES)
+    assert.deepEqual(parseOfficePngHeader(bundled), { width: 512, height: 512 })
+  })
+
+  test('regenerating the atlas reproduces the committed bytes exactly', () => {
+    const directory = temp('anvil-office-atlas-')
+    const output = join(directory, 'office.png')
+    const result = spawnSync(process.execPath, [generatedAtlas, output], { encoding: 'utf8' })
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
+    assert.ok(
+      readFileSync(output).equals(readFileSync(committedAtlas)),
+      'the committed atlas is stale; run `node scripts/generate-office-atlas.mjs`',
+    )
+  })
+
+  test('the fixed slot table is unique and inside the 8 by 8 grid', () => {
+    const seen = new Set<string>()
+    for (const [name, slot] of Object.entries(OFFICE_ATLAS_SLOTS)) {
+      assert.ok(slot.col >= 0 && slot.col < OFFICE_ATLAS_COLUMNS, `${name} column`)
+      assert.ok(slot.row >= 0 && slot.row < OFFICE_ATLAS_ROWS, `${name} row`)
+      const key = `${slot.col},${slot.row}`
+      assert.ok(!seen.has(key), `${name} reuses slot ${key}`)
+      seen.add(key)
+    }
+    assert.deepEqual(Object.keys(OFFICE_ATLAS_SLOTS).sort(), [
+      'agentAlive',
+      'agentNotRunning',
+      'agentOrphanOverlay',
+      'agentUnknown',
+      'dressingRoomLockers',
+      'floorDressingRoom',
+      'floorMedical',
+      'floorPresidency',
+      'floorYouthAcademy',
+      'medicalCot',
+      'presidencyTaskBoard',
+      'sharedChair',
+      'sharedDesk',
+      'youthAcademyCones',
+    ])
+  })
+})
