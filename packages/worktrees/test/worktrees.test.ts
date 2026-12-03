@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import {
+  type BigIntStats,
   chmodSync,
   constants,
   existsSync,
@@ -9,12 +10,14 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, dirname, join, resolve, win32 } from 'node:path'
 import { after, describe, test } from 'node:test'
 
 import {
@@ -31,6 +34,7 @@ import {
   removeWorktree,
   resolveBaseRef,
   git as runGit,
+  sameCanonicalPath,
   WINDOWS_SAFE_PATH_BUDGET,
   withFetchLock,
   worktreeStatus,
@@ -40,14 +44,18 @@ import { LocalTicketProvider, parseTicketFile, renderTicketFile } from '@anvil/p
 import { branchNameFor, parseRef, slugify, type Ticket } from '@anvil/tickets'
 import { AGENTS_OVERLAY, CONTEXT_FILE, renderAgentsOverlay, renderContextBundle } from '@anvil/tickets/context'
 import {
+  captureClaimWorktreeRootIdentity,
   claimRegistryOpenFlags,
   claimStatuses,
   claimTicket,
   defaultWorktreeRoot,
   findOrphanWorktrees,
+  readAgentSessionForPortfolio,
   readClaims,
   releaseClaim,
   updateClaims,
+  verifyClaimWorktreeMembership,
+  verifyClaimWorktreeRootIdentity,
   verifyRegistryFile,
   writeClaims,
 } from '@anvil/worktrees'
@@ -61,6 +69,25 @@ function temp(prefix: string): string {
   const d = mkdtempSync(join(tmpdir(), prefix))
   temps.push(d)
   return d
+}
+
+/**
+ * Canonicalize a path for an injected filesystem seam, even when its leaf does not exist.
+ *
+ * Production canonicalizes the worktree root before probing, so the seam sees the real path
+ * (`/private/var/...` on macOS, long names on Windows), not the raw temp path. Resolving the
+ * parent keeps a missing session file comparable to the same canonical form.
+ */
+function canonicalSeamPath(path: string): string {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    try {
+      return join(realpathSync.native(dirname(path)), basename(path))
+    } catch {
+      return resolve(path)
+    }
+  }
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -1607,5 +1634,826 @@ describe('shared state resolves against the main worktree', () => {
     const provider = new LocalTicketProvider({ dir })
     await provider.create({ title: 'Shared ticket' })
     assert.equal((await provider.fetch({ provider: 'local', id: '1', key: 'local-1' })).title, 'Shared ticket')
+  })
+})
+
+// ===========================================================================
+// Portfolio claim membership and session containment
+// ===========================================================================
+
+describe('claim worktree membership', () => {
+  function repoWithWorktree(branch = 'feat/local-1') {
+    const repo = makeRepo()
+    const root = temp('anvil-membership-')
+    const worktree = join(root, 'worktree')
+    git(repo, 'worktree', 'add', '-b', branch, worktree)
+    return { repo, root, worktree }
+  }
+
+  test('verifies a registered worktree on the claim branch', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: worktree })
+    assert.equal(result.status, 'verified')
+    assert.equal(result.canonicalWorktreePath, realpathSync.native(worktree))
+    assert.equal(result.reason, null)
+  })
+
+  test('the slot main root is not a claim worktree', async () => {
+    const repo = makeRepo()
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'main', worktreePath: repo })
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /not a registered worktree/)
+  })
+
+  test('a wrong branch is unavailable', async () => {
+    const { repo, worktree } = repoWithWorktree('feat/other')
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: worktree })
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.reason, 'claim branch is not checked out')
+  })
+
+  test('a detached worktree is unavailable', async () => {
+    const repo = makeRepo()
+    const root = temp('anvil-membership-detached-')
+    const worktree = join(root, 'worktree')
+    git(repo, 'worktree', 'add', '--detach', worktree)
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: worktree })
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.reason, 'claim branch is not checked out')
+  })
+
+  test('a subdirectory of a registered worktree is not the registered root', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    const subdirectory = join(worktree, 'nested')
+    mkdirSync(subdirectory)
+    const result = await verifyClaimWorktreeMembership(repo, {
+      branch: 'feat/local-1',
+      worktreePath: subdirectory,
+    })
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /not a registered worktree/)
+  })
+
+  test('a removed worktree is not present', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    git(repo, 'worktree', 'remove', '--force', worktree)
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: worktree })
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.reason, 'claim worktree is not present')
+  })
+
+  test('a path reused by another repository is not a registered worktree', async () => {
+    const { repo } = repoWithWorktree()
+    const other = makeRepo()
+    const otherRoot = temp('anvil-membership-other-')
+    const otherWorktree = join(otherRoot, 'worktree')
+    // A linked worktree of another repository, on the same branch name.
+    git(other, 'worktree', 'add', '-b', 'feat/local-1', otherWorktree)
+
+    for (const candidate of [other, otherWorktree]) {
+      const result = await verifyClaimWorktreeMembership(repo, {
+        branch: 'feat/local-1',
+        worktreePath: candidate,
+      })
+      assert.equal(result.status, 'unavailable')
+      assert.match(result.reason ?? '', /not a registered worktree/)
+    }
+  })
+
+  test('a prunable registration over a replacement repository never runs Git from that path', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    // Delete the worktree directory (not its registration) and put a different repository
+    // at the same path. On hosts that mark the stale registration prunable, membership must
+    // reject it before any Git command is run inside the replacement.
+    rmSync(worktree, { recursive: true, force: true })
+    mkdirSync(worktree)
+    git(worktree, 'init', '--initial-branch=main')
+    git(worktree, 'config', 'user.email', 'test@example.com')
+    git(worktree, 'config', 'user.name', 'Test')
+    writeFileSync(join(worktree, 'README.md'), '# replacement\n', 'utf8')
+    git(worktree, 'add', '.')
+    git(worktree, 'commit', '-m', 'replacement')
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+
+    const head = git(repo, 'rev-parse', 'HEAD').trim()
+    const listing = [
+      `worktree ${repo}\0HEAD ${head}\0branch refs/heads/main\0\0`,
+      `worktree ${worktree}\0HEAD ${head}\0branch refs/heads/feat/local-1\0prunable gitdir file points to non-existent location\0\0`,
+    ].join('')
+    const calls: Array<{ args: string[]; cwd?: string }> = []
+    const membershipRunner: GitRunner = async (args, options) => {
+      calls.push({ args, ...(options?.cwd === undefined ? {} : { cwd: options.cwd }) })
+      if (args.includes('worktree') && args.includes('list')) {
+        return { stdout: listing, stderr: '', exitCode: 0 }
+      }
+      return runGit(args, options)
+    }
+    let statusCalls = 0
+    const statusRunner: GitRunner = async (args, options) => {
+      statusCalls += 1
+      return runGit(args, options)
+    }
+
+    const [status] = await claimStatuses(repo, { portfolioRead: true, membershipRunner, statusRunner })
+    assert.equal(statusCalls, 0)
+    assert.equal(status?.worktreeMembership, 'unavailable')
+    assert.equal(status?.worktreeMembershipReason, 'claim worktree is not present')
+    assert.equal(status?.canonicalWorktreePath, null)
+    assert.ok(calls.length > 0)
+    assert.equal(
+      calls.every(
+        (call) =>
+          call.cwd !== undefined && !sameCanonicalPath(realpathSync.native(call.cwd), realpathSync.native(worktree)),
+      ),
+      true,
+      'the replacement path must never be used to resolve Git metadata',
+    )
+  })
+
+  test('a root replaced after the listing is never probed from the candidate', async (t) => {
+    const { repo, worktree } = repoWithWorktree()
+    const canonicalWorktree = realpathSync.native(worktree)
+    const probe = lstatSync(canonicalWorktree, { throwIfNoEntry: false, bigint: true })
+    if (probe === undefined || probe.ino === 0n) {
+      t.skip('this host does not expose a stable inode')
+      return
+    }
+    const swappedInode = (stat: BigIntStats): BigIntStats =>
+      new Proxy(stat, {
+        get(target, property, receiver) {
+          if (property === 'ino') return target.ino + 1n
+          return Reflect.get(target, property, receiver)
+        },
+      })
+    let captures = 0
+    const rootLstat = (path: string): BigIntStats | undefined => {
+      const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
+      if (stat === undefined || !sameCanonicalPath(path, canonicalWorktree)) return stat
+      captures += 1
+      // The first capture happens before the listing; a replacement after the listing must be
+      // visible to the re-capture that follows the registered-root match.
+      return captures === 1 ? stat : swappedInode(stat)
+    }
+    const calls: Array<{ args: string[]; cwd?: string }> = []
+    const membershipRunner: GitRunner = async (args, options) => {
+      calls.push({ args, ...(options?.cwd === undefined ? {} : { cwd: options.cwd }) })
+      return runGit(args, options)
+    }
+
+    const result = await verifyClaimWorktreeMembership(
+      repo,
+      { branch: 'feat/local-1', worktreePath: worktree },
+      { rootLstat, run: membershipRunner },
+    )
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /root changed/)
+    assert.ok(captures > 0, 'the root identity seam fired')
+    assert.equal(
+      calls.some((call) => call.args.includes('worktree') && call.args.includes('list')),
+      true,
+      'the slot listing still runs',
+    )
+    assert.equal(
+      calls.some(
+        (call) => call.cwd !== undefined && sameCanonicalPath(realpathSync.native(call.cwd), canonicalWorktree),
+      ),
+      false,
+      'no Git command may run from a root replaced after the listing',
+    )
+  })
+
+  test('a root swapped between candidate probes stops the next probe', async (t) => {
+    for (const boundary of ['toplevel', 'common'] as const) {
+      const { repo, worktree } = repoWithWorktree()
+      const canonicalWorktree = realpathSync.native(worktree)
+      const probe = lstatSync(canonicalWorktree, { throwIfNoEntry: false, bigint: true })
+      if (probe === undefined || probe.ino === 0n) {
+        t.skip('this host does not expose a stable inode')
+        return
+      }
+      let swapped = false
+      let rootChecks = 0
+      const rootLstat = (path: string): BigIntStats | undefined => {
+        const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
+        if (stat === undefined || !sameCanonicalPath(path, canonicalWorktree)) return stat
+        rootChecks += 1
+        if (!swapped) return stat
+        return new Proxy(stat, {
+          get(target, property, receiver) {
+            if (property === 'ino') return target.ino + 1n
+            return Reflect.get(target, property, receiver)
+          },
+        })
+      }
+      const calls: Array<{ args: string[]; cwd?: string }> = []
+      const membershipRunner: GitRunner = async (args, options) => {
+        calls.push({ args, ...(options?.cwd === undefined ? {} : { cwd: options.cwd }) })
+        const result = await runGit(args, options)
+        const isCandidate =
+          options?.cwd !== undefined && sameCanonicalPath(realpathSync.native(options.cwd), canonicalWorktree)
+        const isBoundary =
+          boundary === 'toplevel' ? args.includes('--show-toplevel') : args.includes('--git-common-dir')
+        if (isCandidate && isBoundary) swapped = true
+        return result
+      }
+
+      const result = await verifyClaimWorktreeMembership(
+        repo,
+        { branch: 'feat/local-1', worktreePath: worktree },
+        { rootLstat, run: membershipRunner },
+      )
+      assert.equal(result.status, 'unavailable', boundary)
+      assert.match(result.reason ?? '', /root changed/, boundary)
+      assert.ok(rootChecks > 0, `${boundary}: the root identity seam fired`)
+      const candidateCalls = calls.filter(
+        (call) => call.cwd !== undefined && sameCanonicalPath(realpathSync.native(call.cwd), canonicalWorktree),
+      )
+      assert.equal(candidateCalls.length, boundary === 'toplevel' ? 1 : 2, boundary)
+      assert.equal(
+        candidateCalls.some((call) => call.args.includes('symbolic-ref')),
+        false,
+        `${boundary}: the probe after the swap must not run`,
+      )
+    }
+  })
+
+  test('a replacement repository at a stale registered path is unavailable', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    rmSync(worktree, { recursive: true, force: true })
+    mkdirSync(worktree)
+    git(worktree, 'init', '--initial-branch=main')
+    git(worktree, 'config', 'user.email', 'test@example.com')
+    git(worktree, 'config', 'user.name', 'Test')
+    writeFileSync(join(worktree, 'README.md'), '# replacement\n', 'utf8')
+    git(worktree, 'add', '.')
+    git(worktree, 'commit', '-m', 'replacement')
+
+    const result = await verifyClaimWorktreeMembership(repo, {
+      branch: 'feat/local-1',
+      worktreePath: worktree,
+    })
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /different Git repository/)
+    assert.equal(result.rootIdentity, null)
+  })
+
+  test('a directory link to the registered worktree passes and uses its canonical target', async (t) => {
+    if (!canCreateDirectoryLink()) {
+      t.skip('directory links are not available on this host')
+      return
+    }
+    const { repo, worktree } = repoWithWorktree()
+    const alias = join(temp('anvil-membership-alias-'), 'alias')
+    try {
+      symlinkSync(worktree, alias, directoryLinkType)
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: alias })
+    assert.equal(result.status, 'verified')
+    assert.equal(result.canonicalWorktreePath, realpathSync.native(worktree))
+  })
+
+  test('an 8.3 short path to the registered worktree verifies', async (t) => {
+    if (process.platform !== 'win32') {
+      t.skip('8.3 short paths are a Windows filesystem feature')
+      return
+    }
+    const { repo, worktree } = repoWithWorktree()
+    const probe = spawnSync('cmd', ['/d', '/c', `for %I in ("${worktree}") do @echo %~sI`], {
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+    })
+    if (probe.status !== 0) {
+      t.skip('could not obtain an 8.3 short path on this host')
+      return
+    }
+    const short = (probe.stdout ?? '').trim()
+    if (short === '') {
+      t.skip('could not obtain an 8.3 short path on this host')
+      return
+    }
+    // The valid alias canonicalizes to the long path, so compare the raw strings instead.
+    // Skip only when the command did not produce a distinct alias at all.
+    if (win32.normalize(short).toLowerCase() === win32.normalize(worktree).toLowerCase()) {
+      t.skip('8.3 short names are disabled on this host')
+      return
+    }
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: short })
+    assert.equal(result.status, 'verified')
+    assert.equal(result.canonicalWorktreePath, realpathSync.native(worktree))
+  })
+
+  test('a directory link to an unregistered checkout fails', async (t) => {
+    if (!canCreateDirectoryLink()) {
+      t.skip('directory links are not available on this host')
+      return
+    }
+    const { repo } = repoWithWorktree()
+    const unregistered = makeRepo()
+    const alias = join(temp('anvil-membership-unregistered-alias-'), 'alias')
+    try {
+      symlinkSync(unregistered, alias, directoryLinkType)
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+    const result = await verifyClaimWorktreeMembership(repo, { branch: 'feat/local-1', worktreePath: alias })
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /not a registered worktree/)
+  })
+
+  test('an unregistered path runs Git only from the slot root and never probes status', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    const subdirectory = join(worktree, 'nested')
+    mkdirSync(subdirectory)
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: subdirectory,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+    const calls: Array<{ args: string[]; cwd?: string }> = []
+    const membershipRunner: GitRunner = async (args, options) => {
+      calls.push({ args, ...(options?.cwd === undefined ? {} : { cwd: options.cwd }) })
+      return runGit(args, options)
+    }
+    let statusCalls = 0
+    const statusRunner: GitRunner = async (args, options) => {
+      statusCalls += 1
+      return runGit(args, options)
+    }
+
+    const [status] = await claimStatuses(repo, { portfolioRead: true, membershipRunner, statusRunner })
+    assert.equal(statusCalls, 0)
+    assert.match(status?.worktreeMembershipReason ?? '', /not a registered worktree/)
+    assert.ok(calls.length > 0)
+    const canonicalSubdirectory = realpathSync.native(subdirectory)
+    assert.equal(
+      calls.every(
+        (call) => call.cwd === undefined || !sameCanonicalPath(realpathSync.native(call.cwd), canonicalSubdirectory),
+      ),
+      true,
+      'the candidate path must never be used to resolve Git metadata',
+    )
+    assert.equal(
+      calls.every(
+        (call) => call.cwd !== undefined && sameCanonicalPath(realpathSync.native(call.cwd), realpathSync.native(repo)),
+      ),
+      true,
+    )
+  })
+
+  test('a rejected membership probe is unavailable without a status probe', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+    let statusCalls = 0
+    const membershipRunner: GitRunner = async () => {
+      throw new Error('membership spawn failed')
+    }
+    const statusRunner: GitRunner = async (args, options) => {
+      statusCalls += 1
+      return runGit(args, options)
+    }
+
+    const [status] = await claimStatuses(repo, { portfolioRead: true, membershipRunner, statusRunner })
+    assert.equal(statusCalls, 0)
+    assert.equal(status?.worktreeMembership, 'unavailable')
+    assert.equal(status?.worktreeMembershipReason, 'claim worktree membership could not be verified')
+  })
+
+  test('a filesystem error while checking membership is unavailable without a status probe', async () => {
+    const { repo, worktree } = repoWithWorktree()
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+    const failures = [
+      { name: 'slot root', path: realpathSync.native(repo) },
+      { name: 'claim path', path: realpathSync.native(worktree) },
+    ]
+    for (const failure of failures) {
+      let statusCalls = 0
+      let seamCalls = 0
+      const statusRunner: GitRunner = async (args, options) => {
+        statusCalls += 1
+        return runGit(args, options)
+      }
+      const membershipLstat = (path: string) => {
+        if (sameCanonicalPath(canonicalSeamPath(path), canonicalSeamPath(failure.path))) {
+          seamCalls += 1
+          throw Object.assign(new Error(`cannot stat ${failure.name}`), { code: 'EIO' })
+        }
+        return lstatSync(path, { throwIfNoEntry: false })
+      }
+
+      const [status] = await claimStatuses(repo, {
+        portfolioRead: true,
+        membershipLstat,
+        statusRunner,
+      })
+      assert.ok(seamCalls > 0, `${failure.name}: the injected lstat seam fired`)
+      assert.equal(statusCalls, 0, failure.name)
+      assert.equal(status?.worktreeMembership, 'unavailable', failure.name)
+      assert.equal(status?.worktreeMembershipReason, 'claim worktree membership could not be verified', failure.name)
+      assert.equal(status?.statusProbe, 'unavailable', failure.name)
+      assert.equal(status?.statusReadOk, false, failure.name)
+      assert.equal(status?.uncommitted, null, failure.name)
+    }
+  })
+
+  test('a root replaced after verification is unavailable before the status probe', async (t) => {
+    const { repo, worktree } = repoWithWorktree()
+    const canonicalWorktree = realpathSync.native(worktree)
+    const probe = lstatSync(canonicalWorktree, { throwIfNoEntry: false, bigint: true })
+    if (probe === undefined || probe.ino === 0n) {
+      t.skip('this host does not expose a stable inode')
+      return
+    }
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+
+    let rootChecks = 0
+    const swappedInode = (stat: BigIntStats): BigIntStats =>
+      new Proxy(stat, {
+        get(target, property, receiver) {
+          if (property === 'ino') return target.ino + 1n
+          return Reflect.get(target, property, receiver)
+        },
+      })
+    const membershipRootLstat = (path: string): BigIntStats | undefined => {
+      const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
+      if (stat === undefined || !sameCanonicalPath(path, canonicalWorktree)) return stat
+      rootChecks += 1
+      // Capture and the verifier's closing check are the first two probes. Everything after
+      // that sees a different directory at the same canonical path.
+      return rootChecks <= 2 ? stat : swappedInode(stat)
+    }
+    let statusCalls = 0
+    const statusRunner: GitRunner = async (args, options) => {
+      statusCalls += 1
+      return runGit(args, options)
+    }
+
+    const [status] = await claimStatuses(repo, {
+      portfolioRead: true,
+      membershipRootLstat,
+      statusRunner,
+    })
+    assert.equal(statusCalls, 0)
+    assert.equal(status?.worktreeMembership, 'unavailable')
+    assert.match(status?.worktreeMembershipReason ?? '', /root changed/)
+    assert.ok(rootChecks > 0, 'the root identity seam fired')
+    assert.equal(status?.statusProbe, 'unavailable')
+    assert.equal(status?.statusReadOk, false)
+    assert.equal(status?.uncommitted, null)
+  })
+
+  test('a root replaced during the status probe stops the next Git call', async (t) => {
+    const { repo, worktree } = repoWithWorktree()
+    const canonicalWorktree = realpathSync.native(worktree)
+    const probe = lstatSync(canonicalWorktree, { throwIfNoEntry: false, bigint: true })
+    if (probe === undefined || probe.ino === 0n) {
+      t.skip('this host does not expose a stable inode')
+      return
+    }
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+
+    let swapped = false
+    let rootChecks = 0
+    const membershipRootLstat = (path: string): BigIntStats | undefined => {
+      const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
+      if (stat === undefined || !sameCanonicalPath(path, canonicalWorktree)) return stat
+      rootChecks += 1
+      if (!swapped) return stat
+      return new Proxy(stat, {
+        get(target, property, receiver) {
+          if (property === 'ino') return target.ino + 1n
+          return Reflect.get(target, property, receiver)
+        },
+      })
+    }
+    let statusCalls = 0
+    const statusRunner: GitRunner = async (args, options) => {
+      statusCalls += 1
+      const result = await runGit(args, options)
+      // Replace the root after the first status-probe invocation returns. The wrapper's
+      // closing check must see the change and refuse every later invocation.
+      if (statusCalls === 1) swapped = true
+      return result
+    }
+
+    const [status] = await claimStatuses(repo, {
+      portfolioRead: true,
+      membershipRootLstat,
+      statusRunner,
+    })
+    assert.equal(statusCalls, 1)
+    assert.equal(status?.worktreeMembership, 'unavailable')
+    assert.equal(status?.worktreeMembershipReason, 'claim worktree root changed while it was being read')
+    assert.ok(rootChecks > 0, 'the root identity seam fired')
+    assert.equal(status?.statusProbe, 'unavailable')
+    assert.equal(status?.statusReadOk, false)
+    assert.equal(status?.uncommitted, null)
+    assert.equal(status?.canonicalWorktreePath, null)
+  })
+
+  test('membership runs before any status probe', async () => {
+    const { repo, worktree } = repoWithWorktree('feat/other')
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key: 'local-1',
+          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          branch: 'feat/local-1',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: null,
+          state: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+    let statusCalls = 0
+    const statusRunner: GitRunner = async (args, options) => {
+      statusCalls += 1
+      return runGit(args, options)
+    }
+    const [status] = await claimStatuses(repo, { portfolioRead: true, statusRunner })
+    assert.equal(statusCalls, 0)
+    assert.equal(status?.worktreeMembership, 'unavailable')
+    assert.equal(status?.statusReason, 'claim branch is not checked out')
+    assert.equal(status?.uncommitted, null)
+  })
+})
+
+describe('portfolio agent session containment', () => {
+  function sessionFixture(): string {
+    const dir = temp('anvil-portfolio-session-')
+    mkdirSync(join(dir, '.anvil'))
+    return dir
+  }
+
+  test('a missing session file is absent', () => {
+    const dir = sessionFixture()
+    assert.deepEqual(readAgentSessionForPortfolio(dir), { status: 'absent', session: null, reason: null })
+  })
+
+  test('a regular session file is present', () => {
+    const dir = sessionFixture()
+    writeFileSync(join(dir, '.anvil', 'session.json'), JSON.stringify({ sessionId: 'ses_ok' }), 'utf8')
+    const result = readAgentSessionForPortfolio(dir)
+    assert.equal(result.status, 'present')
+    assert.equal(result.session?.sessionId, 'ses_ok')
+  })
+
+  test('a session file link is unavailable', (t) => {
+    const dir = sessionFixture()
+    const outside = join(temp('anvil-portfolio-session-link-target-'), 'session.json')
+    writeFileSync(outside, JSON.stringify({ sessionId: 'ses_outside' }), 'utf8')
+    try {
+      symlinkSync(outside, join(dir, '.anvil', 'session.json'), 'file')
+    } catch {
+      t.skip('file links are not available on this host')
+      return
+    }
+    const result = readAgentSessionForPortfolio(dir)
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.reason, 'session metadata is a link')
+  })
+
+  test('a linked .anvil directory is unavailable', (t) => {
+    const dir = temp('anvil-portfolio-session-parent-')
+    const outside = join(temp('anvil-portfolio-session-parent-target-'), 'anvil')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'session.json'), JSON.stringify({ sessionId: 'ses_outside' }), 'utf8')
+    try {
+      symlinkSync(outside, join(dir, '.anvil'), directoryLinkType)
+    } catch {
+      t.skip('directory links are not available on this host')
+      return
+    }
+    const result = readAgentSessionForPortfolio(dir)
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.reason, 'session metadata parent is not a real directory')
+  })
+
+  test('a non-regular session path is unavailable', () => {
+    const dir = sessionFixture()
+    mkdirSync(join(dir, '.anvil', 'session.json'))
+    const result = readAgentSessionForPortfolio(dir)
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.reason, 'session metadata is not a regular file')
+  })
+
+  test('corrupt or wrongly shaped session JSON is unavailable, not absent', () => {
+    for (const text of ['{"sessionId":', JSON.stringify({ sessionId: '   ' }), JSON.stringify(['ses'])]) {
+      const dir = sessionFixture()
+      writeFileSync(join(dir, '.anvil', 'session.json'), text, 'utf8')
+      const result = readAgentSessionForPortfolio(dir)
+      assert.equal(result.status, 'unavailable')
+      assert.equal(result.reason, 'session metadata is invalid')
+    }
+  })
+
+  test('a filesystem error while checking a session path is unavailable', () => {
+    const dir = sessionFixture()
+    const sessionPath = join(dir, '.anvil', 'session.json')
+    writeFileSync(sessionPath, JSON.stringify({ sessionId: 'ses_ok' }), 'utf8')
+    for (const target of [join(dir, '.anvil'), sessionPath]) {
+      let seamCalls = 0
+      const lstat = (path: string) => {
+        if (sameCanonicalPath(canonicalSeamPath(path), canonicalSeamPath(target))) {
+          seamCalls += 1
+          throw Object.assign(new Error('cannot stat session metadata'), { code: 'EIO' })
+        }
+        return lstatSync(path, { throwIfNoEntry: false })
+      }
+      const result = readAgentSessionForPortfolio(dir, { lstat })
+      assert.ok(seamCalls > 0, `${target}: the injected lstat seam fired`)
+      assert.equal(result.status, 'unavailable', target)
+      assert.equal(result.reason, 'session metadata could not be read', target)
+    }
+  })
+
+  test('ENOENT and ENOTDIR remain absent, not unavailable', () => {
+    const dir = sessionFixture()
+    const sessionPath = join(dir, '.anvil', 'session.json')
+    for (const target of [join(dir, '.anvil'), sessionPath]) {
+      for (const code of ['ENOENT', 'ENOTDIR']) {
+        let seamCalls = 0
+        const lstat = (path: string) => {
+          if (sameCanonicalPath(canonicalSeamPath(path), canonicalSeamPath(target))) {
+            seamCalls += 1
+            throw Object.assign(new Error(code), { code })
+          }
+          return lstatSync(path, { throwIfNoEntry: false })
+        }
+        const result = readAgentSessionForPortfolio(dir, { lstat })
+        assert.ok(seamCalls > 0, `${target} ${code}: the injected lstat seam fired`)
+        assert.deepEqual(result, { status: 'absent', session: null, reason: null }, `${target} ${code}`)
+      }
+    }
+  })
+
+  test('a root replaced after verification is refused before the session read', (t) => {
+    const dir = sessionFixture()
+    writeFileSync(join(dir, '.anvil', 'session.json'), JSON.stringify({ sessionId: 'ses_old' }), 'utf8')
+    const identity = captureClaimWorktreeRootIdentity(dir)
+    assert.ok(identity)
+    if (identity === null || identity.ino === null) {
+      t.skip('this host does not expose a stable inode')
+      return
+    }
+
+    // Move the original aside and create a new directory at the same canonical path. Keeping
+    // the old directory allocated prevents the filesystem from handing the same inode back.
+    const moved = `${dir}-moved`
+    renameSync(dir, moved)
+    temps.push(moved)
+    mkdirSync(join(dir, '.anvil'), { recursive: true })
+    writeFileSync(join(dir, '.anvil', 'session.json'), JSON.stringify({ sessionId: 'ses_replacement' }), 'utf8')
+
+    const result = readAgentSessionForPortfolio(identity)
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /root changed/)
+    assert.equal(result.session, null)
+  })
+
+  test('a root changed during the session read is unavailable afterwards', (t) => {
+    const dir = sessionFixture()
+    writeFileSync(join(dir, '.anvil', 'session.json'), JSON.stringify({ sessionId: 'ses_ok' }), 'utf8')
+    const identity = captureClaimWorktreeRootIdentity(dir)
+    assert.ok(identity)
+    if (identity === null || identity.ino === null) {
+      t.skip('this host does not expose a stable inode')
+      return
+    }
+
+    let rootChecks = 0
+    const rootLstat = (path: string): BigIntStats | undefined => {
+      const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
+      if (stat === undefined || !sameCanonicalPath(path, identity.path)) return stat
+      rootChecks += 1
+      if (rootChecks === 1) return stat
+      return new Proxy(stat, {
+        get(target, property, receiver) {
+          if (property === 'ino') return target.ino + 1n
+          return Reflect.get(target, property, receiver)
+        },
+      })
+    }
+
+    const result = readAgentSessionForPortfolio(identity, { rootLstat })
+    assert.equal(rootChecks, 2)
+    assert.equal(result.status, 'unavailable')
+    assert.match(result.reason ?? '', /root changed/)
+    assert.equal(result.session, null)
+  })
+
+  test('a host without inode support still pins the canonical root path', () => {
+    const dir = sessionFixture()
+    writeFileSync(join(dir, '.anvil', 'session.json'), JSON.stringify({ sessionId: 'ses_ok' }), 'utf8')
+    const noInode = (path: string): BigIntStats | undefined => {
+      const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true })
+      if (stat === undefined) return stat
+      return new Proxy(stat, {
+        get(target, property, receiver) {
+          if (property === 'ino') return 0n
+          return Reflect.get(target, property, receiver)
+        },
+      })
+    }
+    const identity = captureClaimWorktreeRootIdentity(dir, { lstat: noInode })
+    assert.ok(identity)
+    assert.equal(identity?.ino, null)
+    assert.equal(verifyClaimWorktreeRootIdentity(identity!, { lstat: noInode }), true)
+    const result = readAgentSessionForPortfolio(identity!, { rootLstat: noInode })
+    assert.equal(result.status, 'present')
+    assert.equal(result.session?.sessionId, 'ses_ok')
   })
 })

@@ -16,10 +16,11 @@
 import { lstatSync, realpathSync } from 'node:fs'
 import type { OfficeSlotName, OfficeSlotValidation } from '@anvil/dashboard'
 import { OFFICE_SLOT_NAMES } from '@anvil/dashboard'
-import { type GitRunner, git, normalizeGitPath, type RunResult, readOnlyGitEnv } from '@anvil/git'
+import { type GitRunner, git, normalizeGitPath, type RunResult, readOnlyGitEnv, sameCanonicalPath } from '@anvil/git'
 import { officeGitEnvironment } from './environment.ts'
 
 export type { OfficeSlotValidation }
+export { sameCanonicalPath }
 
 const SLOT_IDENTITIES: Record<OfficeSlotName, { owner: string; repo: string }> = {
   anvil: { owner: 'tecruz', repo: 'anvil' },
@@ -37,17 +38,6 @@ export interface OfficeSlotManager {
 export interface CreateOfficeSlotManagerOptions {
   env?: NodeJS.ProcessEnv
   runGit?: GitRunner
-}
-
-/**
- * Compare canonical physical paths with the host's rules.
- *
- * Canonicalization happens at the call site with `realpathSync.native`. Windows compares
- * case-insensitively because its filesystem does; POSIX compares exactly. The platform is a
- * parameter so the policy can be tested on every host.
- */
-export function sameCanonicalPath(left: string, right: string, platform: NodeJS.Platform = process.platform): boolean {
-  return platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
 }
 
 /**

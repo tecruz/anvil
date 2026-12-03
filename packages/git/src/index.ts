@@ -243,6 +243,17 @@ export function normalizeGitPath(raw: string): string {
   }
 }
 
+/**
+ * Compare canonical physical paths with the host's rules.
+ *
+ * Canonicalization happens at the call site with `realpathSync.native`. Windows compares
+ * case-insensitively because its filesystem does; POSIX compares exactly. The platform is a
+ * parameter so the policy can be tested on every host.
+ */
+export function sameCanonicalPath(left: string, right: string, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+}
+
 /** Bounded, non-blocking read of a small git metadata file; never follows a final link. */
 function readBoundedGitFile(path: string, maxBytes = 8 * 1024): string | null {
   let fd: number | null = null
@@ -544,6 +555,118 @@ export async function listWorktrees(cwd: string): Promise<WorktreeEntry[]> {
 
   if (out.length > 0) out[0]!.isMain = true
   return out
+}
+
+/** One complete record from `git worktree list --porcelain -z`. */
+export interface WorktreePorcelainEntry {
+  /** Untrimmed absolute path; a path may contain spaces or newlines. */
+  path: string
+  /** The checked-out ref, e.g. `refs/heads/feat/task`; null when HEAD is detached. */
+  branchRef: string | null
+  /** Git considers the registration stale, usually because its directory is gone. */
+  prunable: boolean
+  /** The registration is locked against pruning. */
+  locked: boolean
+}
+
+/**
+ * Parse NUL-delimited `git worktree list --porcelain -z` output strictly.
+ *
+ * Every record ends with a blank line, which `-z` represents as two NUL terminators. Paths
+ * are preserved byte-for-byte (only the field separator is removed), because a leading or
+ * trailing space is a valid filename character. Anything incomplete, duplicated or shaped
+ * unexpectedly throws: a worktree list that cannot be proven complete must not be used to
+ * establish membership.
+ */
+export function parseWorktreeListPorcelainZ(output: string): WorktreePorcelainEntry[] {
+  if (output === '') return []
+  if (!output.endsWith('\0\0')) {
+    throw new Error('git worktree list output is not completely NUL-terminated')
+  }
+  const body = output.slice(0, -2)
+  if (body === '') throw new Error('git worktree list output has an empty record')
+
+  const entries: WorktreePorcelainEntry[] = []
+  for (const record of body.split('\0\0')) {
+    if (record === '') throw new Error('git worktree list output has an empty record')
+    const fields = record.split('\0')
+    let path: string | null = null
+    let branchRef: string | null = null
+    let hasHead = false
+    let prunable = false
+    let locked = false
+    for (const field of fields) {
+      if (field === '') throw new Error('git worktree list output has an empty field')
+      const separator = field.indexOf(' ')
+      const key = separator === -1 ? field : field.slice(0, separator)
+      const value = separator === -1 ? '' : field.slice(separator + 1)
+      if (key === 'worktree') {
+        if (path !== null || value === '') throw new Error('git worktree list has an invalid worktree path')
+        path = value
+      } else if (key === 'HEAD') {
+        if (hasHead || value === '') throw new Error('git worktree list has an invalid HEAD')
+        hasHead = true
+      } else if (key === 'branch') {
+        if (branchRef !== null || value === '') throw new Error('git worktree list has an invalid branch')
+        branchRef = value
+      } else if (key === 'prunable') {
+        // Git permits a reason after the marker; the marker itself is what membership needs.
+        prunable = true
+      } else if (key === 'locked') {
+        locked = true
+      } else if (key === 'bare' || key === 'detached') {
+        // Allowed metadata; the branch/detached checks below use these fields directly.
+      } else {
+        throw new Error(`git worktree list has an unknown field: ${key}`)
+      }
+    }
+    if (path === null || !hasHead) throw new Error('git worktree list record is incomplete')
+    // `branch` is absent for a detached HEAD, and `detached` / `bare` must not be combined
+    // with a branch ref. This keeps the branch answer unambiguous.
+    if (branchRef === null && !fields.includes('detached') && !fields.includes('bare')) {
+      throw new Error('git worktree list record has no branch or detached marker')
+    }
+    if (branchRef !== null && (fields.includes('detached') || fields.includes('bare'))) {
+      throw new Error('git worktree list record has both a branch and a detached marker')
+    }
+    entries.push({ path, branchRef, prunable, locked })
+  }
+  return entries
+}
+
+const WORKTREE_PORCELAIN_Z_ARGS = [
+  '--no-pager',
+  '--no-optional-locks',
+  '--no-lazy-fetch',
+  '-c',
+  'core.fsmonitor=false',
+  'worktree',
+  'list',
+  '--porcelain',
+  '-z',
+] as const
+
+/**
+ * List registered worktrees through the read-only NUL-safe porcelain form.
+ *
+ * This is separate from {@link listWorktrees} so existing line-oriented callers keep their
+ * behavior. A non-zero exit, any warning on stderr, or malformed output throws: membership
+ * must fail closed rather than treat an incomplete list as an empty answer.
+ */
+export async function listWorktreesPorcelainZ(
+  cwd: string,
+  options: { env?: NodeJS.ProcessEnv; run?: GitRunner } = {},
+): Promise<WorktreePorcelainEntry[]> {
+  const run = options.run ?? git
+  const result = await run([...WORKTREE_PORCELAIN_Z_ARGS], {
+    cwd,
+    env: readOnlyGitEnv(options.env ?? process.env),
+  })
+  if (result.exitCode !== 0 || result.stderr.trim() !== '') {
+    const detail = result.stderr.trim() || `exit ${result.exitCode}`
+    throw new Error(`git worktree list --porcelain -z failed: ${detail}`)
+  }
+  return parseWorktreeListPorcelainZ(result.stdout)
 }
 
 export interface AddWorktreeOptions {

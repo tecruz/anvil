@@ -19,6 +19,7 @@
 
 import { randomUUID } from 'node:crypto'
 import {
+  type BigIntStats,
   closeSync,
   constants,
   existsSync,
@@ -33,7 +34,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { AnvilError, type DeclaredCommand, ErrorCode, probeCommandVersion } from '@anvil/core'
 import {
   addWorktree,
@@ -44,12 +45,15 @@ import {
   type GitRunner,
   git,
   listWorktrees,
+  listWorktreesPorcelainZ,
   normalizeGitPath,
   type PreflightCheck,
   preflightClaim,
   type RunResult,
+  readOnlyGitEnv,
   removeWorktree,
   resolveBaseRef,
+  sameCanonicalPath,
   type WorktreeStatus,
   type WorktreeStatusOptions,
   withRepoLock,
@@ -221,11 +225,6 @@ function unsafeStateDirectory(stateDir: string): AnvilError {
   )
 }
 
-/** Compare resolved paths, accepting the case-insensitive drive and name rules of Windows. */
-function samePath(left: string, right: string): boolean {
-  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
-}
-
 /**
  * Re-prove that `.anvil` is still the same real directory at the expected location.
  *
@@ -251,7 +250,7 @@ function verifyStateDirectory(stateDir: string, expected: string, before: Stats)
   } catch {
     throw unsafeStateDirectory(stateDir)
   }
-  if (!samePath(resolved, expected)) throw unsafeStateDirectory(stateDir)
+  if (!sameCanonicalPath(resolved, expected)) throw unsafeStateDirectory(stateDir)
 }
 
 /**
@@ -474,6 +473,268 @@ export function readAgentSession(worktreePath: string): AgentSession | null {
   } catch {
     // A half-written file is not a session. The agent is still running either way.
     return null
+  }
+}
+
+export type AgentSessionStatus = 'present' | 'absent' | 'unavailable'
+
+export interface AgentSessionReadResult {
+  status: AgentSessionStatus
+  session: AgentSession | null
+  /** Why the metadata could not be read, or null for present/absent. */
+  reason: string | null
+}
+
+function sessionUnavailable(reason: string): AgentSessionReadResult {
+  return { status: 'unavailable', session: null, reason }
+}
+
+function sessionAbsent(): AgentSessionReadResult {
+  return { status: 'absent', session: null, reason: null }
+}
+
+/**
+ * Test seam for filesystem failures in portfolio reads.
+ *
+ * Production callers use Node's `lstatSync`; tests inject a function that throws to prove a
+ * filesystem error degrades one claim instead of rejecting the whole crew status.
+ */
+export type PortfolioLstat = (path: string) => Stats | undefined
+
+function portfolioLstat(path: string): Stats | undefined {
+  return lstatSync(path, { throwIfNoEntry: false })
+}
+
+type LstatOutcome = { kind: 'missing' } | { kind: 'error' } | { kind: 'present'; stat: Stats }
+
+/**
+ * Treat only ENOENT/ENOTDIR as absence; every other filesystem error is uncertainty.
+ *
+ * `lstatSync(..., { throwIfNoEntry: false })` returns undefined for ENOENT but still throws
+ * for EACCES, EIO, ELOOP and some not-a-directory path components.
+ */
+function safeLstat(lstat: PortfolioLstat, path: string): LstatOutcome {
+  try {
+    const stat = lstat(path)
+    return stat === undefined ? { kind: 'missing' } : { kind: 'present', stat }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    return code === 'ENOENT' || code === 'ENOTDIR' ? { kind: 'missing' } : { kind: 'error' }
+  }
+}
+
+/**
+ * Test seam for the root identity probe.
+ *
+ * Inodes are compared as bigints so a 64-bit inode is not silently rounded through a
+ * JavaScript number. Production uses `lstatSync(..., { bigint: true })`.
+ */
+export type PortfolioRootLstat = (path: string) => BigIntStats | undefined
+
+function portfolioRootLstat(path: string): BigIntStats | undefined {
+  return lstatSync(path, { throwIfNoEntry: false, bigint: true })
+}
+
+type RootLstatOutcome = { kind: 'missing' } | { kind: 'error' } | { kind: 'present'; stat: BigIntStats }
+
+function safeRootLstat(lstat: PortfolioRootLstat, path: string): RootLstatOutcome {
+  try {
+    const stat = lstat(path)
+    return stat === undefined ? { kind: 'missing' } : { kind: 'present', stat }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    return code === 'ENOENT' || code === 'ENOTDIR' ? { kind: 'missing' } : { kind: 'error' }
+  }
+}
+
+/**
+ * The identity of a verified worktree root, captured once so every later read can prove it
+ * is still looking at the same directory.
+ *
+ * `dev`/`ino` are null when the host does not expose a usable inode (reported as 0). In
+ * that case the canonical path is the only identity available, exactly as on Windows
+ * filesystems without stable file ids.
+ */
+export interface ClaimWorktreeRootIdentity {
+  /** Canonical path resolved when the identity was captured. */
+  path: string
+  /** Exact device id, or null when inode comparison is unsupported. */
+  dev: bigint | null
+  /** Exact inode, or null when inode comparison is unsupported. */
+  ino: bigint | null
+}
+
+/** Capture a canonical worktree root identity, or null when the path is not a real directory. */
+export function captureClaimWorktreeRootIdentity(
+  path: string,
+  options: { lstat?: PortfolioRootLstat } = {},
+): ClaimWorktreeRootIdentity | null {
+  const lstat = options.lstat ?? portfolioRootLstat
+  let canonical: string
+  try {
+    canonical = realpathSync.native(path)
+  } catch {
+    return null
+  }
+  const probe = safeRootLstat(lstat, canonical)
+  if (probe.kind !== 'present' || probe.stat.isSymbolicLink() || !probe.stat.isDirectory()) return null
+  const hasInode = probe.stat.ino !== 0n
+  return {
+    path: canonical,
+    dev: hasInode ? probe.stat.dev : null,
+    ino: hasInode ? probe.stat.ino : null,
+  }
+}
+
+/**
+ * Re-prove that a previously verified root is still the same real directory.
+ *
+ * The first `lstat` does not follow links, so replacing the root with a link to its old
+ * target is a change, not a match. The canonical path is checked as well, which also
+ * catches a moved directory when the host exposes no inode.
+ */
+export function verifyClaimWorktreeRootIdentity(
+  identity: ClaimWorktreeRootIdentity,
+  options: { lstat?: PortfolioRootLstat } = {},
+): boolean {
+  const lstat = options.lstat ?? portfolioRootLstat
+  const probe = safeRootLstat(lstat, identity.path)
+  if (probe.kind !== 'present') return false
+  const stat = probe.stat
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return false
+  if (identity.dev !== null && identity.ino !== null) {
+    if (stat.dev !== identity.dev || stat.ino !== identity.ino) return false
+  }
+  try {
+    return sameCanonicalPath(realpathSync.native(identity.path), identity.path)
+  } catch {
+    return false
+  }
+}
+
+function verifySessionParent(stateDir: string, expectedStateDir: string, before: Stats): boolean {
+  try {
+    verifyStateDirectory(stateDir, expectedStateDir, before)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Read a verified claim worktree's `.anvil/session.json` without following links.
+ *
+ * Only call this after {@link verifyClaimWorktreeMembership} succeeds, with its
+ * `rootIdentity`. The root is rechecked before and after the read, the parent directory and
+ * the file are both checked by `lstat`, then the file is opened with
+ * `O_NOFOLLOW`/`O_NONBLOCK`, its descriptor is checked with `fstat`, and both identities are
+ * rechecked after the read. A missing file is a stable absent result; every unsafe path,
+ * non-regular file, read failure, changed root or invalid shape is unavailable, never absent.
+ */
+export function readAgentSessionForPortfolio(
+  verifiedWorktreeRoot: string | ClaimWorktreeRootIdentity,
+  options: { lstat?: PortfolioLstat; rootLstat?: PortfolioRootLstat } = {},
+): AgentSessionReadResult {
+  const unavailable = () => sessionUnavailable('session metadata could not be read')
+  const parentUnavailable = () => sessionUnavailable('session metadata parent is not a real directory')
+  const rootChanged = () => sessionUnavailable('session metadata root changed while it was being read')
+  const lstat = options.lstat ?? portfolioLstat
+  const rootLstat = options.rootLstat ?? portfolioRootLstat
+
+  const identity =
+    typeof verifiedWorktreeRoot === 'string'
+      ? captureClaimWorktreeRootIdentity(verifiedWorktreeRoot, { lstat: rootLstat })
+      : verifiedWorktreeRoot
+  if (identity === null) return unavailable()
+  if (!verifyClaimWorktreeRootIdentity(identity, { lstat: rootLstat })) return rootChanged()
+  const root = identity.path
+
+  const stateDir = join(root, '.anvil')
+  const expectedStateDir = join(root, '.anvil')
+  const dir = safeLstat(lstat, stateDir)
+  if (dir.kind === 'error') return unavailable()
+  if (dir.kind === 'missing') {
+    // A missing parent is a verified absence only if it is still absent at the second
+    // check. Anything that appeared in between is a path swap, not a missing session.
+    const again = safeLstat(lstat, stateDir)
+    if (again.kind === 'error') return unavailable()
+    if (again.kind !== 'missing') return parentUnavailable()
+    if (!verifyClaimWorktreeRootIdentity(identity, { lstat: rootLstat })) return rootChanged()
+    return sessionAbsent()
+  }
+  const dirStat = dir.stat
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return parentUnavailable()
+  if (!verifySessionParent(stateDir, expectedStateDir, dirStat)) return parentUnavailable()
+
+  const path = join(root, AGENT_SESSION_FILE)
+  const file = safeLstat(lstat, path)
+  if (file.kind === 'error') return unavailable()
+  if (file.kind === 'missing') {
+    if (!verifySessionParent(stateDir, expectedStateDir, dirStat)) return parentUnavailable()
+    const again = safeLstat(lstat, path)
+    if (again.kind === 'error') return unavailable()
+    if (again.kind !== 'missing') return unavailable()
+    if (!verifyClaimWorktreeRootIdentity(identity, { lstat: rootLstat })) return rootChanged()
+    return sessionAbsent()
+  }
+  const stat = file.stat
+  if (stat.isSymbolicLink()) return sessionUnavailable('session metadata is a link')
+  if (!stat.isFile()) return sessionUnavailable('session metadata is not a regular file')
+
+  let text: string
+  let fd: number | undefined
+  let opened: Stats | undefined
+  try {
+    fd = openSync(path, claimRegistryOpenFlags())
+    opened = fstatSync(fd)
+    if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) return unavailable()
+    text = readFileSync(fd, 'utf8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ELOOP') return sessionUnavailable('session metadata is a link')
+    return unavailable()
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd)
+      } catch {
+        // The verdict is already determined by the read above; a close failure cannot make
+        // an unsafe session safe or a missing one present.
+      }
+    }
+  }
+
+  if (!verifySessionParent(stateDir, expectedStateDir, dirStat)) return parentUnavailable()
+  if (opened === undefined) return unavailable()
+  const after = safeLstat(lstat, path)
+  if (
+    after.kind !== 'present' ||
+    after.stat.isSymbolicLink() ||
+    !after.stat.isFile() ||
+    after.stat.dev !== opened.dev ||
+    after.stat.ino !== opened.ino
+  ) {
+    return unavailable()
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return sessionUnavailable('session metadata is invalid')
+  }
+  if (!isRecord(parsed)) return sessionUnavailable('session metadata is invalid')
+  const record = parsed as { sessionId?: unknown; recordedAt?: unknown }
+  if (typeof record.sessionId !== 'string' || record.sessionId.trim() === '') {
+    return sessionUnavailable('session metadata is invalid')
+  }
+  if (!verifyClaimWorktreeRootIdentity(identity, { lstat: rootLstat })) return rootChanged()
+  return {
+    status: 'present',
+    session: {
+      sessionId: record.sessionId,
+      ...(typeof record.recordedAt === 'string' ? { recordedAt: record.recordedAt } : {}),
+    },
+    reason: null,
   }
 }
 
@@ -981,6 +1242,217 @@ export async function releaseClaim(options: ReleaseOptions): Promise<ReleaseResu
 }
 
 // ---------------------------------------------------------------------------
+// Claim membership
+// ---------------------------------------------------------------------------
+
+export type ClaimMembershipStatus = 'verified' | 'unavailable'
+
+export interface ClaimMembershipResult {
+  status: ClaimMembershipStatus
+  /** The canonical registered worktree root, or null when membership is unavailable. */
+  canonicalWorktreePath: string | null
+  /** The identity pinned at verification; null when membership is unavailable. */
+  rootIdentity: ClaimWorktreeRootIdentity | null
+  reason: string | null
+}
+
+const MEMBERSHIP_GUARD = ['--no-pager', '--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false'] as const
+
+const CLAIM_ROOT_CHANGED_REASON = 'claim worktree root changed while it was being read'
+
+/** Read a single path/ref from Git output, removing exactly one final newline. */
+function singleLine(stdout: string): string | null {
+  if (!stdout.endsWith('\n')) return null
+  const value = stdout.slice(0, -1)
+  return value === '' || /[\r\n]/.test(value) ? null : value
+}
+
+/**
+ * Verify that a claim's recorded path is the registered worktree of the validated slot,
+ * on the claim's branch, before any status or session read is allowed.
+ *
+ * The worktree list is read from the slot root, not from the candidate, so a subdirectory,
+ * an unrelated checkout or a path reused by another repository cannot redirect metadata
+ * resolution into itself. A missing or ambiguous match fails closed without probing the
+ * candidate at all.
+ */
+export interface ClaimMembershipOptions {
+  env?: NodeJS.ProcessEnv
+  run?: GitRunner
+  /** Test seam for filesystem failures; production uses `lstatSync`. */
+  lstat?: PortfolioLstat
+  /** Test seam for the canonical root identity probe; production uses bigint `lstatSync`. */
+  rootLstat?: PortfolioRootLstat
+}
+
+export async function verifyClaimWorktreeMembership(
+  slotRoot: string,
+  claim: Pick<Claim, 'branch' | 'worktreePath'>,
+  options: ClaimMembershipOptions = {},
+): Promise<ClaimMembershipResult> {
+  const unavailable = (reason: string): ClaimMembershipResult => ({
+    status: 'unavailable',
+    canonicalWorktreePath: null,
+    rootIdentity: null,
+    reason,
+  })
+  const cannotVerify = (): ClaimMembershipResult => unavailable('claim worktree membership could not be verified')
+  const rootChanged = (): ClaimMembershipResult => unavailable(CLAIM_ROOT_CHANGED_REASON)
+  const run = options.run ?? git
+  const env = readOnlyGitEnv(options.env ?? process.env)
+  const lstat = options.lstat ?? portfolioLstat
+  const rootLstat = options.rootLstat ?? portfolioRootLstat
+
+  let canonicalSlot: string
+  try {
+    canonicalSlot = realpathSync.native(slotRoot)
+  } catch {
+    return cannotVerify()
+  }
+  const slotStat = safeLstat(lstat, canonicalSlot)
+  if (slotStat.kind !== 'present' || slotStat.stat.isSymbolicLink() || !slotStat.stat.isDirectory()) {
+    return cannotVerify()
+  }
+
+  let canonicalClaim: string
+  try {
+    canonicalClaim = realpathSync.native(claim.worktreePath)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    return unavailable(
+      code === 'ENOENT' || code === 'ENOTDIR'
+        ? 'claim worktree is not present'
+        : 'claim worktree membership could not be verified',
+    )
+  }
+  const claimStat = safeLstat(lstat, canonicalClaim)
+  if (claimStat.kind === 'error') return cannotVerify()
+  if (claimStat.kind === 'missing' || claimStat.stat.isSymbolicLink() || !claimStat.stat.isDirectory()) {
+    return unavailable('claim worktree is not present')
+  }
+
+  const rootIdentity = captureClaimWorktreeRootIdentity(canonicalClaim, { lstat: rootLstat })
+  if (rootIdentity === null) return cannotVerify()
+
+  let entries: Awaited<ReturnType<typeof listWorktreesPorcelainZ>>
+  try {
+    entries = await listWorktreesPorcelainZ(canonicalSlot, { env, run })
+  } catch {
+    return cannotVerify()
+  }
+  const matches: Array<{ index: number; branchRef: string | null; prunable: boolean }> = []
+  for (const [index, entry] of entries.entries()) {
+    let listed: string
+    try {
+      listed = realpathSync.native(entry.path)
+    } catch {
+      // A registered path that no longer exists cannot establish membership.
+      continue
+    }
+    if (sameCanonicalPath(listed, canonicalClaim)) {
+      matches.push({ index, branchRef: entry.branchRef, prunable: entry.prunable })
+    }
+  }
+  if (matches.length === 0) {
+    return unavailable('claim worktree is not a registered worktree of the slot repository')
+  }
+  if (matches.length !== 1) return cannotVerify()
+  const match = matches[0] as { index: number; branchRef: string | null; prunable: boolean }
+  // `git worktree list` names the main worktree first. The slot root itself is not a claim
+  // worktree, even if a registry entry points at it.
+  if (match.index === 0) {
+    return unavailable('claim worktree is not a registered worktree of the slot repository')
+  }
+  // A prunable registration means the directory Git recorded is gone. If something else
+  // now occupies that path, it is not the claim's worktree, and Git must not be run there
+  // to find out.
+  if (match.prunable) return unavailable('claim worktree is not present')
+
+  const expectedRef = `refs/heads/${claim.branch}`
+  if (match.branchRef !== expectedRef) return unavailable('claim branch is not checked out')
+
+  // Pin the identity again now that the canonical claim path has matched a registered entry.
+  // A directory that replaced the claim root during the listing is a change, not the claim's
+  // worktree, so no Git command may run from that path.
+  const matchedIdentity = captureClaimWorktreeRootIdentity(canonicalClaim, { lstat: rootLstat })
+  if (matchedIdentity === null) return rootChanged()
+  if (
+    !sameCanonicalPath(matchedIdentity.path, rootIdentity.path) ||
+    matchedIdentity.dev !== rootIdentity.dev ||
+    matchedIdentity.ino !== rootIdentity.ino
+  ) {
+    return rootChanged()
+  }
+
+  const read = async (cwd: string, args: string[]): Promise<string | null> => {
+    let result: RunResult
+    try {
+      result = await run([...MEMBERSHIP_GUARD, ...args], { cwd, env })
+    } catch {
+      return null
+    }
+    return result.exitCode === 0 && result.stderr.trim() === '' ? result.stdout : null
+  }
+  // Every probe whose cwd is the candidate is bracketed by the pinned identity. If the root
+  // changes before or after a probe, that probe's output is untrusted and no later probe runs.
+  let identityChanged = false
+  const readCandidate = async (args: string[]): Promise<string | null> => {
+    if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: rootLstat })) {
+      identityChanged = true
+      return null
+    }
+    const raw = await read(canonicalClaim, args)
+    if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: rootLstat })) {
+      identityChanged = true
+      return null
+    }
+    return raw
+  }
+  const canonicalReportedPath = (raw: string): string | null => {
+    const value = singleLine(raw)
+    if (value === null || !isAbsolute(value)) return null
+    try {
+      return realpathSync.native(value)
+    } catch {
+      return null
+    }
+  }
+
+  const topRaw = await readCandidate(['rev-parse', '--show-toplevel'])
+  if (identityChanged) return rootChanged()
+  const topLevel = topRaw === null ? null : canonicalReportedPath(topRaw)
+  if (topLevel === null) return cannotVerify()
+  if (!sameCanonicalPath(topLevel, canonicalClaim)) {
+    return unavailable('claim worktree is not the Git top-level root')
+  }
+
+  const candidateCommonRaw = await readCandidate(['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  if (identityChanged) return rootChanged()
+  const slotCommonRaw = await read(canonicalSlot, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  const candidateCommon = candidateCommonRaw === null ? null : canonicalReportedPath(candidateCommonRaw)
+  const slotCommon = slotCommonRaw === null ? null : canonicalReportedPath(slotCommonRaw)
+  if (candidateCommon === null || slotCommon === null) return cannotVerify()
+  if (!sameCanonicalPath(candidateCommon, slotCommon)) {
+    return unavailable('claim worktree belongs to a different Git repository')
+  }
+
+  const symbolicRaw = await readCandidate(['symbolic-ref', '--quiet', 'HEAD'])
+  if (identityChanged) return rootChanged()
+  const symbolic = symbolicRaw === null ? null : singleLine(symbolicRaw)
+  if (symbolic === null || symbolic !== expectedRef) {
+    return unavailable('claim branch is not checked out')
+  }
+  if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: rootLstat })) return rootChanged()
+
+  return {
+    status: 'verified',
+    canonicalWorktreePath: canonicalClaim,
+    rootIdentity,
+    reason: null,
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Status
 // ---------------------------------------------------------------------------
 
@@ -1007,18 +1479,139 @@ export interface ClaimStatus {
   orphaned: boolean
   /** True when the worktree's branch no longer matches the claim. */
   branchMismatch: boolean
+  /** Portfolio only: whether the claim path is the registered worktree on its branch. */
+  worktreeMembership?: ClaimMembershipStatus
+  /** Portfolio only: why membership is unavailable, or null when it is verified. */
+  worktreeMembershipReason?: string | null
+  /** Portfolio only: the canonical root used for status/session reads after verification. */
+  canonicalWorktreePath?: string | null
+  /** Portfolio only: the root identity pinned by membership for later reads. */
+  worktreeRootIdentity?: ClaimWorktreeRootIdentity | null
 }
 
 /** Live status for every claim, reconciled against what git actually reports. */
 export async function claimStatuses(
   repoRoot: string,
-  options: WorktreeStatusOptions & { statusRunner?: GitRunner } = {},
+  options: WorktreeStatusOptions & {
+    statusRunner?: GitRunner
+    membershipRunner?: GitRunner
+    /** Test seam for membership's filesystem probes. */
+    membershipLstat?: PortfolioLstat
+    /** Test seam for the membership root identity, before and after status/session reads. */
+    membershipRootLstat?: PortfolioRootLstat
+  } = {},
 ): Promise<ClaimStatus[]> {
   const registry = readClaims(repoRoot)
   const out: ClaimStatus[] = []
+  const portfolioRead = options.portfolioRead === true
+  const statusRunner = options.statusRunner ?? git
+  const membershipRunner = options.membershipRunner ?? git
+  const membershipRootLstat = options.membershipRootLstat ?? portfolioRootLstat
+  const membershipUnavailable = (claim: Claim, present: boolean, reason: string): ClaimStatus => ({
+    claim,
+    present,
+    uncommitted: null,
+    statusProbe: 'unavailable',
+    statusReadOk: false,
+    statusReason: reason,
+    unpushed: null,
+    hasUpstream: false,
+    lastCommitAgeSeconds: null,
+    lastCommitSubject: null,
+    orphaned: !present && claim.state === 'active',
+    branchMismatch: false,
+    worktreeMembership: 'unavailable',
+    worktreeMembershipReason: reason,
+    canonicalWorktreePath: null,
+    worktreeRootIdentity: null,
+  })
 
   for (const claim of registry.claims) {
     const present = existsSync(claim.worktreePath)
+
+    if (portfolioRead) {
+      // Membership is verified against the slot's registered worktrees before any status
+      // probe or session read. The registry path itself is never trusted for metadata reads.
+      const membership = await verifyClaimWorktreeMembership(repoRoot, claim, {
+        ...(options.env === undefined ? {} : { env: options.env }),
+        ...(options.membershipLstat === undefined ? {} : { lstat: options.membershipLstat }),
+        ...(options.membershipRootLstat === undefined ? {} : { rootLstat: options.membershipRootLstat }),
+        run: membershipRunner,
+      })
+      if (
+        membership.status !== 'verified' ||
+        membership.canonicalWorktreePath === null ||
+        membership.rootIdentity === null
+      ) {
+        const reason = membership.reason ?? 'claim worktree membership could not be verified'
+        out.push(membershipUnavailable(claim, present, reason))
+        continue
+      }
+
+      const canonicalPath = membership.canonicalWorktreePath
+      const rootIdentity = membership.rootIdentity
+      // Membership pinned a directory identity. worktreeStatus runs several Git commands, so a
+      // check only around the whole call would let a replaced root answer the commands in
+      // between. Bracket every invocation instead: the first change stops the next command and
+      // makes the whole claim unavailable rather than trusting a status from the new occupant.
+      if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: membershipRootLstat })) {
+        out.push(membershipUnavailable(claim, present, CLAIM_ROOT_CHANGED_REASON))
+        continue
+      }
+      const rootChangedError = new Error(CLAIM_ROOT_CHANGED_REASON)
+      let statusRootChanged = false
+      const guardedStatusRunner: GitRunner = async (args, runOptions) => {
+        if (statusRootChanged) throw rootChangedError
+        if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: membershipRootLstat })) {
+          statusRootChanged = true
+          throw rootChangedError
+        }
+        let result: RunResult
+        try {
+          result = await statusRunner(args, runOptions)
+        } catch (err) {
+          if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: membershipRootLstat })) {
+            statusRootChanged = true
+          }
+          throw err
+        }
+        if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: membershipRootLstat })) {
+          statusRootChanged = true
+          throw rootChangedError
+        }
+        return result
+      }
+      const status = await worktreeStatus(canonicalPath, guardedStatusRunner, {
+        portfolioRead: true,
+        ...(options.env === undefined ? {} : { env: options.env }),
+      })
+      if (statusRootChanged || !verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: membershipRootLstat })) {
+        out.push(membershipUnavailable(claim, present, CLAIM_ROOT_CHANGED_REASON))
+        continue
+      }
+      out.push({
+        claim,
+        present: true,
+        uncommitted: status.statusReadOk ? status.changes.length : null,
+        statusProbe: status.statusReadOk ? 'ok' : 'unavailable',
+        statusReadOk: status.statusReadOk,
+        statusReason: status.statusReadError,
+        unpushed: status.unpushed,
+        hasUpstream: status.hasUpstream,
+        lastCommitAgeSeconds: status.lastCommitAgeSeconds,
+        lastCommitSubject: status.lastCommitSubject,
+        orphaned: false,
+        // Membership already proved the branch. A second branch probe is neither needed nor
+        // allowed to turn a valid status into a mismatch.
+        branchMismatch: false,
+        worktreeMembership: 'verified',
+        worktreeMembershipReason: null,
+        canonicalWorktreePath: canonicalPath,
+        worktreeRootIdentity: rootIdentity,
+      })
+      continue
+    }
+
     if (!present) {
       out.push({
         claim,
@@ -1037,22 +1630,10 @@ export async function claimStatuses(
       continue
     }
 
-    const status = await worktreeStatus(claim.worktreePath, options.statusRunner ?? git, {
-      ...(options.portfolioRead === true ? { portfolioRead: true } : {}),
+    const status = await worktreeStatus(claim.worktreePath, statusRunner, {
       ...(options.env === undefined ? {} : { env: options.env }),
     })
-    let branch: string | null
-    try {
-      branch =
-        options.portfolioRead === true
-          ? await currentBranch(claim.worktreePath, options.statusRunner ?? git)
-          : await currentBranch(claim.worktreePath)
-    } catch (error) {
-      // A rejected branch probe must not escape a portfolio status read. The status itself
-      // is still valid; the mismatch simply cannot be established. Unmarked runs unchanged.
-      if (options.portfolioRead !== true) throw error
-      branch = null
-    }
+    const branch = await currentBranch(claim.worktreePath)
     out.push({
       claim,
       present: true,
