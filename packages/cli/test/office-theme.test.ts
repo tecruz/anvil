@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { crc32 } from 'node:zlib'
 import { OFFICE_THEME_MAX_JSON_BYTES, OFFICE_THEME_MAX_PNG_BYTES, OFFICE_THEME_MAX_SIDE } from '@anvil/dashboard'
@@ -18,6 +18,31 @@ function temp(prefix: string): string {
   const directory = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
   roots.push(directory)
   return directory
+}
+
+/** AutoRun and command echo can prepend lines, so the path is the last non-empty line. */
+function lastNonEmptyLine(output: string): string {
+  return (
+    output
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
+      .at(-1) ?? ''
+  )
+}
+
+/**
+ * Compare two existing paths as the same file, even when Windows reports one as an 8.3 short
+ * name (`RUNNER~1`) and the other as the long name (`runneradmin`).
+ */
+function sameResolvedPath(left: string, right: string): boolean {
+  const a = realpathSync.native(left)
+  const b = realpathSync.native(right)
+  if (a === b) return true
+  if (process.platform === 'win32' && a.toLowerCase() === b.toLowerCase()) return true
+  const sa = statSync(a)
+  const sb = statSync(b)
+  return sa.dev === sb.dev && sa.ino === sb.ino
 }
 
 function isolated(): OfficeGitFixture {
@@ -316,25 +341,41 @@ describe('Office private theme selection', () => {
     const base = temp('anvil-office-theme-short-')
     const configHome = join(base, 'a-very-long-config-home-name-for-short-names')
     writeTheme(configHome, 'short-path', { image: png(512, 512) })
-    let short: string
+    const probe = spawnSync(process.env.ComSpec ?? 'cmd', ['/d', '/c', `for %I in ("${configHome}") do @echo %~sI`], {
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+    })
+    if (probe.status !== 0) {
+      t.skip('short-name generation is unavailable')
+      return
+    }
+    const short = lastNonEmptyLine(probe.stdout ?? '')
+    if (short === '') {
+      t.skip('short-name generation is unavailable')
+      return
+    }
+    if (win32.normalize(short).toLowerCase() === win32.normalize(configHome).toLowerCase()) {
+      t.skip('8.3 short names are disabled on this host')
+      return
+    }
+    let sameDirectory: boolean
     try {
-      short = execFileSync(
-        process.env.ComSpec ?? 'cmd.exe',
-        ['/d', '/c', `for %I in ("${configHome}") do @echo %~sI`],
-        {
-          encoding: 'utf8',
-        },
-      ).trim()
-    } catch {
-      t.skip('short-name generation is unavailable')
+      sameDirectory = sameResolvedPath(short, configHome)
+    } catch (error) {
+      t.skip(`the 8.3 probe did not resolve to a real path: ${String(error)}`)
       return
     }
-    if (short === '' || short === configHome) {
-      t.skip('short-name generation is unavailable')
-      return
-    }
+    assert.equal(
+      sameDirectory,
+      true,
+      `the 8.3 probe ${JSON.stringify(short)} is not the config home ${JSON.stringify(configHome)}`,
+    )
     const result = load(short, 'short-path')
-    assert.equal(result.source, 'private')
+    assert.equal(
+      result.source,
+      'private',
+      `themeId=${JSON.stringify(result.themeId)} notices=${JSON.stringify(result.notices)}`,
+    )
     assert.deepEqual(result.notices, [])
   })
 })

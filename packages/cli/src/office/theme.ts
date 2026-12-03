@@ -85,11 +85,30 @@ function rejectedSelection(
   return { ...defaultSelection(defaultAtlas), notices: [notice] }
 }
 
-/** Windows paths compare case-insensitively; POSIX paths do not. */
+/** Windows may expose the same path through a verbatim (`\\?\`) namespace prefix. */
+function stripVerbatimPrefix(path: string): string {
+  if (path.startsWith('\\\\?\\UNC\\')) return `\\\\${path.slice(8)}`
+  if (path.startsWith('\\\\?\\')) return path.slice(4)
+  if (path.startsWith('//?/UNC/')) return `//${path.slice(8)}`
+  if (path.startsWith('//?/')) return path.slice(4)
+  return path
+}
+
+/**
+ * A comparable spelling of one existing path.
+ *
+ * Windows can name the same tree with a long path, an 8.3 alias or a verbatim prefix. Resolve
+ * physically, drop the verbatim namespace and case-fold before comparing components, so a
+ * valid alias is not mistaken for an escape. POSIX paths keep their exact spelling.
+ */
+function comparablePath(path: string): string {
+  const resolved = stripVerbatimPrefix(realpathSync.native(path))
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+/** Whether `candidate` is `root` or lies below it, after canonicalizing both sides. */
 function pathWithin(root: string, candidate: string): boolean {
-  const base = process.platform === 'win32' ? root.toLowerCase() : root
-  const target = process.platform === 'win32' ? candidate.toLowerCase() : candidate
-  const rel = relative(base, target)
+  const rel = relative(comparablePath(root), comparablePath(candidate))
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
