@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { crc32 } from 'node:zlib'
+import { crc32, deflateSync, inflateSync } from 'node:zlib'
 import {
   bundledOfficeAtlas,
   OFFICE_ATLAS_COLUMNS,
@@ -36,6 +36,39 @@ function temp(prefix: string): string {
   const directory = mkdtempSync(join(tmpdir(), prefix))
   temps.push(directory)
   return directory
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(data.length, 0)
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  const checksum = Buffer.alloc(4)
+  checksum.writeUInt32BE(crc32(body) >>> 0, 0)
+  return Buffer.concat([length, body, checksum])
+}
+
+/** Re-encode the committed atlas at another deflate level, optionally editing its filtered rows. */
+function recompressedAtlas(level: number, edit?: (filtered: Buffer) => void): Buffer {
+  const source = readFileSync(committedAtlas)
+  let offset = 8
+  let ihdr = Buffer.alloc(0)
+  const idat: Buffer[] = []
+  while (offset < source.length) {
+    const length = source.readUInt32BE(offset)
+    const type = source.toString('ascii', offset + 4, offset + 8)
+    const data = source.subarray(offset + 8, offset + 8 + length)
+    if (type === 'IHDR') ihdr = Buffer.from(data)
+    if (type === 'IDAT') idat.push(Buffer.from(data))
+    offset += 12 + length
+  }
+  const filtered = inflateSync(Buffer.concat(idat))
+  edit?.(filtered)
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(filtered, { level })),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ])
 }
 
 function manifest(overrides: Record<string, unknown> = {}): Buffer {
@@ -309,15 +342,29 @@ describe('bundled default atlas', () => {
     assert.deepEqual(parseOfficePngHeader(bundled), { width: 512, height: 512 })
   })
 
-  test('regenerating the atlas reproduces the committed bytes exactly', () => {
-    const directory = temp('anvil-office-atlas-')
-    const output = join(directory, 'office.png')
-    const result = spawnSync(process.execPath, [generatedAtlas, output], { encoding: 'utf8' })
+  test('regenerating the atlas reproduces the committed decoded image', () => {
+    const result = spawnSync(process.execPath, [generatedAtlas, '--check'], { encoding: 'utf8' })
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
-    assert.ok(
-      readFileSync(output).equals(readFileSync(committedAtlas)),
-      'the committed atlas is stale; run `node scripts/generate-office-atlas.mjs`',
+  })
+
+  test('accepts identical pixels recompressed at a different deflate level', () => {
+    const output = join(temp('anvil-office-atlas-level-'), 'office.png')
+    writeFileSync(output, recompressedAtlas(1))
+    const result = spawnSync(process.execPath, [generatedAtlas, '--check', output], { encoding: 'utf8' })
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
+  })
+
+  test('rejects a one-pixel change even when the PNG is otherwise valid', () => {
+    const output = join(temp('anvil-office-atlas-pixel-'), 'office.png')
+    writeFileSync(
+      output,
+      recompressedAtlas(9, (filtered) => {
+        filtered[1] = (filtered[1] ?? 0) ^ 0xff
+      }),
     )
+    const result = spawnSync(process.execPath, [generatedAtlas, '--check', output], { encoding: 'utf8' })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /no longer matches its source script/)
   })
 
   test('the fixed slot table is unique and inside the 8 by 8 grid', () => {

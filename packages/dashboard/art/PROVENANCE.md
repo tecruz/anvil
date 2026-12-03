@@ -15,7 +15,8 @@ node scripts/generate-office-atlas.mjs
 ```
 
 The script uses only Node built-ins (`node:zlib` for the PNG stream and CRC). Running it
-again reproduces the committed bytes exactly; the build and tests reject a stale atlas.
+again gives pixel-for-pixel (decoded image) reproducibility; the compressed bytes may differ
+by zlib build. The build and tests reject a stale atlas by comparing the decoded image.
 
 ## Atlas layout
 

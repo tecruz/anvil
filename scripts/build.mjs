@@ -33,6 +33,8 @@ if (atlas.byteLength > ATLAS_MAX_BYTES) {
   process.exit(1)
 }
 // Fail a real checkout's build when the committed PNG no longer matches its source script.
+// The check compares the decoded image (and every chunk's CRC), so it verifies pixel-for-pixel
+// (decoded image) reproducibility; the compressed bytes may differ by zlib build.
 // Some isolated eval fixtures copy only the build inputs; they legitimately lack the
 // generator, while the package tests and the dashboard suite still cover reproducibility.
 const atlasGenerator = join(repoRoot, 'scripts', 'generate-office-atlas.mjs')

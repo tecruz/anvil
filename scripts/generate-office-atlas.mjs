@@ -4,22 +4,25 @@
  *
  * This is the checked-in source of `packages/dashboard/art/office.png`. It uses only Node
  * built-ins, draws every pixel deterministically, and writes a 512 by 512 RGBA PNG with
- * `node:zlib`. Running it again must reproduce the committed bytes exactly.
+ * `node:zlib`. Running it again must reproduce the committed image pixel for pixel; the
+ * compressed bytes may differ between zlib builds, so `--check` compares the decoded image
+ * rather than the deflate stream.
  *
  * The fictional club, palette, crest-like floor marks and props are invented for anvil.
  * No real club name, crest, kit or look-alike palette is used, and no third-party art is
  * copied. See `packages/dashboard/art/PROVENANCE.md` for provenance and the slot table.
  *
  * Usage:
- *   node scripts/generate-office-atlas.mjs            # rewrite the committed atlas
- *   node scripts/generate-office-atlas.mjs --check    # compare without writing
- *   node scripts/generate-office-atlas.mjs <output>   # write somewhere else (tests)
+ *   node scripts/generate-office-atlas.mjs                   # rewrite the committed atlas
+ *   node scripts/generate-office-atlas.mjs --check           # compare the committed atlas
+ *   node scripts/generate-office-atlas.mjs --check <output>  # compare another PNG (tests)
+ *   node scripts/generate-office-atlas.mjs <output>          # write somewhere else (tests)
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { crc32, deflateSync } from 'node:zlib'
+import { crc32, deflateSync, inflateSync } from 'node:zlib'
 
 const SIZE = 512
 const CELL = 64
@@ -335,14 +338,22 @@ function renderAtlas() {
   ihdr[11] = 0 // filter
   ihdr[12] = 0 // interlace
 
-  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
-  return Buffer.concat([
-    signature,
-    chunk('IHDR', ihdr),
-    chunk('IDAT', deflateSync(raw, { level: 9 })),
-    chunk('IEND', Buffer.alloc(0)),
-  ])
+  return {
+    png: Buffer.concat([
+      SIGNATURE,
+      chunk('IHDR', ihdr),
+      chunk('IDAT', deflateSync(raw, { level: 9 })),
+      chunk('IEND', Buffer.alloc(0)),
+    ]),
+    ihdr,
+    raw,
+    // The generator emits no ancillary chunks; keep the list explicit so the check can
+    // reject a committed file that grew metadata the source script does not produce.
+    ancillary: [],
+  }
 }
+
+const SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 
 function chunk(type, data) {
   const length = Buffer.alloc(4)
@@ -353,26 +364,100 @@ function chunk(type, data) {
   return Buffer.concat([length, body, checksum])
 }
 
+/** Parse a PNG's chunks, verifying every CRC, so the check can decode its IDAT data. */
+function decodePng(bytes) {
+  if (bytes.length < SIGNATURE.length || !bytes.subarray(0, SIGNATURE.length).equals(SIGNATURE)) {
+    throw new Error('missing the PNG signature')
+  }
+
+  const idat = []
+  const ancillary = []
+  let ihdr = null
+  let sawIend = false
+  let offset = SIGNATURE.length
+  while (offset < bytes.length) {
+    if (offset + 12 > bytes.length) throw new Error('has a truncated chunk header')
+    const length = bytes.readUInt32BE(offset)
+    const type = bytes.toString('ascii', offset + 4, offset + 8)
+    const dataStart = offset + 8
+    const dataEnd = dataStart + length
+    const chunkEnd = dataEnd + 4
+    if (chunkEnd > bytes.length) throw new Error(`has a truncated ${type} chunk`)
+    if (bytes.readUInt32BE(dataEnd) !== crc32(bytes.subarray(offset + 4, dataEnd)) >>> 0) {
+      throw new Error(`has a bad CRC in its ${type} chunk`)
+    }
+    if (sawIend) throw new Error(`has a ${type} chunk after IEND`)
+
+    const data = bytes.subarray(dataStart, dataEnd)
+    if (type === 'IHDR') {
+      if (ihdr !== null) throw new Error('has more than one IHDR chunk')
+      if (length !== 13) throw new Error('has a malformed IHDR chunk')
+      ihdr = Buffer.from(data)
+    } else if (type === 'IDAT') {
+      if (ihdr === null) throw new Error('has IDAT data before IHDR')
+      idat.push(Buffer.from(data))
+    } else if (type === 'IEND') {
+      if (length !== 0) throw new Error('has a malformed IEND chunk')
+      sawIend = true
+    } else {
+      ancillary.push(type)
+    }
+    offset = chunkEnd
+  }
+
+  if (ihdr === null) throw new Error('is missing its IHDR chunk')
+  if (idat.length === 0) throw new Error('is missing its IDAT chunk')
+  if (!sawIend) throw new Error('is missing its IEND chunk')
+  return { ihdr, idat: Buffer.concat(idat), ancillary }
+}
+
+function decodedAtlasMismatch(current, generated) {
+  let decoded
+  try {
+    decoded = decodePng(current)
+  } catch (error) {
+    return `cannot be decoded: ${error instanceof Error ? error.message : String(error)}`
+  }
+  if (!decoded.ihdr.equals(generated.ihdr)) return 'has different IHDR fields'
+  if (
+    decoded.ancillary.length !== generated.ancillary.length ||
+    decoded.ancillary.some((type, index) => type !== generated.ancillary[index])
+  ) {
+    return 'has a different ancillary chunk list'
+  }
+
+  let filtered
+  try {
+    filtered = inflateSync(decoded.idat)
+  } catch (error) {
+    return `has IDAT data that cannot be inflated: ${error instanceof Error ? error.message : String(error)}`
+  }
+  if (!filtered.equals(generated.raw)) return 'has different pixels'
+  return null
+}
+
 const args = process.argv.slice(2)
 const checkOnly = args.includes('--check')
 const outputArgument = args.find((argument) => !argument.startsWith('--'))
 const output = outputArgument === undefined ? committedAtlas : resolve(outputArgument)
-const atlas = renderAtlas()
+const generated = renderAtlas()
 
 if (checkOnly) {
   let current
   try {
-    current = readFileSync(committedAtlas)
+    current = readFileSync(output)
   } catch {
-    console.error(`Default Office atlas is missing: ${committedAtlas}`)
+    console.error(`Default Office atlas is missing: ${output}`)
     process.exit(1)
   }
-  if (!current.equals(atlas)) {
-    console.error('Default Office atlas is stale; run `node scripts/generate-office-atlas.mjs` and commit the result.')
+  const mismatch = decodedAtlasMismatch(current, generated)
+  if (mismatch !== null) {
+    console.error(`The committed Office atlas no longer matches its source script (${mismatch}): ${output}`)
+    console.error('Run `node scripts/generate-office-atlas.mjs` and commit the result.')
     process.exit(1)
   }
-  console.log(`Default Office atlas is up to date (${atlas.length} bytes).`)
+  console.log(`Default Office atlas is up to date (${current.length} bytes; decoded image matches).`)
 } else {
-  writeFileSync(output, atlas)
-  console.log(`Generated ${output} (${atlas.length} bytes).`)
+  writeFileSync(output, generated.png)
+  console.log(`Generated ${output} (${generated.png.length} bytes).`)
 }
