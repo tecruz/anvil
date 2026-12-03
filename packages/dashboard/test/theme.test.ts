@@ -339,6 +339,10 @@ describe('Office theme manifest', () => {
       '\ufff9',
       '\ufffa',
       '\ufffb',
+      '\u{E0001}',
+      '\u{1BCA0}',
+      '\u{1BCA1}',
+      '\u{E0100}',
     ]
     for (const char of bad) {
       const value = `a${char}b`
@@ -362,6 +366,12 @@ describe('Office theme manifest', () => {
     const parsed = parseOfficeThemeDocument(manifest({ name, labels: { medical: subdivisionFlag } }))
     assert.equal(parsed.name, name)
     assert.equal(parsed.labels.medical, subdivisionFlag)
+  })
+
+  test('accepts combining marks used as accents', () => {
+    const parsed = parseOfficeThemeDocument(manifest({ name: 'Cafe\u0301', labels: { medical: 'Nun\u0303ez' } }))
+    assert.equal(parsed.name, 'Café')
+    assert.equal(parsed.labels.medical, 'Nuñez')
   })
 
   test('rejects invalid UTF-8, malformed JSON and a document over 16 KiB', () => {

@@ -182,14 +182,20 @@ function assertNoDuplicateObjectKeys(text: string): void {
 /**
  * Markup-like and invisible characters ADR-0029 rejects in display text.
  *
- * This covers `<` and `>`, C0/C1 controls (including tab and newline), the bidi controls
- * that can reorder text visually, zero-width and other format characters, fillers, and a
- * byte-order mark. Ordinary ampersands, quotes, accents, other Unicode letters and emoji
- * remain allowed; emoji variation selectors (U+FE0E, U+FE0F) and tag characters
- * (U+E0020-U+E007F, used by subdivision flag emoji) are deliberately not forbidden.
+ * This rejects `<` and `>` together with the Unicode general categories `Cc` (C0/C1
+ * controls, including tab and newline), `Cf` (format characters, including bidi controls,
+ * zero-width characters and a byte-order mark), `Zl` and `Zp` (line and paragraph
+ * separators), and any code point in `Default_Ignorable_Code_Point` (fillers, variation
+ * selectors and other characters a renderer may hide). Using Unicode properties instead
+ * of a fixed list keeps newly assigned format characters rejected without edits.
+ *
+ * Ordinary ampersands, quotes, accents, combining marks, other Unicode letters and emoji
+ * remain allowed. Two exceptions are carved out of those properties: emoji variation
+ * selectors U+FE0E and U+FE0F, and tag characters U+E0020-U+E007F, which subdivision flag
+ * emoji need.
  */
 const FORBIDDEN_DISPLAY_TEXT =
-  /[<>\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufff9-\ufffb]|\u00ad|\u034f|\u061c|\u115f|\u1160|\u17b4|\u17b5|\u180e|\u3164|\ufeff|\uffa0/u
+  /[<>]|(?![\uFE0E\uFE0F\u{E0020}-\u{E007F}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u
 
 /**
  * Validate one display string and return its NFC-normalised form.
