@@ -5,8 +5,10 @@
  * the CLI, the dashboard server, a route or an MCP tool.
  */
 
+export * from './atlas.ts'
 export * from './config.ts'
 export * from './environment.ts'
 export * from './portfolio-snapshot.ts'
 export * from './read-boundary.ts'
 export * from './slots.ts'
+export * from './theme.ts'

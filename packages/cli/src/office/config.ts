@@ -80,7 +80,7 @@ function unsafePath(path: string, reason: string): OfficeConfigError {
  * hide exactly the indirection this is meant to reject. Missing components end the walk; a
  * missing file is handled by the caller as the normal "no office.json" case.
  */
-function assertNoLinkComponents(path: string): void {
+export function assertNoLinkComponents(path: string): void {
   const absolute = resolve(path)
   const root = parse(absolute).root
   const parts = absolute
@@ -107,7 +107,7 @@ function hasGitEntry(directory: string): boolean {
 }
 
 /** Refuse a file whose directory chain contains any checkout or worktree root. */
-function assertOutsideCheckouts(path: string): void {
+export function assertOutsideCheckouts(path: string): void {
   let current = dirname(resolve(path))
   for (;;) {
     if (hasGitEntry(current)) throw unsafePath(path, `${current} is inside a Git checkout or worktree`)
