@@ -50,6 +50,14 @@ export interface LoadOfficeThemeOptions {
   configHome: string
   themeId: string | null
   defaultAtlas: Uint8Array
+  /**
+   * Test-only: run after the ancestor identity snapshot and before the first theme read.
+   *
+   * Production callers never set this. Tests use it to replace a parent directory with a
+   * link at a deterministic point, proving the loader re-checks the ancestors it walked
+   * before opening a file.
+   */
+  afterThemeBoundaryCheck?: () => void
 }
 
 class ThemeLoadError extends Error {
@@ -136,6 +144,58 @@ function verifyThemeFile(path: string, opened: Pick<Stats, 'dev' | 'ino'>): void
   }
 }
 
+/**
+ * The identity of one directory that must stay put while a theme is read.
+ *
+ * A null identity records that the directory was absent during the initial walk; if the
+ * same name appears later, that is itself an identity change. Comparing dev/ino keeps a
+ * Windows 8.3 alias or other spelling of the same unchanged directory acceptable.
+ */
+interface ThemeDirectorySnapshot {
+  path: string
+  identity: { dev: number; ino: number } | null
+}
+
+function snapshotThemeDirectory(path: string): ThemeDirectorySnapshot {
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (stat === undefined) return { path, identity: null }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new ThemeLoadError('unsafe theme path', 'the theme path is not a directory')
+  }
+  return { path, identity: { dev: stat.dev, ino: stat.ino } }
+}
+
+/**
+ * Re-prove that every ancestor still names the same directory the initial walk saw.
+ *
+ * `lstat` is applied to the ancestor path itself, so a symlink or junction that now
+ * occupies that name is rejected instead of followed. The boundary walk is repeated on
+ * both the lexical and physical spellings for the same reason.
+ */
+function verifyThemeDirectories(snapshots: readonly ThemeDirectorySnapshot[]): void {
+  for (const { path, identity } of snapshots) {
+    const current = lstatSync(path, { throwIfNoEntry: false })
+    if (identity === null) {
+      if (current !== undefined) {
+        throw new ThemeLoadError('unsafe theme path', 'the theme path changed while it was being read')
+      }
+      assertSafeBoundary(path)
+      continue
+    }
+    if (
+      current === undefined ||
+      current.isSymbolicLink() ||
+      !current.isDirectory() ||
+      current.dev !== identity.dev ||
+      current.ino !== identity.ino
+    ) {
+      throw new ThemeLoadError('unsafe theme path', 'the theme path changed while it was being read')
+    }
+    assertSafeBoundary(path)
+    assertSafeBoundary(realpathSync.native(path))
+  }
+}
+
 /** Read at most `max + 1` bytes, so a file that grows after `fstat` still fails closed. */
 function readBounded(fd: number, max: number, tooLarge: OfficeThemeRejectionCategory): Buffer {
   const buffer = Buffer.allocUnsafe(max + 1)
@@ -167,12 +227,14 @@ function assertSafeBoundary(path: string): void {
 function readThemeFile(options: {
   path: string
   allowedRoot: string
+  directories: readonly ThemeDirectorySnapshot[]
   maxBytes: number
   tooLarge: OfficeThemeRejectionCategory
 }): Buffer {
-  const { path, allowedRoot, maxBytes, tooLarge } = options
+  const { path, allowedRoot, directories, maxBytes, tooLarge } = options
   let fd: number | undefined
   try {
+    verifyThemeDirectories(directories)
     assertSafeBoundary(path)
 
     const stat = lstatSync(path, { throwIfNoEntry: false })
@@ -188,6 +250,7 @@ function readThemeFile(options: {
       throw new ThemeLoadError('unsafe theme path', 'the file resolves outside the themes root')
     }
 
+    verifyThemeDirectories(directories)
     fd = openSync(path, themeOpenFlags())
     const opened = fstatSync(fd)
     if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
@@ -196,6 +259,7 @@ function readThemeFile(options: {
     if (opened.size > maxBytes) throw new ThemeLoadError(tooLarge, `file exceeds the ${maxBytes}-byte limit`)
     const bytes = readBounded(fd, maxBytes, tooLarge)
     verifyThemeFile(path, opened)
+    verifyThemeDirectories(directories)
     return bytes
   } catch (error) {
     if (error instanceof ThemeLoadError) throw error
@@ -244,14 +308,15 @@ export function loadOfficeTheme(options: LoadOfficeThemeOptions): OfficeThemeSel
       assertSafeBoundary(path)
     }
 
-    const directory = lstatSync(themeDirectory, { throwIfNoEntry: false })
-    if (directory !== undefined && !directory.isDirectory()) {
-      throw new ThemeLoadError('unsafe theme path', 'the theme path is not a directory')
-    }
+    // Snapshot the ancestors that must not be replaced before the files are opened. The
+    // theme directory itself is included so a link swapped in at that name is rejected.
+    const directories = [configHome, themesRoot, themeDirectory].map(snapshotThemeDirectory)
+    options.afterThemeBoundaryCheck?.()
 
     const themeJsonBytes = readThemeFile({
       path: themeJsonPath,
       allowedRoot: themesRoot,
+      directories,
       maxBytes: OFFICE_THEME_MAX_JSON_BYTES,
       tooLarge: 'theme.json too large',
     })
@@ -260,6 +325,7 @@ export function loadOfficeTheme(options: LoadOfficeThemeOptions): OfficeThemeSel
     const pngBytes = readThemeFile({
       path: officePngPath,
       allowedRoot: themeDirectory,
+      directories,
       maxBytes: OFFICE_THEME_MAX_PNG_BYTES,
       tooLarge: 'image too large',
     })

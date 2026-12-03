@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -106,6 +106,16 @@ function writeTheme(
 
 function load(configHome: string, themeId: string | null): OfficeThemeSelection {
   return loadOfficeTheme({ configHome, themeId, defaultAtlas: Buffer.from('DEFAULT-ATLAS') })
+}
+
+/** Create a directory link, using a junction on Windows and a symlink elsewhere. */
+function linkDirectory(target: string, path: string): boolean {
+  try {
+    symlinkSync(target, path, process.platform === 'win32' ? 'junction' : 'dir')
+    return true
+  } catch {
+    return false
+  }
 }
 
 function rejection(id: string, category: string): string {
@@ -309,6 +319,84 @@ describe('Office private theme selection', () => {
       return
     }
     assertDefault(load(fileHome, 'file-link'), rejection('file-link', 'unsafe theme path'))
+  })
+
+  test('a pre-existing link at the themes root is rejected', (t) => {
+    const configHome = temp('anvil-office-theme-root-link-')
+    const outsideHome = temp('anvil-office-theme-root-link-outside-')
+    writeTheme(outsideHome, 'root-link', {
+      document: themeJson({ version: 1, name: 'Outside United', labels: { presidency: 'Outside Board' } }),
+      image: png(700, 700),
+    })
+    if (!linkDirectory(join(outsideHome, 'themes'), join(configHome, 'themes'))) {
+      t.skip('directory links unavailable without elevation')
+      return
+    }
+    assertDefault(load(configHome, 'root-link'), rejection('root-link', 'unsafe theme path'))
+  })
+
+  test('swapping the themes root for a link after the boundary check is rejected', (t) => {
+    const configHome = temp('anvil-office-theme-swap-root-')
+    writeTheme(configHome, 'swap-root', {
+      document: themeJson({ version: 1, name: 'Inside United', labels: {} }),
+      image: png(512, 512),
+    })
+    const outsideHome = temp('anvil-office-theme-swap-root-outside-')
+    const outsideImage = png(700, 700)
+    writeTheme(outsideHome, 'swap-root', {
+      document: themeJson({ version: 1, name: 'Outside United', labels: { presidency: 'Outside Board' } }),
+      image: outsideImage,
+    })
+
+    let swapped = false
+    const result = loadOfficeTheme({
+      configHome,
+      themeId: 'swap-root',
+      defaultAtlas: Buffer.from('DEFAULT-ATLAS'),
+      afterThemeBoundaryCheck: () => {
+        const themesRoot = join(configHome, 'themes')
+        renameSync(themesRoot, join(configHome, 'themes-parked'))
+        swapped = linkDirectory(join(outsideHome, 'themes'), themesRoot)
+      },
+    })
+    if (!swapped) {
+      t.skip('directory links unavailable without elevation')
+      return
+    }
+    assertDefault(result, rejection('swap-root', 'unsafe theme path'))
+    assert.notEqual(result.atlas.toString('utf8'), outsideImage.toString('utf8'))
+  })
+
+  test('swapping the selected theme directory for a link after the boundary check is rejected', (t) => {
+    const configHome = temp('anvil-office-theme-swap-selected-')
+    writeTheme(configHome, 'swap-selected', {
+      document: themeJson({ version: 1, name: 'Inside United', labels: {} }),
+      image: png(512, 512),
+    })
+    const outsideHome = temp('anvil-office-theme-swap-selected-outside-')
+    const outsideImage = png(700, 700)
+    writeTheme(outsideHome, 'swap-selected', {
+      document: themeJson({ version: 1, name: 'Outside United', labels: { presidency: 'Outside Board' } }),
+      image: outsideImage,
+    })
+
+    let swapped = false
+    const result = loadOfficeTheme({
+      configHome,
+      themeId: 'swap-selected',
+      defaultAtlas: Buffer.from('DEFAULT-ATLAS'),
+      afterThemeBoundaryCheck: () => {
+        const themeDirectory = join(configHome, 'themes', 'swap-selected')
+        renameSync(themeDirectory, join(configHome, 'themes', 'swap-selected-parked'))
+        swapped = linkDirectory(join(outsideHome, 'themes', 'swap-selected'), themeDirectory)
+      },
+    })
+    if (!swapped) {
+      t.skip('directory links unavailable without elevation')
+      return
+    }
+    assertDefault(result, rejection('swap-selected', 'unsafe theme path'))
+    assert.notEqual(result.atlas.toString('utf8'), outsideImage.toString('utf8'))
   })
 
   test('themes inside a checkout or worktree are rejected', () => {
