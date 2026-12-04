@@ -17,6 +17,9 @@ import {
   OFFICE_ZONE_LABEL_CELLS,
   type OfficeFloorGeometry,
   type OfficeGeometryBox,
+  type OfficeGeometryLabel,
+  type OfficeGeometryProp,
+  type OfficeGeometryTile,
   officeFloorGeometry,
   officeKebab,
   officePropClass,
@@ -34,6 +37,32 @@ function intersects(left: OfficeGeometryBox, right: OfficeGeometryBox): boolean 
 
 function boxes(geometry: OfficeFloorGeometry): OfficeGeometryBox[] {
   return [...geometry.tiles, ...geometry.props, ...geometry.agents, ...geometry.labels]
+}
+
+/** The browser check's isometric diamond hit test: |dx| / halfWidth + |dy| / halfHeight <= 1. */
+function tileContainsPoint(tile: OfficeGeometryTile, x: number, y: number): boolean {
+  const centerX = tile.x + tile.width / 2
+  const centerY = tile.y + tile.height / 2
+  return Math.abs(x - centerX) / (tile.width / 2) + Math.abs(y - centerY) / (tile.height / 2) <= 1
+}
+
+/** The same 5 by 3 sample grid the browser checker uses under a label box. */
+function labelSamples(label: OfficeGeometryLabel): Array<[number, number]> {
+  const samples: Array<[number, number]> = []
+  for (let column = 0; column < 5; column += 1) {
+    for (let row = 0; row < 3; row += 1) {
+      samples.push([label.x + label.width * (0.1 + 0.2 * column), label.y + label.height * (0.17 + 0.33 * row)])
+    }
+  }
+  return samples
+}
+
+/** The single composed furniture group whose transparent sprite boxes may touch. */
+function isDeskChairPair(left: OfficeGeometryProp, right: OfficeGeometryProp): boolean {
+  return (
+    (left.slot === 'sharedDesk' && right.slot === 'sharedChair') ||
+    (left.slot === 'sharedChair' && right.slot === 'sharedDesk')
+  )
 }
 
 function cssRule(selector: string): string {
@@ -136,6 +165,9 @@ function assertGeometry(geometry: OfficeFloorGeometry, title: string): void {
     for (let right = left + 1; right < geometry.props.length; right += 1) {
       const a = geometry.props[left]!
       const b = geometry.props[right]!
+      // The shared desk and chair are one intentional composed group; every other prop
+      // pair must stay apart.
+      if (isDeskChairPair(a, b)) continue
       assertNoIntersection(a, b, a, b, `${title}: prop vs prop`)
     }
   }
@@ -359,7 +391,36 @@ describe('Office floor geometry', () => {
     }
   })
 
-  test('the shared desk and chair do not overlap, stay in Presidency, and keep clear of the board and labels', () => {
+  test('every label sample lands on its own zone or empty floor edge at 0, 8, 40, 100 and crowded zones', () => {
+    for (const counts of [
+      {},
+      { dressingRoom: 8 },
+      { dressingRoom: 40 },
+      { dressingRoom: 100 },
+      { presidency: 100 },
+      { medical: 100 },
+      { youthAcademy: 100 },
+      { presidency: 100, dressingRoom: 100, medical: 100, youthAcademy: 100 },
+    ]) {
+      const geometry = officeFloorGeometry(counts)
+      const title = JSON.stringify(counts)
+      for (const label of geometry.labels) {
+        for (const [x, y] of labelSamples(label)) {
+          const under = geometry.tiles.filter((tile) => tileContainsPoint(tile, x, y))
+          if (under.length === 0) continue
+          assert.ok(
+            under.every((tile) => tile.room === label.room),
+            `${title}: ${label.room} label sample ${x},${y} lies over ${under
+              .filter((tile) => tile.room !== label.room)
+              .map((tile) => `${tile.room} ${tile.row}:${tile.col}`)
+              .join(', ')}`,
+          )
+        }
+      }
+    }
+  })
+
+  test('the shared desk and chair form one allowed pair, stay in Presidency, and keep clear of the board and labels', () => {
     for (const counts of [
       {},
       { dressingRoom: 100 },
@@ -370,7 +431,19 @@ describe('Office floor geometry', () => {
       const chair = geometry.props.find((prop) => prop.slot === 'sharedChair')
       const board = geometry.props.find((prop) => prop.slot === 'presidencyTaskBoard')
       assert.ok(desk && chair && board)
-      assert.equal(intersects(desk, chair), false, 'desk and chair must not overlap')
+      // The chair is one isometric step from the desk; this pair is the only allowed overlap.
+      assert.equal(Math.abs(desk.anchor.row - chair.anchor.row), 1, 'chair is one row from the desk')
+      assert.equal(Math.abs(desk.anchor.col - chair.anchor.col), 1, 'chair is one column from the desk')
+      assert.equal(
+        Math.abs(desk.x + desk.width / 2 - (chair.x + chair.width / 2)),
+        OFFICE_GEOMETRY.tileWidth / 2,
+        'chair sprite centre is half a tile across from the desk',
+      )
+      assert.equal(
+        Math.abs(desk.y + desk.height / 2 - (chair.y + chair.height / 2)),
+        OFFICE_GEOMETRY.tileHeight / 2,
+        'chair sprite centre is half a tile down from the desk',
+      )
       for (const prop of [desk, chair]) {
         assert.equal(officeZoneOfTile(prop.anchor.row, prop.anchor.col), 'presidency')
         assert.equal(intersects(prop, board), false, `${prop.slot} must not cover the task board`)

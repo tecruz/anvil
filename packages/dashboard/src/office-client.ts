@@ -137,10 +137,11 @@ export interface OfficePropPlacement {
 /** One fixed floor cell for each prop on the shared plane. */
 export const OFFICE_PROP_PLACEMENTS: Readonly<Record<string, OfficePropPlacement>> = Object.freeze({
   presidencyTaskBoard: { room: 'presidency', row: 1, col: 5 },
-  // The shared desk and chair stand four row steps apart, so their 80x80 sprite boxes
-  // touch but never overlap. Both stay inside Presidency and clear of the task board.
+  // The shared desk and chair form one furniture group: the chair sits one isometric step
+  // in front of and to the right of the desk. Both stay inside Presidency and clear of the
+  // task board and every label; only this pair may overlap as a composed group.
   sharedDesk: { room: 'presidency', row: 1, col: 7 },
-  sharedChair: { room: 'presidency', row: 5, col: 7 },
+  sharedChair: { room: 'presidency', row: 2, col: 8 },
   dressingRoomLockers: { room: 'dressingRoom', row: 4, col: 1 },
   medicalCot: { room: 'medical', row: 4, col: 11 },
   youthAcademyCones: { room: 'youthAcademy', row: 9, col: 4 },
@@ -150,9 +151,10 @@ export const OFFICE_PROP_PLACEMENTS: Readonly<Record<string, OfficePropPlacement
  * The cell where a zone's always-visible floor label sits. These mirror the anchors that
  * `officeFloorGeometry` chooses: away from the Presidency board and Academy cones, with the
  * Academy on its front strip. The panel is clamped inside the zone, then sprites keep clear.
+ * Each anchor also keeps the panel off the neighbouring zones' staggered tiles.
  */
 export const OFFICE_ZONE_LABEL_CELLS = Object.freeze({
-  presidency: { row: 4, col: 4 },
+  presidency: { row: 4, col: 6 },
   dressingRoom: { row: 7, col: 0 },
   medical: { row: 7, col: 13 },
   youthAcademy: { row: 9, col: 6 },
@@ -547,6 +549,30 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
     left.x + left.width > right.x &&
     left.y < right.y + right.height &&
     left.y + left.height > right.y
+  // The same isometric diamond hit test the browser check samples: a point is on a tile
+  // when |dx| / halfWidth + |dy| / halfHeight <= 1. A label box may touch its own zone's
+  // diamonds and empty floor-edge space, but never another zone's diamonds.
+  const boxOverlapsTileDiamond = (box: OfficeGeometryBox, tile: OfficeGeometryBox): boolean => {
+    const centerX = tile.x + tile.width / 2
+    const centerY = tile.y + tile.height / 2
+    const dx = Math.max(box.x - centerX, 0, centerX - (box.x + box.width))
+    const dy = Math.max(box.y - centerY, 0, centerY - (box.y + box.height))
+    return dx / (tile.width / 2) + dy / (tile.height / 2) <= 1
+  }
+  const labelCoversForeignTile = (room: OfficeRoomKey, box: OfficeGeometryBox): boolean => {
+    for (const other of OFFICE_ROOM_KEYS) {
+      if (other === room) continue
+      const bounds = OFFICE_ZONE_BOUNDS[other]
+      const firstRow = Math.max(bounds.rowStart, 0)
+      const lastRow = Math.min(bounds.rowEnd, OFFICE_FLOOR_ROWS - 1)
+      for (let row = firstRow; row <= lastRow; row += 1) {
+        for (let col = bounds.colStart; col <= bounds.colEnd; col += 1) {
+          if (boxOverlapsTileDiamond(box, tileBox(row, col))) return true
+        }
+      }
+    }
+    return false
+  }
 
   const safeCount = (room: OfficeRoomKey): number => {
     const value = counts[room] ?? 0
@@ -568,8 +594,9 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
 
   // Labels are placed first. Their anchor is always a tile inside their own fixed R1
   // range; the Academy scans from its front strip and the other rooms scan from the rear.
-  // Labels avoid every prop and every earlier label, so the scene never draws a panel over
-  // furniture, and sprites are placed around the reserved panel afterwards.
+  // Labels avoid every prop, every earlier label and every other zone's floor diamonds, so
+  // the scene never draws a panel over furniture or a neighbouring zone. Sprites are
+  // placed around the reserved panel afterwards.
   const labels: OfficeGeometryLabel[] = []
   for (const room of OFFICE_ROOM_KEYS) {
     const bounds = OFFICE_ZONE_BOUNDS[room]
@@ -592,6 +619,7 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
         const box = labelBox(room, row, col)
         // Keep the plane origin non-negative so the generated left padding is the gutter.
         if (box.x < 0) continue
+        if (labelCoversForeignTile(room, box)) continue
         if (occupied.some((candidate) => intersects(box, candidate))) continue
         chosen = { row, col, box }
         break
