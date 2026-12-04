@@ -117,7 +117,10 @@ for either choice. The browser calling the OpenCode API is never permitted.
   - `PENDING → EXPIRED | CANCELLED | LAUNCH-APPROVED`. `EXPIRED` (including on restart) and
     pre-launch `CANCELLED` are terminal outcomes with no launch receipt.
   - `LAUNCH-APPROVED → REFUSED` is a direct pre-spawn terminal transition for any refusal
-    before a spawn, including `receipt-write-failed`; it has no launch receipt.
+    before a spawn, including `receipt-write-failed`. It has no launch receipt when the
+    refusal precedes receipt creation; a refusal after the receipt was durably created (for
+    example a known spawn failure that launched no child) keeps that receipt and finalizes
+    it as `REFUSED`.
   - `LAUNCH-APPROVED → DISPATCHED-UNCERTAIN → one terminal outcome: COMPLETED | REFUSED |
     TIMED-OUT | CANCELLED-RUNNING | UNKNOWN`. Only typed terminal approval and revalidation
     reach `LAUNCH-APPROVED`; `DISPATCHED-UNCERTAIN` covers only outcomes where a spawn may
@@ -222,8 +225,9 @@ for either choice. The browser calling the OpenCode API is never permitted.
   or release tarball. It records the order id, target, time, an instruction digest, the typed
   terminal approval and the outcome; no credentials, transcripts or ticket bodies, and bounded
   retention. Exactly one receipt per order whose receipt was durably created applies from
-  `LAUNCH-APPROVED` onward: an `EXPIRED`, pre-launch `CANCELLED` or pre-spawn `REFUSED` order
-  has no launch receipt. The receipt is created durably and create-only before spawn; the
+  `LAUNCH-APPROVED` onward: an `EXPIRED`, pre-launch `CANCELLED` or `REFUSED` order refused
+  before receipt creation has no launch receipt; a `REFUSED` order refused after receipt
+  creation retains and finalizes its receipt. The receipt is created durably and create-only before spawn; the
   final outcome is appended or updated atomically. A failed update or ambiguous outcome leaves
   the order `DISPATCHED-UNCERTAIN` / `UNKNOWN`, never success. A failed pre-spawn write launches
   nothing: the order ends directly `REFUSED` (`receipt-write-failed`) and never enters
