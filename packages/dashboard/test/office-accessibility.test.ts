@@ -1,0 +1,196 @@
+/**
+ * Dependency-free accessibility checks for the Office page: WCAG contrast, focus styling,
+ * scrolling and reflow rules, and the keyboard semantics the DOM glue creates.
+ */
+
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+import {
+  buildOfficeViewModel,
+  OFFICE_CLIENT_SCRIPT,
+  OFFICE_CSS,
+  OFFICE_HTML,
+  OFFICE_PALETTE,
+  OFFICE_ROOM_LABELS,
+  OFFICE_SLOT_NAMES,
+  type OfficeSnapshot,
+  type OfficeSnapshotSlot,
+} from '@anvil/dashboard'
+
+function channel(value: number): number {
+  const normalized = value / 255
+  return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4
+}
+
+function luminance(hex: string): number {
+  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex)
+  assert.ok(match, `expected a six-digit hex colour, got ${hex}`)
+  return (
+    0.2126 * channel(Number.parseInt(match[1] ?? '00', 16)) +
+    0.7152 * channel(Number.parseInt(match[2] ?? '00', 16)) +
+    0.0722 * channel(Number.parseInt(match[3] ?? '00', 16))
+  )
+}
+
+function contrast(left: string, right: string): number {
+  const a = luminance(left)
+  const b = luminance(right)
+  const brighter = Math.max(a, b)
+  const darker = Math.min(a, b)
+  return (brighter + 0.05) / (darker + 0.05)
+}
+
+const AT = '2026-12-03T10:00:00.000Z'
+
+function slot(name: (typeof OFFICE_SLOT_NAMES)[number]): OfficeSnapshotSlot {
+  return {
+    name,
+    status: 'validated',
+    configuredRoot: `/repo/${name}`,
+    canonicalRoot: `/repo/${name}`,
+    reason: null,
+    youthAcademy: name === 'anvil',
+    sources: {
+      doctor: {
+        status: 'ok',
+        data: { grade: 'F', degraded: [] },
+        error: null,
+        argv: ['doctor'],
+        cwd: '/repo',
+        snapshotAt: AT,
+      },
+      plan: {
+        status: 'ok',
+        data: { warnings: [], suggestions: [] },
+        error: null,
+        argv: ['plan'],
+        cwd: '/repo',
+        snapshotAt: AT,
+      },
+      crewStatus: {
+        status: 'ok',
+        data: { crew: [{ key: 'agent', branch: 'feat/a', worktree: '/w', state: 'active', agentAlive: true }] },
+        error: null,
+        argv: ['crew'],
+        cwd: '/repo',
+        snapshotAt: AT,
+      },
+    },
+  }
+}
+
+const snapshot: OfficeSnapshot = {
+  schemaVersion: 1,
+  snapshotAt: AT,
+  slots: OFFICE_SLOT_NAMES.map(slot),
+  themeId: null,
+  notices: [],
+}
+
+describe('Office contrast', () => {
+  test('text and icons meet WCAG AA against the opaque UI panels', () => {
+    const normalTextPairs: Array<[string, string]> = [
+      ['text', 'panel'],
+      ['muted', 'panel'],
+      ['accent', 'panel'],
+      ['danger', 'panel'],
+      ['warning', 'panel'],
+      ['success', 'panel'],
+      ['unknown', 'panel'],
+      ['text', 'background'],
+      ['muted', 'background'],
+      ['danger', 'background'],
+      ['warning', 'background'],
+      ['success', 'background'],
+    ]
+    for (const [foreground, background] of normalTextPairs) {
+      const ratio = contrast(
+        OFFICE_PALETTE[foreground as keyof typeof OFFICE_PALETTE],
+        OFFICE_PALETTE[background as keyof typeof OFFICE_PALETTE],
+      )
+      assert.ok(ratio >= 4.5, `${foreground} on ${background} is ${ratio.toFixed(2)}:1, expected at least 4.5:1`)
+    }
+  })
+
+  test('focus indicators and UI borders meet the 3:1 non-text threshold', () => {
+    for (const key of ['focus', 'border'] as const) {
+      const ratio = contrast(OFFICE_PALETTE[key], OFFICE_PALETTE.panel)
+      assert.ok(ratio >= 3, `${key} on panel is ${ratio.toFixed(2)}:1, expected at least 3:1`)
+    }
+  })
+
+  test('the CSS is built from the tested palette constants', () => {
+    for (const value of Object.values(OFFICE_PALETTE)) {
+      assert.match(OFFICE_CSS, new RegExp(value, 'i'))
+    }
+  })
+})
+
+describe('Office scrolling and reflow', () => {
+  test('one floor viewport scrolls locally with a bounded height and never hides overflow', () => {
+    assert.match(OFFICE_CSS, /\.office-floor-viewport\s*{[^}]*max-height:\s*[^;]+;/s)
+    assert.match(OFFICE_CSS, /\.office-floor-viewport\s*{[^}]*overflow:\s*auto;/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-floor-viewport\s*{[^}]*overflow:\s*hidden;/s)
+    assert.doesNotMatch(
+      OFFICE_CSS,
+      /\.office-(?:floor-viewport|floor-plane|details|list-room)[^{]*\{[^}]*overflow:\s*hidden/s,
+    )
+    assert.match(OFFICE_CSS, /\.office-card\s*{[^}]*scroll-margin:\s*[^;]+;/s)
+    assert.match(OFFICE_CSS, /\.office-details\s*{[^}]*scroll-margin-top:\s*[^;]+;/s)
+    assert.doesNotMatch(OFFICE_CSS, /(?:html|body)\s*{[^}]*width:\s*\d+px/s)
+  })
+
+  test('the floor stays one plane at narrow widths while the card rail and list reflow', () => {
+    assert.match(
+      OFFICE_CSS,
+      /@media\s*\(max-width:\s*48rem\)\s*{[^}]*\.office-details-rail\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s,
+    )
+    assert.match(OFFICE_CSS, /\.office-floor-plane\s*{[^}]*width:\s*var\(--office-floor-width\)/s)
+    assert.match(OFFICE_CSS, /\.office-floor-row-odd \.office-col-0\s*{[^}]*left:/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-floor-row-odd\s*{[^}]*transform:/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-rooms\s*{/)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-room\s*{/)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-room-scroll\s*{/)
+    assert.doesNotMatch(OFFICE_CSS, /(?:html|body)\s*{[^}]*width:\s*\d+px/s)
+  })
+
+  test('focus is visible, motion is optional, and no fact depends on hover', () => {
+    assert.match(OFFICE_CSS, /\.office-card:focus[^}]*{[^}]*outline:\s*3px solid var\(--office-focus\)/s)
+    assert.match(OFFICE_CSS, /a:focus[^}]*{[^}]*outline:\s*3px solid var\(--office-focus\)/s)
+    assert.match(OFFICE_CSS, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
+    assert.match(OFFICE_CSS, /animation-duration:\s*0\.001ms\s*!important/)
+    assert.doesNotMatch(OFFICE_CSS, /:hover/)
+  })
+})
+
+describe('Office keyboard semantics', () => {
+  test('room navigation uses native links and every room has a target', () => {
+    const links = [...OFFICE_HTML.matchAll(/<a href="#list-room-([A-Za-z]+)">([^<]+)<\/a>/g)]
+    assert.deepEqual(
+      links.map((match) => [match[1], match[2]]),
+      [
+        ['presidency', 'Presidency'],
+        ['dressingRoom', 'Dressing room'],
+        ['medical', 'Medical department'],
+        ['youthAcademy', 'Youth academy'],
+      ],
+    )
+    assert.ok(OFFICE_HTML.indexOf('office-room-nav') < OFFICE_HTML.indexOf('id="office-scene"'))
+  })
+
+  test('every card is a named tab stop and every sprite is hidden from assistive technology', () => {
+    for (const item of buildOfficeViewModel(snapshot).rooms.flatMap((room) => room.items)) {
+      assert.ok(item.title.trim() !== '')
+      assert.ok(item.lines.length > 0)
+    }
+    assert.match(OFFICE_CSS, /\.office-card:focus-visible/)
+    assert.match(OFFICE_CLIENT_SCRIPT, /setAttribute\('tabindex', '0'\)/)
+    assert.doesNotMatch(OFFICE_CLIENT_SCRIPT, /setAttribute\('tabindex', '[1-9]/)
+    assert.match(OFFICE_CLIENT_SCRIPT, /setAttribute\('aria-hidden', 'true'\)/)
+    assert.match(OFFICE_HTML, /id="office-list"/)
+    const view = buildOfficeViewModel(snapshot)
+    for (const room of view.rooms) {
+      assert.equal(room.label, OFFICE_ROOM_LABELS[room.key])
+    }
+  })
+})
