@@ -1330,6 +1330,12 @@ describe('the dashboard page', () => {
     assert.match(work, /Claim/)
     assert.match(work, /Verify crew/)
     assert.match(work, /Ship \(with verification\)/)
+    const actions = nodes.get('#work')?.querySelectorAll('button') ?? []
+    assert.deepEqual(
+      actions.map((button) => button.textContent),
+      ['Claim', 'Ship (with verification)', 'Verify crew'],
+      'the Work view must render exactly its three actions',
+    )
     assert.doesNotMatch(work, /Ask the office|snapshot already shown|OpenCode v2\.3\.0/)
   })
 

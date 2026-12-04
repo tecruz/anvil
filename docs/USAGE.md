@@ -908,7 +908,8 @@ all slots or one fixed slot, then select **Ask**. **Clear** removes the answer.
 
 Asking is local to the page. It does not refresh the snapshot, run a CLI command, start a
 process or call a model. Each slot's answer names the snapshot time, the captured source
-command and its validated root, and keeps the fixed slot and source order. Missing, failed or
+command and the validated root when available; otherwise it says that no validated root is
+available. It keeps the fixed slot and source order. Missing, failed or
 malformed source data is shown as unknown, never as an empty list or a zero; a partial claim
 list reports the readable findings and marks the unreadable remainder unknown. A complete
 "none" answer is offered only when every relevant source of every scoped slot is complete.

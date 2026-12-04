@@ -143,6 +143,16 @@ describe('Office questions: audit incompleteness', () => {
     assert.equal(found.summaryStatus, 'unknown')
   })
 
+  test('a blank degraded entry is malformed data, never a complete none', () => {
+    const snap = snapshot([slot('anvil', { doctor: result({ grade: 'A', degraded: [''] }) })])
+    const found = answer(snap, 'audit-incomplete')
+    assert.equal(found.slots[0]?.status, 'unknown')
+    assert.equal(found.slots[0]?.complete, false)
+    assert.match(found.slots[0]?.lines.join(' ') ?? '', /malformed/)
+    assert.equal(found.summaryStatus, 'unknown')
+    assert.doesNotMatch(found.summary, /^None:/)
+  })
+
   test('failed and not-run doctor sources stay unknown and not run names itself', () => {
     const failed = snapshot([
       slot('anvil', {
@@ -195,6 +205,16 @@ describe('Office questions: partial plans', () => {
       root: '/canonical/anvil',
     })
     assert.equal(found.summaryStatus, 'finding')
+  })
+
+  test('a blank warning entry is malformed data, never a complete none', () => {
+    const snap = snapshot([slot('anvil', { plan: result({ warnings: [''], suggestions: [] }) })])
+    const found = answer(snap, 'plan-partial')
+    assert.equal(found.slots[0]?.status, 'unknown')
+    assert.equal(found.slots[0]?.complete, false)
+    assert.match(found.slots[0]?.lines.join(' ') ?? '', /malformed/)
+    assert.equal(found.summaryStatus, 'unknown')
+    assert.doesNotMatch(found.summary, /^None:/)
   })
 
   test('malformed, failed and not-run plan data is unknown and never "no recommendations"', () => {
@@ -274,6 +294,58 @@ describe('Office questions: claims', () => {
       assert.equal(found.slots[0]?.complete, true)
       assert.equal(found.summaryStatus, 'none')
     }
+  })
+
+  test('a row that cannot answer the asked question is counted in the unknown remainder', () => {
+    const cases: Array<{ label: string; questionId: OfficeQuestionId; row: Record<string, unknown> }> = [
+      {
+        label: 'missing orphaned',
+        questionId: 'claim-orphaned',
+        row: { key: 'missing-orphaned', branch: 'feat/a', agentAlive: true },
+      },
+      {
+        label: 'non-boolean orphaned',
+        questionId: 'claim-orphaned',
+        row: { key: 'string-orphaned', branch: 'feat/b', agentAlive: true, orphaned: 'yes' },
+      },
+      {
+        label: 'missing agentAlive',
+        questionId: 'claim-liveness-unknown',
+        row: { key: 'missing-alive', branch: 'feat/c', orphaned: false },
+      },
+      {
+        label: 'invalid agentAlive',
+        questionId: 'claim-liveness-unknown',
+        row: { key: 'string-alive', branch: 'feat/d', agentAlive: 'alive', orphaned: false },
+      },
+      {
+        label: 'empty key',
+        questionId: 'claim-orphaned',
+        row: { key: '', branch: 'feat/e', agentAlive: true, orphaned: true },
+      },
+    ]
+    for (const { label, questionId, row } of cases) {
+      const snap = snapshot([slot('anvil', { crewStatus: result({ crew: [row] }) })])
+      const found = slotAnswer(snap, questionId, 'anvil')
+      assert.equal(found.status, 'unknown', label)
+      assert.equal(found.complete, false, label)
+      assert.match(found.lines.join(' '), /Unknown remainder: 1 of 1/, label)
+      assert.equal(answer(snap, questionId).summaryStatus, 'unknown', label)
+    }
+  })
+
+  test('a row only needs the field the asked question reads', () => {
+    const snap = snapshot([
+      slot('anvil', {
+        crewStatus: result({ crew: [{ key: 'orphan-check', branch: 'feat/a', orphaned: false }] }),
+      }),
+    ])
+    const orphaned = slotAnswer(snap, 'claim-orphaned', 'anvil')
+    assert.equal(orphaned.status, 'none')
+    assert.equal(orphaned.complete, true)
+    const liveness = slotAnswer(snap, 'claim-liveness-unknown', 'anvil')
+    assert.equal(liveness.status, 'unknown')
+    assert.equal(liveness.complete, false)
   })
 
   test('failed, not-run and malformed crew sources are unknown, never a complete negative', () => {
@@ -483,6 +555,7 @@ interface Harness {
   fetchCalls: Array<{ input: string; init?: { method?: string } | undefined }>
   xhrCalls: { count: number }
   beaconCalls: { count: number }
+  consoleCalls: string[]
   setSnapshot(next: OfficeSnapshot): void
   failRefresh(value: boolean): void
 }
@@ -530,6 +603,24 @@ function createHarness(initial: OfficeSnapshot): Harness {
   const fetchCalls: Array<{ input: string; init?: { method?: string } | undefined }> = []
   const xhrCalls = { count: 0 }
   const beaconCalls = { count: 0 }
+  const consoleCalls: string[] = []
+  const consoleStub = {
+    log: (...args: unknown[]): void => {
+      consoleCalls.push(`log: ${args.map(String).join(' ')}`)
+    },
+    info: (...args: unknown[]): void => {
+      consoleCalls.push(`info: ${args.map(String).join(' ')}`)
+    },
+    warn: (...args: unknown[]): void => {
+      consoleCalls.push(`warn: ${args.map(String).join(' ')}`)
+    },
+    error: (...args: unknown[]): void => {
+      consoleCalls.push(`error: ${args.map(String).join(' ')}`)
+    },
+    debug: (...args: unknown[]): void => {
+      consoleCalls.push(`debug: ${args.map(String).join(' ')}`)
+    },
+  }
   class FakeXmlHttpRequest {
     open(): void {
       xhrCalls.count += 1
@@ -553,7 +644,7 @@ function createHarness(initial: OfficeSnapshot): Harness {
   }
 
   const context = createContext({
-    console,
+    console: consoleStub,
     document,
     Image: OfficeDomImage,
     fetch: fetchStub,
@@ -574,6 +665,7 @@ function createHarness(initial: OfficeSnapshot): Harness {
     fetchCalls,
     xhrCalls,
     beaconCalls,
+    consoleCalls,
     setSnapshot(next: OfficeSnapshot): void {
       current = next
     },
@@ -643,6 +735,7 @@ describe('Office questions: browser client', () => {
     assert.ok(afterLoad > 0, 'the initial load must issue its normal requests')
     assert.equal(harness.xhrCalls.count, 0, 'the initial load must not use XHR')
     assert.equal(harness.beaconCalls.count, 0, 'the initial load must not use sendBeacon')
+    harness.consoleCalls.length = 0
     const before = JSON.stringify(snap)
 
     ask(harness, 'claim-orphaned')
@@ -651,12 +744,14 @@ describe('Office questions: browser client', () => {
     assert.equal(harness.fetchCalls.length, afterLoad, 'asking must not fetch')
     assert.equal(harness.xhrCalls.count, 0, 'asking must not use XHR')
     assert.equal(harness.beaconCalls.count, 0, 'asking must not use sendBeacon')
+    assert.deepEqual(harness.consoleCalls, [], 'asking must not log')
 
     fire(panelElement(harness, 'office-question-clear'), 'click')
     assert.equal(output.children.length, 0, 'clear must remove the displayed answer')
     assert.equal(harness.fetchCalls.length, afterLoad, 'clearing must not fetch')
     assert.equal(harness.xhrCalls.count, 0, 'clearing must not use XHR')
     assert.equal(harness.beaconCalls.count, 0, 'clearing must not use sendBeacon')
+    assert.deepEqual(harness.consoleCalls, [], 'clearing must not log')
     assert.equal(JSON.stringify(snap), before, 'asking and clearing must not mutate the snapshot')
   })
 

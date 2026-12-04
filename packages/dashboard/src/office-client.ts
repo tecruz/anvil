@@ -681,7 +681,7 @@ interface OfficeDoctorReport {
  * grade in `A/B/C/D/F` and a `degraded` array whose entries are readable reasons. A
  * missing or malformed field is unknown completeness, never an empty, complete audit.
  */
-function officeDoctorReport(slot: OfficeSnapshotSlot): OfficeDoctorReport | null {
+function officeDoctorReport(slot: OfficeSnapshotSlot, strict = false): OfficeDoctorReport | null {
   const source = slot.sources.doctor
   if (source.status !== 'ok') return null
   const data = officeRecord(source.data)
@@ -695,6 +695,9 @@ function officeDoctorReport(slot: OfficeSnapshotSlot): OfficeDoctorReport | null
     const reason =
       typeof value === 'string' ? value : record !== null && typeof record.reason === 'string' ? record.reason : null
     if (reason === null) return null
+    // The questions use the strict path: a blank reason is malformed data, not evidence
+    // that the audit is complete. The room/list views keep their existing behaviour.
+    if (strict && reason.trim() === '') return null
     if (reason !== '') degraded.push(reason)
   }
   return { grade: grade as OfficeDoctorGrade, degraded }
@@ -747,12 +750,15 @@ interface OfficePlanPayload {
  * A plan result is only usable when its payload has the shape the cards read. An `ok` source
  * with null or malformed data must not turn into an empty, complete plan.
  */
-function officePlanPayload(slot: OfficeSnapshotSlot): OfficePlanPayload | null {
+function officePlanPayload(slot: OfficeSnapshotSlot, strict = false): OfficePlanPayload | null {
   const data = officeRecord(slot.sources.plan.data)
   if (data === null || !Array.isArray(data.warnings) || !Array.isArray(data.suggestions)) return null
   const warnings: string[] = []
   for (const warning of data.warnings) {
     if (typeof warning !== 'string') return null
+    // The questions use the strict path: a blank warning is malformed data, not a complete
+    // plan. The room/list views keep their existing behaviour.
+    if (strict && warning.trim() === '') return null
     if (warning !== '') warnings.push(warning)
   }
   const suggestions: OfficePlanPayload['suggestions'] = []
@@ -1042,9 +1048,21 @@ function officeQuestionClaims(slot: OfficeSnapshotSlot, questionId: OfficeQuesti
       invalid += 1
       continue
     }
-    const key = officeText(claim.key) || officeText(claim.branch) || 'claim'
-    const branch = officeText(claim.branch)
-    const label = branch === '' ? `Claim ${key}` : `Claim ${key} (${branch})`
+    // Match the `crew status --json` row shape for the question being asked. A row that
+    // cannot answer this question may hide a match, so it belongs in the unknown remainder.
+    const key = claim.key
+    const branch = claim.branch
+    const readableIdentity =
+      typeof key === 'string' && key.trim() !== '' && typeof branch === 'string' && branch.trim() !== ''
+    const readableQuestion =
+      questionId === 'claim-orphaned'
+        ? typeof claim.orphaned === 'boolean'
+        : claim.agentAlive === null || typeof claim.agentAlive === 'boolean'
+    if (!readableIdentity || !readableQuestion) {
+      invalid += 1
+      continue
+    }
+    const label = `Claim ${key} (${branch})`
     if (questionId === 'claim-orphaned') {
       if (claim.orphaned === true) findings.push(label)
     } else if (officeLiveness(claim.agentAlive) === 'unknown') {
@@ -1089,7 +1107,7 @@ function officeQuestionSlotAnswer(slot: OfficeSnapshotSlot, questionId: OfficeQu
   }
 
   if (questionId === 'audit-incomplete') {
-    const report = officeDoctorReport(slot)
+    const report = officeDoctorReport(slot, true)
     if (report === null) {
       return officeQuestionUnknown(slot, questionId, [
         'Audit completeness is unknown because the doctor data is malformed.',
@@ -1106,7 +1124,7 @@ function officeQuestionSlotAnswer(slot: OfficeSnapshotSlot, questionId: OfficeQu
   }
 
   if (questionId === 'plan-partial') {
-    const plan = officePlanPayload(slot)
+    const plan = officePlanPayload(slot, true)
     if (plan === null) {
       return officeQuestionUnknown(slot, questionId, [
         'Plan completeness is unknown because the plan data is malformed.',

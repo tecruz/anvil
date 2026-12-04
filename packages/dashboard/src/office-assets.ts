@@ -312,7 +312,7 @@ a:focus, a:focus-visible, button:focus, button:focus-visible, select:focus, sele
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.office-questions-heading { margin: 0 0 0.35rem; font-size: 1.2rem; }
+#office-questions-heading { margin: 0 0 0.35rem; font-size: 1.2rem; }
 .office-questions-note, .office-questions-version { color: var(--office-muted); font-size: 0.875rem; margin: 0.35rem 0; }
 .office-questions-form {
   border: 1px solid var(--office-border);
