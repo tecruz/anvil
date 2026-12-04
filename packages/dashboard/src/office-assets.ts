@@ -60,10 +60,10 @@ export const OFFICE_HTML = `<!doctype html>
 <p id="office-fallback" class="office-fallback" role="status" hidden></p>
 <div id="office-notices" class="office-notices" hidden></div>
 <nav class="office-room-nav" aria-label="Rooms">
-  <a href="#room-presidency">Presidency</a>
-  <a href="#room-dressingRoom">Dressing room</a>
-  <a href="#room-medical">Medical department</a>
-  <a href="#room-youthAcademy">Youth academy</a>
+  <a href="#list-room-presidency">Presidency</a>
+  <a href="#list-room-dressingRoom">Dressing room</a>
+  <a href="#list-room-medical">Medical department</a>
+  <a href="#list-room-youthAcademy">Youth academy</a>
 </nav>
 <main>
   <section id="office-scene" class="office-scene" aria-labelledby="office-scene-heading" hidden>

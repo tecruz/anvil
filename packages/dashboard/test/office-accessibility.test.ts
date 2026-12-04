@@ -154,7 +154,7 @@ describe('Office scrolling and reflow', () => {
 
 describe('Office keyboard semantics', () => {
   test('room navigation uses native links and every room has a target', () => {
-    const links = [...OFFICE_HTML.matchAll(/<a href="#room-([A-Za-z]+)">([^<]+)<\/a>/g)]
+    const links = [...OFFICE_HTML.matchAll(/<a href="#list-room-([A-Za-z]+)">([^<]+)<\/a>/g)]
     assert.deepEqual(
       links.map((match) => [match[1], match[2]]),
       [

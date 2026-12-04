@@ -189,21 +189,37 @@ function officeSlotStatusText(status: string): string {
   return 'Validated'
 }
 
-function officePlanWarnings(slot: OfficeSnapshotSlot): string[] {
-  const data = officeRecord(slot.sources.plan.data)
-  return data === null
-    ? []
-    : officeArray(data.warnings)
-        .map(officeText)
-        .filter((line) => line !== '')
+interface OfficePlanPayload {
+  warnings: string[]
+  suggestions: Array<Record<string, unknown> & { id: string; title: string; detail: string }>
 }
 
-function officePlanSuggestions(slot: OfficeSnapshotSlot): Array<Record<string, unknown>> {
+/**
+ * A plan result is only usable when its payload has the shape the cards read. An `ok` source
+ * with null or malformed data must not turn into an empty, complete plan.
+ */
+function officePlanPayload(slot: OfficeSnapshotSlot): OfficePlanPayload | null {
   const data = officeRecord(slot.sources.plan.data)
-  if (data === null) return []
-  return officeArray(data.suggestions)
-    .map(officeRecord)
-    .filter((value): value is Record<string, unknown> => value !== null)
+  if (data === null || !Array.isArray(data.warnings) || !Array.isArray(data.suggestions)) return null
+  const warnings: string[] = []
+  for (const warning of data.warnings) {
+    if (typeof warning !== 'string') return null
+    if (warning !== '') warnings.push(warning)
+  }
+  const suggestions: OfficePlanPayload['suggestions'] = []
+  for (const value of data.suggestions) {
+    const suggestion = officeRecord(value)
+    if (suggestion === null) return null
+    if (
+      typeof suggestion.id !== 'string' ||
+      typeof suggestion.title !== 'string' ||
+      typeof suggestion.detail !== 'string'
+    ) {
+      return null
+    }
+    suggestions.push(suggestion as OfficePlanPayload['suggestions'][number])
+  }
+  return { warnings, suggestions }
 }
 
 function officeArgv(parts: unknown): string {
@@ -273,6 +289,7 @@ function officePresidencyItems(snapshot: OfficeSnapshot): OfficeViewItem[] {
           title: `${slot.name}: ${officeSlotStatusText(slot.status)}`,
           lines: [
             `Repository: ${slot.name}`,
+            `Snapshot: ${slot.sources.plan.snapshotAt}`,
             `Status: ${officeSlotStatusText(slot.status)}`,
             `Reason: ${slot.reason ?? (slot.status === 'not-configured' ? 'No root is configured for this slot.' : 'No reason was reported.')}`,
             officeGradeLine(slot),
@@ -311,8 +328,31 @@ function officePresidencyItems(snapshot: OfficeSnapshot): OfficeViewItem[] {
       continue
     }
 
-    const warnings = officePlanWarnings(slot)
-    const suggestions = officePlanSuggestions(slot)
+    const plan = officePlanPayload(slot)
+    if (plan === null) {
+      items.push(
+        officeItem({
+          kind: 'status',
+          title: `${slot.name}: plan data invalid`,
+          lines: [
+            `Repository: ${slot.name}`,
+            `Snapshot: ${snapshotAt}`,
+            'Reason: the plan payload does not have the expected warnings and suggestions shape.',
+            officeGradeLine(slot),
+            ...degradedLines,
+          ],
+          status: 'unavailable',
+          sprites: ['presidencyTaskBoard'],
+          slot: slot.name,
+          degraded,
+          planState: 'unavailable',
+        }),
+      )
+      continue
+    }
+
+    const warnings = plan.warnings
+    const suggestions = plan.suggestions
     const partial = warnings.length > 0
     if (suggestions.length === 0) {
       const planState = partial ? 'partial-empty' : 'complete-empty'
@@ -671,8 +711,7 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officeGradeLine,
   officeDegradedLines,
   officeSlotStatusText,
-  officePlanWarnings,
-  officePlanSuggestions,
+  officePlanPayload,
   officeArgv,
   officeItem,
   officeOrderedSlots,
@@ -789,7 +828,13 @@ function startOfficeClient(): void {
     for (const room of view.rooms) {
       const section = make('section', 'office-list-room')
       section.id = `list-room-${room.key}`
-      section.appendChild(make('h3', 'office-list-room-heading', room.label))
+      section.setAttribute('tabindex', '-1')
+      const headingId = `list-room-${room.key}-heading`
+      section.setAttribute('aria-labelledby', headingId)
+      const heading = make('h3', 'office-list-room-heading', room.label)
+      heading.id = headingId
+      heading.setAttribute('tabindex', '-1')
+      section.appendChild(heading)
       if (room.items.length === 0) {
         section.appendChild(make('p', 'office-empty', room.emptyText ?? 'No item is available.'))
       }

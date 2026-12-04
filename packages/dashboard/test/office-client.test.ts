@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { createContext, runInContext } from 'node:vm'
 import {
   assignOfficeRooms,
   buildOfficeView,
@@ -133,6 +134,167 @@ function itemsText(items: Array<{ title: string; lines: string[] }>): string {
   return items.map((item) => `${item.title}\n${item.lines.join('\n')}`).join('\n\n')
 }
 
+class OfficeDomElement {
+  children: OfficeDomElement[] = []
+  attributes = new Map<string, string>()
+  listeners: Record<string, Array<() => void>> = {}
+  textContent = ''
+  className = ''
+  hidden = false
+  disabled = false
+  readonly tag: string
+  private identifier = ''
+  private readonly register: (id: string, element: OfficeDomElement) => void
+
+  constructor(tag: string, register: (id: string, element: OfficeDomElement) => void) {
+    this.tag = tag
+    this.register = register
+  }
+
+  get id(): string {
+    return this.identifier
+  }
+
+  set id(value: string) {
+    this.identifier = value
+    if (value !== '') this.register(value, this)
+  }
+
+  appendChild(child: OfficeDomElement): OfficeDomElement {
+    this.children.push(child)
+    return child
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value)
+  }
+
+  addEventListener(type: string, listener: () => void): void {
+    const list = this.listeners[type] ?? []
+    list.push(listener)
+    this.listeners[type] = list
+  }
+
+  replaceChildren(...children: OfficeDomElement[]): void {
+    this.children = children
+  }
+
+  contains(candidate: OfficeDomElement): boolean {
+    return this === candidate || this.children.some((child) => child.contains(candidate))
+  }
+
+  text(): string {
+    return [this.textContent, ...this.children.map((child) => child.text())].filter(Boolean).join('\n')
+  }
+}
+
+class OfficeDomImage {
+  onerror: (() => void) | null = null
+  onload: (() => void) | null = null
+  source = ''
+
+  get src(): string {
+    return this.source
+  }
+
+  set src(value: string) {
+    this.source = value
+    this.onload?.()
+  }
+
+  decode(): Promise<void> {
+    return Promise.resolve()
+  }
+}
+
+interface OfficeDom {
+  document: { createElement(tag: string): OfficeDomElement; getElementById(id: string): OfficeDomElement | null }
+  registry: Map<string, OfficeDomElement>
+  links: Array<{ href: string; text: string }>
+}
+
+function createOfficeDom(): OfficeDom {
+  const registry = new Map<string, OfficeDomElement>()
+  const register = (id: string, element: OfficeDomElement): void => {
+    registry.set(id, element)
+  }
+  const create = (tag: string): OfficeDomElement => new OfficeDomElement(tag, register)
+  const document = {
+    createElement: create,
+    getElementById: (id: string): OfficeDomElement | null => registry.get(id) ?? null,
+  }
+
+  for (const id of [
+    'office-stamp',
+    'office-theme',
+    'office-refresh',
+    'office-refresh-error',
+    'office-fallback',
+    'office-notices',
+    'office-scene',
+    'office-rooms',
+    'office-list',
+    'office-list-body',
+  ]) {
+    const element = create(id === 'office-refresh' ? 'button' : 'div')
+    element.id = id
+  }
+  const scene = registry.get('office-scene')
+  const rooms = registry.get('office-rooms')
+  if (scene !== undefined && rooms !== undefined) scene.appendChild(rooms)
+  if (scene !== undefined) scene.hidden = true
+
+  const nav = /<nav class="office-room-nav"[\s\S]*?<\/nav>/.exec(OFFICE_HTML)?.[0] ?? ''
+  const links = [...nav.matchAll(/<a href="([^"]+)">([^<]+)<\/a>/g)].map((match) => {
+    const href = match[1] ?? ''
+    const text = match[2] ?? ''
+    const anchor = create('a')
+    anchor.setAttribute('href', href)
+    anchor.textContent = text
+    return { href, text }
+  })
+
+  return { document, registry, links }
+}
+
+async function waitFor(condition: () => boolean, message: string): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (condition()) return
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  }
+  assert.fail(message)
+}
+
+async function renderOfficeClient(options: { imageOk: boolean }): Promise<OfficeDom> {
+  const dom = createOfficeDom()
+  const context = createContext({
+    console,
+    document: dom.document,
+    Image: OfficeDomImage,
+    fetch: async (input: string): Promise<{ ok: boolean; status: number; json(): Promise<unknown> }> => {
+      if (input === '/assets/office.png') {
+        return { ok: options.imageOk, status: options.imageOk ? 200 : 403, json: async () => null }
+      }
+      if (input.startsWith('/api/snapshot')) return { ok: true, status: 200, json: async () => fixture() }
+      return { ok: false, status: 404, json: async () => null }
+    },
+  })
+  runInContext(OFFICE_CLIENT_SCRIPT, context)
+
+  const scene = dom.registry.get('office-scene')
+  const fallback = dom.registry.get('office-fallback')
+  const list = dom.registry.get('office-list-body')
+  await waitFor(
+    () => {
+      if (scene === undefined || fallback === undefined || list === undefined) return false
+      if (list.children.length === 0) return false
+      return options.imageOk ? scene.hidden === false : scene.hidden === true && fallback.hidden === false
+    },
+    `the office client did not finish rendering in ${options.imageOk ? 'normal' : 'fallback'} mode`,
+  )
+  return dom
+}
+
 describe('Office assets', () => {
   test('HTML uses external script and style, and carries scene, fallback, notice and list markers', () => {
     assert.match(OFFICE_HTML, /<script src="\/app\.js" defer><\/script>/)
@@ -148,7 +310,7 @@ describe('Office assets', () => {
     assert.match(OFFICE_HTML, /Hosted CI not checked/)
     assert.doesNotMatch(OFFICE_HTML, /id="office-list"[^>]*\bhidden\b/)
     for (const key of OFFICE_ROOM_KEYS) {
-      assert.match(OFFICE_HTML, new RegExp(`href="#room-${key}"`))
+      assert.match(OFFICE_HTML, new RegExp(`href="#list-room-${key}"`))
     }
     assert.match(OFFICE_CLIENT_SCRIPT, /textContent/)
     assert.doesNotMatch(OFFICE_CLIENT_SCRIPT, /innerHTML/)
@@ -170,6 +332,28 @@ describe('Office assets', () => {
   })
 })
 
+describe('Office room navigation', () => {
+  for (const mode of [
+    { name: 'normal', imageOk: true },
+    { name: 'fallback', imageOk: false },
+  ]) {
+    test(`every room link resolves to a visible list target in ${mode.name} mode`, async () => {
+      const dom = await renderOfficeClient({ imageOk: mode.imageOk })
+      const scene = dom.registry.get('office-scene')
+      assert.ok(scene)
+      assert.equal(scene.hidden, !mode.imageOk)
+      assert.equal(dom.links.length, OFFICE_ROOM_KEYS.length)
+      for (const link of dom.links) {
+        assert.match(link.href, /^#list-room-/)
+        const target = dom.registry.get(link.href.slice(1))
+        assert.ok(target, `${link.href} must resolve to an element`)
+        assert.equal(target.attributes.get('tabindex'), '-1', `${link.href} must be focusable`)
+        assert.equal(scene.contains(target), false, `${link.href} must not be inside the scene`)
+      }
+    })
+  }
+})
+
 describe('Office view model', () => {
   test('Presidency keeps all three slots and distinguishes complete, partial and unavailable plans', () => {
     const view = buildOfficeViewModel(fixture())
@@ -189,6 +373,63 @@ describe('Office view model', () => {
     assert.match(itemsText(presidency), /plan partial — no recommendations/)
     assert.match(itemsText(presidency), /plan unavailable/)
     assert.match(itemsText(presidency), /plan exploded/)
+  })
+
+  test('an ok plan with null or malformed data is unavailable, never a complete empty plan', () => {
+    const cases: Array<{ label: string; plan: OfficeSourceResult }> = [
+      { label: 'null data', plan: result(null, { status: 'ok', error: null }) },
+      { label: 'missing suggestions', plan: result({ warnings: [] }, { status: 'ok', error: null }) },
+      {
+        label: 'non-array warnings',
+        plan: result({ warnings: 'partial', suggestions: [] }, { status: 'ok', error: null }),
+      },
+      {
+        label: 'malformed suggestion entry',
+        plan: result({ warnings: [], suggestions: [{ id: 'fix:A', title: 'Fix A' }] }, { status: 'ok', error: null }),
+      },
+    ]
+    for (const { label, plan } of cases) {
+      const view = buildOfficeViewModel(snapshot([slot('anvil', { plan })]))
+      const item = officeCardsForRoom(view, 'presidency')[0]
+      assert.ok(item, label)
+      assert.equal(item.planState, 'unavailable', label)
+      assert.equal(item.status, 'unavailable', label)
+      assert.match(item.title, /plan data invalid/, label)
+      assert.match(itemsText([item]), new RegExp(`Snapshot: ${AT}`), label)
+      const listEntry = view.list.find((entry) => entry.room === 'presidency' && entry.title === item.title)
+      assert.ok(listEntry, label)
+      assert.match(listEntry.text, /plan data invalid/, label)
+    }
+  })
+
+  test('a valid empty complete plan still shows no recommendations', () => {
+    const view = buildOfficeViewModel(snapshot([slot('anvil', { plan: result({ warnings: [], suggestions: [] }) })]))
+    const item = officeCardsForRoom(view, 'presidency')[0]
+    assert.ok(item)
+    assert.equal(item.planState, 'complete-empty')
+    assert.match(item.title, /no recommendations/)
+    assert.doesNotMatch(item.title, /partial|unavailable|invalid/)
+  })
+
+  test('unconfigured and unavailable Presidency status cards include the snapshot timestamp', () => {
+    const view = buildOfficeViewModel(
+      snapshot([slot('anvil', { status: 'not-configured' }), slot('CountryTracker', { status: 'unavailable' })]),
+    )
+    const presidency = officeCardsForRoom(view, 'presidency')
+    assert.deepEqual(
+      presidency.map((item) => item.slot),
+      ['anvil', 'CountryTracker'],
+    )
+    assert.match(itemsText(presidency), /anvil: Not configured/)
+    assert.match(itemsText(presidency), /CountryTracker: Unavailable/)
+    for (const item of presidency) assert.match(item.lines.join('\n'), new RegExp(`Snapshot: ${AT}`))
+
+    const list = view.list.filter((entry) => entry.room === 'presidency')
+    assert.deepEqual(
+      list.map((entry) => entry.title),
+      presidency.map((item) => item.title),
+    )
+    for (const entry of list) assert.match(entry.text, new RegExp(`Snapshot: ${AT}`))
   })
 
   test('Medical admits only successful D or F grades while audit-incomplete stays separate', () => {
