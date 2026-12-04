@@ -794,34 +794,66 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
 /** Alias for callers that read the geometry as a build step. */
 export const buildOfficeGeometry = officeFloorGeometry
 
-function officeGrade(slot: OfficeSnapshotSlot): string | null {
+/** The only grades a successful doctor report may carry. */
+const OFFICE_DOCTOR_GRADES = ['A', 'B', 'C', 'D', 'F'] as const
+type OfficeDoctorGrade = (typeof OFFICE_DOCTOR_GRADES)[number]
+
+interface OfficeDoctorReport {
+  grade: OfficeDoctorGrade
+  degraded: string[]
+}
+
+/**
+ * A successful doctor payload is only usable when it carries the real report shape: a
+ * grade in `A/B/C/D/F` and a `degraded` array whose entries are readable reasons. A
+ * missing or malformed field is unknown completeness, never an empty, complete audit.
+ */
+function officeDoctorReport(slot: OfficeSnapshotSlot): OfficeDoctorReport | null {
   const source = slot.sources.doctor
   if (source.status !== 'ok') return null
   const data = officeRecord(source.data)
-  return data !== null && typeof data.grade === 'string' ? data.grade : null
+  if (data === null) return null
+  const grade = data.grade
+  if (typeof grade !== 'string' || !(OFFICE_DOCTOR_GRADES as readonly string[]).includes(grade)) return null
+  if (!Array.isArray(data.degraded)) return null
+  const degraded: string[] = []
+  for (const value of data.degraded) {
+    const record = officeRecord(value)
+    const reason =
+      typeof value === 'string' ? value : record !== null && typeof record.reason === 'string' ? record.reason : null
+    if (reason === null) return null
+    if (reason !== '') degraded.push(reason)
+  }
+  return { grade: grade as OfficeDoctorGrade, degraded }
+}
+
+/** True only for an `ok` doctor source whose payload failed the report-shape check. */
+function officeDoctorMalformed(slot: OfficeSnapshotSlot): boolean {
+  return slot.sources.doctor.status === 'ok' && officeDoctorReport(slot) === null
+}
+
+function officeGrade(slot: OfficeSnapshotSlot): OfficeDoctorGrade | null {
+  return officeDoctorReport(slot)?.grade ?? null
 }
 
 function officeDegraded(slot: OfficeSnapshotSlot): string[] {
-  const source = slot.sources.doctor
-  if (source.status !== 'ok') return []
-  const data = officeRecord(source.data)
-  return data === null
-    ? []
-    : officeArray(data.degraded)
-        .map(officeReason)
-        .filter((line) => line !== '')
+  return officeDoctorReport(slot)?.degraded ?? []
 }
 
 function officeGradeLine(slot: OfficeSnapshotSlot): string {
-  const grade = officeGrade(slot)
-  if (grade === null) {
-    const error = slot.sources.doctor.error
-    return error === null ? 'Doctor grade: unavailable' : `Doctor grade: unavailable (${error})`
+  const report = officeDoctorReport(slot)
+  if (report !== null) return `Doctor grade: ${report.grade}`
+  if (officeDoctorMalformed(slot)) {
+    return 'Doctor grade: unavailable (doctor data is incomplete: no valid A/B/C/D/F grade and degraded list)'
   }
-  return `Doctor grade: ${grade}`
+  const error = slot.sources.doctor.error
+  return error === null ? 'Doctor grade: unavailable' : `Doctor grade: unavailable (${error})`
 }
 
 function officeDegradedLines(slot: OfficeSnapshotSlot): string[] {
+  if (officeDoctorMalformed(slot)) {
+    return ['Audit incomplete: audit completeness is unknown because the doctor data is malformed.']
+  }
   const reasons = officeDegraded(slot)
   return reasons.length === 0 ? [] : [`Audit incomplete: ${reasons.join('; ')}`]
 }
@@ -1402,6 +1434,8 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officeZonesOnRow,
   officeFloorGeometry,
   officeFloorScrollOffset,
+  officeDoctorReport,
+  officeDoctorMalformed,
   officeGrade,
   officeDegraded,
   officeGradeLine,
@@ -1782,6 +1816,7 @@ function startOfficeClient(): void {
 
 const OFFICE_CLIENT_CONSTANTS = [
   `const OFFICE_SLOT_NAMES = ${JSON.stringify(OFFICE_SLOT_NAMES)};`,
+  `const OFFICE_DOCTOR_GRADES = ${JSON.stringify(OFFICE_DOCTOR_GRADES)};`,
   `const OFFICE_ROOM_KEYS = ${JSON.stringify(OFFICE_ROOM_KEYS)};`,
   `const OFFICE_ROOM_LABELS = ${JSON.stringify(OFFICE_ROOM_LABELS)};`,
   `const OFFICE_ROOM_FLOOR_SLOTS = ${JSON.stringify(OFFICE_ROOM_FLOOR_SLOTS)};`,

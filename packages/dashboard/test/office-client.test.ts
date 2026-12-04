@@ -1122,6 +1122,81 @@ describe('Office view model', () => {
     assert.match(presidency, /Audit incomplete: could not read AGENTS\.md/)
   })
 
+  test('a doctor grade outside A/B/C/D/F is unavailable and incomplete, never a grade', () => {
+    for (const grade of ['A+', 'a', 'E', '', 'A ', 42, null, ['A']]) {
+      const view = buildOfficeViewModel(snapshot([slot('anvil', { doctor: result({ grade, degraded: [] }) })]))
+      const presidency = officeCardsForRoom(view, 'presidency')
+      const item = presidency[0]
+      assert.ok(item, String(grade))
+      const text = itemsText([item])
+      assert.match(text, /Doctor grade: unavailable/, String(grade))
+      assert.match(text, /Audit incomplete: audit completeness is unknown/, String(grade))
+      assert.doesNotMatch(text, /Doctor grade: [A-F]\b/, String(grade))
+      assert.equal(item.degraded, true, String(grade))
+      assert.equal(officeCardsForRoom(view, 'medical').length, 0, `${String(grade)} must not be admitted to Medical`)
+
+      const listEntry = view.list.find((entry) => entry.room === 'presidency' && entry.title === item.title)
+      assert.ok(listEntry, String(grade))
+      assert.match(listEntry.text, /Doctor grade: unavailable/, String(grade))
+      assert.match(listEntry.text, /audit completeness is unknown/, String(grade))
+      assert.doesNotMatch(listEntry.text, /Doctor grade: [A-F]\b/, String(grade))
+    }
+  })
+
+  test('missing or malformed degraded data makes a successful doctor report incomplete', () => {
+    const cases: Array<{ label: string; doctor: OfficeSourceResult }> = [
+      { label: 'missing degraded', doctor: result({ grade: 'A' }, { status: 'ok', error: null }) },
+      { label: 'string degraded', doctor: result({ grade: 'A', degraded: 'audit' }, { status: 'ok', error: null }) },
+      { label: 'null degraded', doctor: result({ grade: 'A', degraded: null }, { status: 'ok', error: null }) },
+      {
+        label: 'non-reason entry',
+        doctor: result({ grade: 'A', degraded: [42] }, { status: 'ok', error: null }),
+      },
+      {
+        label: 'reasonless object entry',
+        doctor: result({ grade: 'A', degraded: [{ detail: 'audit' }] }, { status: 'ok', error: null }),
+      },
+    ]
+    for (const { label, doctor } of cases) {
+      const view = buildOfficeViewModel(snapshot([slot('anvil', { doctor })]))
+      const presidency = officeCardsForRoom(view, 'presidency')
+      const item = presidency[0]
+      assert.ok(item, label)
+      const text = itemsText([item])
+      assert.match(text, /Doctor grade: unavailable/, label)
+      assert.match(text, /audit completeness is unknown/, label)
+      assert.doesNotMatch(text, /Doctor grade: A\b/, label)
+      assert.equal(item.degraded, true, label)
+      assert.equal(officeCardsForRoom(view, 'medical').length, 0, label)
+
+      const listEntry = view.list.find((entry) => entry.room === 'presidency' && entry.title === item.title)
+      assert.ok(listEntry, label)
+      assert.match(listEntry.text, /Doctor grade: unavailable/, label)
+      assert.match(listEntry.text, /audit completeness is unknown/, label)
+      assert.doesNotMatch(listEntry.text, /Doctor grade: A\b/, label)
+    }
+
+    const valid = buildOfficeViewModel(
+      snapshot([
+        slot('anvil', {
+          doctor: result({ grade: 'D', degraded: [{ reason: 'could not read README.md' }] }),
+        }),
+      ]),
+    )
+    const medical = officeCardsForRoom(valid, 'medical')[0]
+    assert.ok(medical)
+    assert.match(itemsText([medical]), /Doctor grade: D/)
+    assert.match(itemsText([medical]), /Audit incomplete: could not read README\.md/)
+    assert.equal(medical.degraded, true)
+
+    const clean = buildOfficeViewModel(snapshot([slot('anvil', { doctor: result({ grade: 'A', degraded: [] }) })]))
+    const cleanItem = officeCardsForRoom(clean, 'presidency')[0]
+    assert.ok(cleanItem)
+    assert.match(itemsText([cleanItem]), /Doctor grade: A/)
+    assert.doesNotMatch(itemsText([cleanItem]), /Audit incomplete/)
+    assert.equal(cleanItem.degraded, false)
+  })
+
   test('Youth academy contains only explicitly marked slots', () => {
     const view = buildOfficeViewModel(fixture())
     assert.deepEqual(
