@@ -24,6 +24,7 @@ export {
   OFFICE_PALETTE,
 } from './office-assets.ts'
 export {
+  answerOfficeQuestion,
   assignOfficeRooms,
   buildOfficeGeometry,
   buildOfficeView,
@@ -41,6 +42,7 @@ export {
   OFFICE_HOSTED_CI_LABEL,
   OFFICE_MIN_FLOOR_WIDTH,
   OFFICE_PROP_PLACEMENTS,
+  OFFICE_QUESTIONS,
   OFFICE_ROOM_FLOOR_SLOTS,
   OFFICE_ROOM_KEYS,
   OFFICE_ROOM_LABELS,
@@ -67,6 +69,12 @@ export {
   type OfficeLiveness,
   type OfficePresentation,
   type OfficePropPlacement,
+  type OfficeQuestionAnswer,
+  type OfficeQuestionId,
+  type OfficeQuestionProvenance,
+  type OfficeQuestionScope,
+  type OfficeQuestionSlotAnswer,
+  type OfficeQuestionStatus,
   type OfficeRoomAssignment,
   type OfficeRoomKey,
   type OfficeRoomView,

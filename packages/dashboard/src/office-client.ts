@@ -8,7 +8,7 @@
  * depends on colour, hover or animation to carry a fact.
  */
 
-import type { OfficeSnapshot, OfficeSnapshotSlot } from './office-snapshot.ts'
+import type { OfficeSlotName, OfficeSnapshot, OfficeSnapshotSlot } from './office-snapshot.ts'
 import { OFFICE_SLOT_NAMES } from './office-snapshot.ts'
 import type { OfficeThemeLabelKey } from './theme.ts'
 
@@ -925,6 +925,258 @@ function officeOrderedSlots(snapshot: OfficeSnapshot): OfficeSnapshotSlot[] {
   return ordered
 }
 
+/** The closed Phase A question catalogue. There is deliberately no free-text question. */
+export const OFFICE_QUESTIONS = Object.freeze([
+  { id: 'audit-incomplete', text: 'Which slots have an incomplete doctor audit?' },
+  { id: 'plan-partial', text: 'Which slot plans are partial?' },
+  { id: 'claim-orphaned', text: 'Which registered claims are marked orphaned?' },
+  { id: 'claim-liveness-unknown', text: 'Which claims have unknown recorded-PID liveness?' },
+] as const)
+
+export type OfficeQuestionId = (typeof OFFICE_QUESTIONS)[number]['id']
+export type OfficeQuestionScope = 'all' | OfficeSlotName
+export type OfficeQuestionStatus = 'finding' | 'none' | 'unknown'
+
+export interface OfficeQuestionProvenance {
+  /** The captured CLI argv joined into one readable line, or an explicit not-run notice. */
+  command: string
+  /** The validated canonical root, or an explicit no-validated-root notice. */
+  root: string
+}
+
+export interface OfficeQuestionSlotAnswer {
+  slot: OfficeSlotName
+  status: OfficeQuestionStatus
+  /** False when unreadable entries could hide a match, even if some findings are shown. */
+  complete: boolean
+  lines: string[]
+  provenance: OfficeQuestionProvenance
+}
+
+export interface OfficeQuestionAnswer {
+  questionId: OfficeQuestionId
+  question: string
+  scope: OfficeQuestionScope
+  snapshotAt: string
+  summaryStatus: OfficeQuestionStatus
+  summary: string
+  slots: OfficeQuestionSlotAnswer[]
+}
+
+function officeQuestionText(questionId: OfficeQuestionId): string {
+  for (const question of OFFICE_QUESTIONS) {
+    if (question.id === questionId) return question.text
+  }
+  return ''
+}
+
+function officeQuestionSource(slot: OfficeSnapshotSlot, questionId: OfficeQuestionId) {
+  if (questionId === 'audit-incomplete') return slot.sources.doctor
+  if (questionId === 'plan-partial') return slot.sources.plan
+  return slot.sources.crewStatus
+}
+
+function officeQuestionSourceLabel(questionId: OfficeQuestionId): string {
+  if (questionId === 'audit-incomplete') return 'doctor'
+  if (questionId === 'plan-partial') return 'plan'
+  return 'crew status'
+}
+
+function officeQuestionCommand(source: OfficeSnapshotSlot['sources']['doctor']): string {
+  if (source.status === 'not-run') return 'source did not run'
+  const command = officeArgv(source.argv)
+  return command === '' ? 'command not recorded' : command
+}
+
+function officeQuestionRoot(slot: OfficeSnapshotSlot): string {
+  return slot.status === 'validated' && slot.canonicalRoot !== null && slot.canonicalRoot !== ''
+    ? slot.canonicalRoot
+    : 'no validated root'
+}
+
+function officeQuestionProvenance(slot: OfficeSnapshotSlot, questionId: OfficeQuestionId): OfficeQuestionProvenance {
+  return {
+    command: officeQuestionCommand(officeQuestionSource(slot, questionId)),
+    root: officeQuestionRoot(slot),
+  }
+}
+
+function officeQuestionUnknown(
+  slot: OfficeSnapshotSlot,
+  questionId: OfficeQuestionId,
+  lines: string[],
+): OfficeQuestionSlotAnswer {
+  return {
+    slot: slot.name,
+    status: 'unknown',
+    complete: false,
+    lines,
+    provenance: officeQuestionProvenance(slot, questionId),
+  }
+}
+
+function officeQuestionSourceReason(source: OfficeSnapshotSlot['sources']['doctor'], label: string): string {
+  if (source.status === 'not-run') return `The ${label} source did not run.`
+  return source.error ?? `The ${label} source failed without a reason.`
+}
+
+function officeQuestionClaims(slot: OfficeSnapshotSlot, questionId: OfficeQuestionId): OfficeQuestionSlotAnswer {
+  const source = slot.sources.crewStatus
+  if (source.status !== 'ok') {
+    return officeQuestionUnknown(slot, questionId, [officeQuestionSourceReason(source, 'crew status')])
+  }
+
+  const data = officeRecord(source.data)
+  const crew = data === null ? null : data.crew
+  if (!Array.isArray(crew)) {
+    return officeQuestionUnknown(slot, questionId, [
+      'The crew status payload has no readable claim list, so this result is unknown.',
+    ])
+  }
+
+  const findings: string[] = []
+  let invalid = 0
+  for (const value of crew) {
+    const claim = officeRecord(value)
+    if (claim === null) {
+      invalid += 1
+      continue
+    }
+    const key = officeText(claim.key) || officeText(claim.branch) || 'claim'
+    const branch = officeText(claim.branch)
+    const label = branch === '' ? `Claim ${key}` : `Claim ${key} (${branch})`
+    if (questionId === 'claim-orphaned') {
+      if (claim.orphaned === true) findings.push(label)
+    } else if (officeLiveness(claim.agentAlive) === 'unknown') {
+      findings.push(`${label}: recorded-PID liveness is unknown.`)
+    }
+  }
+
+  const lines = findings.slice()
+  if (invalid > 0) {
+    lines.push(
+      `Unknown remainder: ${invalid} of ${crew.length} claim entries were not readable, so this result may be incomplete.`,
+    )
+  }
+  let status: OfficeQuestionStatus = 'none'
+  if (findings.length > 0) status = 'finding'
+  else if (invalid > 0) status = 'unknown'
+  return {
+    slot: slot.name,
+    status,
+    complete: invalid === 0,
+    lines,
+    provenance: officeQuestionProvenance(slot, questionId),
+  }
+}
+
+function officeQuestionSlotAnswer(slot: OfficeSnapshotSlot, questionId: OfficeQuestionId): OfficeQuestionSlotAnswer {
+  if (slot.status !== 'validated') {
+    const reason =
+      slot.reason ??
+      (slot.status === 'not-configured' ? 'No root is configured for this slot.' : 'No reason was reported.')
+    return officeQuestionUnknown(slot, questionId, [`${officeSlotStatusText(slot.status)}: ${reason}`])
+  }
+  if (slot.canonicalRoot === null || slot.canonicalRoot === '') {
+    return officeQuestionUnknown(slot, questionId, ['No validated root was recorded for this slot.'])
+  }
+
+  const source = officeQuestionSource(slot, questionId)
+  if (source.status !== 'ok') {
+    return officeQuestionUnknown(slot, questionId, [
+      officeQuestionSourceReason(source, officeQuestionSourceLabel(questionId)),
+    ])
+  }
+
+  if (questionId === 'audit-incomplete') {
+    const report = officeDoctorReport(slot)
+    if (report === null) {
+      return officeQuestionUnknown(slot, questionId, [
+        'Audit completeness is unknown because the doctor data is malformed.',
+      ])
+    }
+    const lines = report.degraded.map((reason) => `Audit incomplete: ${reason}`)
+    return {
+      slot: slot.name,
+      status: lines.length > 0 ? 'finding' : 'none',
+      complete: true,
+      lines,
+      provenance: officeQuestionProvenance(slot, questionId),
+    }
+  }
+
+  if (questionId === 'plan-partial') {
+    const plan = officePlanPayload(slot)
+    if (plan === null) {
+      return officeQuestionUnknown(slot, questionId, [
+        'Plan completeness is unknown because the plan data is malformed.',
+      ])
+    }
+    const lines = plan.warnings.map((warning) => `Plan partial: ${warning}`)
+    return {
+      slot: slot.name,
+      status: lines.length > 0 ? 'finding' : 'none',
+      complete: true,
+      lines,
+      provenance: officeQuestionProvenance(slot, questionId),
+    }
+  }
+
+  return officeQuestionClaims(slot, questionId)
+}
+
+/**
+ * Answer one closed Phase A question from one snapshot generation.
+ *
+ * The function is pure and deterministic: it reads only the passed snapshot, preserves the
+ * fixed board order and source order, and never turns missing, failed or malformed source
+ * data into an empty result. It never refreshes, runs a command or calls a model.
+ */
+export function answerOfficeQuestion(
+  snapshot: OfficeSnapshot,
+  questionId: OfficeQuestionId,
+  scope: OfficeQuestionScope = 'all',
+): OfficeQuestionAnswer {
+  let selected: (typeof OFFICE_QUESTIONS)[number] = OFFICE_QUESTIONS[0]
+  for (const question of OFFICE_QUESTIONS) {
+    if (question.id === questionId) selected = question
+  }
+  const slots = officeOrderedSlots(snapshot).filter((slot) => scope === 'all' || slot.name === scope)
+  const answers = slots.map((slot) => officeQuestionSlotAnswer(slot, selected.id))
+
+  let anyFinding = false
+  let anyUnknown = answers.length === 0
+  for (const answer of answers) {
+    if (answer.status === 'finding') anyFinding = true
+    if (answer.status === 'unknown' || !answer.complete) anyUnknown = true
+  }
+
+  let summaryStatus: OfficeQuestionStatus = 'none'
+  if (anyFinding) summaryStatus = 'finding'
+  else if (anyUnknown) summaryStatus = 'unknown'
+
+  let summary: string
+  if (anyFinding) {
+    summary = anyUnknown
+      ? 'Findings are listed below, but some data is unknown, so this is not a complete result.'
+      : 'Findings are listed below; every relevant source is complete.'
+  } else if (anyUnknown) {
+    summary = 'Some data is unknown, so no complete "none" answer is available.'
+  } else {
+    summary = 'None: every relevant source of every scoped slot is complete and no match was found.'
+  }
+
+  return {
+    questionId: selected.id,
+    question: officeQuestionText(selected.id),
+    scope,
+    snapshotAt: snapshot.snapshotAt,
+    summaryStatus,
+    summary,
+    slots: answers,
+  }
+}
+
 /** Which slots and claims belong to each room. Evidence failures never become empty membership. */
 export function assignOfficeRooms(snapshot: OfficeSnapshot): OfficeRoomAssignment {
   const slots = officeOrderedSlots(snapshot)
@@ -1382,6 +1634,7 @@ interface OfficeClientElement {
   hidden: boolean
   textContent: string | null
   disabled: boolean
+  value: string
   scrollTop: number
   scrollLeft: number
   clientWidth: number
@@ -1458,6 +1711,17 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officeHandoffLines,
   officeItem,
   officeOrderedSlots,
+  officeQuestionText,
+  officeQuestionSource,
+  officeQuestionSourceLabel,
+  officeQuestionCommand,
+  officeQuestionRoot,
+  officeQuestionProvenance,
+  officeQuestionUnknown,
+  officeQuestionSourceReason,
+  officeQuestionClaims,
+  officeQuestionSlotAnswer,
+  answerOfficeQuestion,
   assignOfficeRooms,
   officePresidencyItems,
   officeDressingItems,
@@ -1749,6 +2013,82 @@ function startOfficeClient(): void {
     }
   }
 
+  function questionAnswerStatusText(status: OfficeQuestionStatus): string {
+    if (status === 'finding') return 'Finding'
+    if (status === 'none') return 'None'
+    return 'Unknown'
+  }
+
+  function clearQuestionAnswer(): void {
+    const target = document.getElementById('office-question-result')
+    if (target !== null) target.replaceChildren()
+  }
+
+  function renderQuestionAnswer(answer: OfficeQuestionAnswer | null): void {
+    const target = document.getElementById('office-question-result')
+    if (target === null) return
+    target.replaceChildren()
+    if (answer === null) return
+    target.appendChild(make('h3', 'office-question-answer-heading', answer.question))
+    target.appendChild(
+      make(
+        'p',
+        'office-question-meta',
+        `Scope: ${answer.scope === 'all' ? 'All slots' : answer.scope} · Snapshot: ${answer.snapshotAt}`,
+      ),
+    )
+    target.appendChild(
+      make('p', 'office-question-summary', `${questionAnswerStatusText(answer.summaryStatus)}: ${answer.summary}`),
+    )
+    for (const slot of answer.slots) {
+      const section = make('section', 'office-question-slot')
+      section.appendChild(
+        make('h4', 'office-question-slot-heading', `${slot.slot}: ${questionAnswerStatusText(slot.status)}`),
+      )
+      if (slot.lines.length > 0) {
+        const list = make('ul', 'office-question-findings')
+        for (const line of slot.lines) list.appendChild(make('li', null, line))
+        section.appendChild(list)
+      } else if (slot.status === 'none') {
+        section.appendChild(make('p', 'office-question-none', 'No finding; every relevant source is complete.'))
+      }
+      section.appendChild(
+        make(
+          'p',
+          'office-question-provenance',
+          `Source: ${slot.provenance.command} · Slot root: ${slot.provenance.root}`,
+        ),
+      )
+      target.appendChild(section)
+    }
+  }
+
+  function answerSelectedQuestion(): void {
+    if (state.snapshot === null) {
+      const target = document.getElementById('office-question-result')
+      if (target !== null) {
+        target.replaceChildren(make('p', 'office-question-empty', 'No snapshot is loaded yet.'))
+      }
+      return
+    }
+    const questionSelect = document.getElementById('office-question')
+    const scopeSelect = document.getElementById('office-question-scope')
+    let questionId: OfficeQuestionId = OFFICE_QUESTIONS[0].id
+    if (questionSelect !== null) {
+      for (const question of OFFICE_QUESTIONS) {
+        if (question.id === questionSelect.value) questionId = question.id
+      }
+    }
+    let scope: OfficeQuestionScope = 'all'
+    if (scopeSelect !== null) {
+      for (const name of OFFICE_SLOT_NAMES) {
+        if (name === scopeSelect.value) scope = name
+      }
+      if (scopeSelect.value === 'all') scope = 'all'
+    }
+    renderQuestionAnswer(answerOfficeQuestion(state.snapshot, questionId, scope))
+  }
+
   function paint(): void {
     const scene = document.getElementById('office-scene')
     const fallback = document.getElementById('office-fallback')
@@ -1790,6 +2130,7 @@ function startOfficeClient(): void {
       state.snapshot = next
       state.presentation = next.presentation ?? null
       state.refreshError = null
+      clearQuestionAnswer()
       paint()
     } catch (error) {
       // Keep the last good snapshot and its list on screen. The error gets its own line.
@@ -1837,12 +2178,17 @@ function startOfficeClient(): void {
     refresh.addEventListener('click', () => {
       void load(true)
     })
+  const ask = document.getElementById('office-question-ask')
+  if (ask !== null) ask.addEventListener('click', answerSelectedQuestion)
+  const clear = document.getElementById('office-question-clear')
+  if (clear !== null) clear.addEventListener('click', clearQuestionAnswer)
   probeImage()
   void load(false)
 }
 
 const OFFICE_CLIENT_CONSTANTS = [
   `const OFFICE_SLOT_NAMES = ${JSON.stringify(OFFICE_SLOT_NAMES)};`,
+  `const OFFICE_QUESTIONS = ${JSON.stringify(OFFICE_QUESTIONS)};`,
   `const OFFICE_DOCTOR_GRADES = ${JSON.stringify(OFFICE_DOCTOR_GRADES)};`,
   `const OFFICE_ROOM_KEYS = ${JSON.stringify(OFFICE_ROOM_KEYS)};`,
   `const OFFICE_ROOM_LABELS = ${JSON.stringify(OFFICE_ROOM_LABELS)};`,

@@ -199,6 +199,25 @@ describe('Office keyboard semantics', () => {
     assert.ok(OFFICE_HTML.indexOf('office-room-nav') < OFFICE_HTML.indexOf('id="office-scene"'))
   })
 
+  test('the questions panel has labelled native controls, a polite status region and wrapping selects', () => {
+    assert.match(OFFICE_HTML, /id="office-questions"/)
+    assert.match(OFFICE_HTML, /<label for="office-question">Question<\/label>/)
+    assert.match(OFFICE_HTML, /<label for="office-question-scope">Scope<\/label>/)
+    assert.match(OFFICE_HTML, /<select id="office-question">/)
+    assert.match(OFFICE_HTML, /<select id="office-question-scope">/)
+    assert.match(OFFICE_HTML, /id="office-question-result"[^>]*role="status"/)
+    assert.match(OFFICE_HTML, /id="office-question-result"[^>]*aria-live="polite"/)
+    assert.doesNotMatch(OFFICE_HTML, /id="office-questions"[\s\S]*?<input\b/)
+    assert.doesNotMatch(OFFICE_HTML, /<textarea\b/)
+    assert.match(OFFICE_CSS, /select:focus[^}]*{[^}]*outline:\s*3px solid var\(--office-focus\)/s)
+    assert.match(OFFICE_CSS, /\.office-question-field\s*{[^}]*flex-wrap:\s*wrap;/s)
+    assert.match(OFFICE_CSS, /\.office-question-field select\s*{[^}]*max-width:\s*100%;/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-question-field select\s*{[^}]*width:\s*\d+px;/s)
+    assert.match(OFFICE_CLIENT_SCRIPT, /office-question-result/)
+    assert.match(OFFICE_CLIENT_SCRIPT, /office-question-ask/)
+    assert.match(OFFICE_CLIENT_SCRIPT, /office-question-clear/)
+  })
+
   test('every card is a named tab stop and every sprite is hidden from assistive technology', () => {
     for (const item of buildOfficeViewModel(snapshot).rooms.flatMap((room) => room.items)) {
       assert.ok(item.title.trim() !== '')
