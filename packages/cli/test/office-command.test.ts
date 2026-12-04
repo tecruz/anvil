@@ -7,20 +7,11 @@
  */
 
 import assert from 'node:assert/strict'
-import { type ChildProcessByStdio, execFileSync, spawn, spawnSync } from 'node:child_process'
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { type ChildProcessByStdio, spawn, spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { connect, createServer as createNetServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { Readable } from 'node:stream'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -34,6 +25,7 @@ import { createOfficeGitFixture, type OfficeGitFixture } from './helpers/office-
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url))
 const SOURCE_ENTRY = resolve(TEST_DIR, '..', 'src', 'main.ts')
+const SIGNAL_CHILD = resolve(TEST_DIR, 'helpers', 'office-signal-child.ts')
 
 type StartedChild = ChildProcessByStdio<null, Readable, Readable>
 
@@ -110,61 +102,35 @@ function writeOffice(configHome: string, value: unknown): void {
   writeFileSync(join(configHome, 'office.json'), JSON.stringify(value), 'utf8')
 }
 
-/** Read an environment variable by name ignoring Windows' case variants. */
-function envVar(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const wanted = name.toLowerCase()
-  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === wanted)
-  return key === undefined ? undefined : env[key]
-}
-
-function withPath(env: NodeJS.ProcessEnv, directory: string): NodeJS.ProcessEnv {
-  const copy: NodeJS.ProcessEnv = { ...env }
-  for (const key of Object.keys(copy)) {
-    if (key.toLowerCase() === 'path') delete copy[key]
-  }
-  copy[process.platform === 'win32' ? 'Path' : 'PATH'] = `${directory}${delimiter}${envVar(env, 'PATH') ?? ''}`
-  return copy
+interface GitTrace {
+  env(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv
+  events(): Array<Record<string, unknown>>
 }
 
 /**
- * A `git` that logs the working directory of every invocation, then delegates to the real
- * Git. Proving the launch directory never appears in the log proves portfolio startup did
- * not query it.
+ * Trace the real Git executable with trace2 events.
+ *
+ * Git writes one event file per process when the destination is a directory, so concurrent
+ * validation and source reads cannot interleave. A `def_repo` event names the worktree Git
+ * resolved for that process, which proves whether the launch checkout was queried on every
+ * platform without relying on a shell wrapper that `execFile` cannot start on Windows.
  */
-function gitProbe(): { directory: string; log: string; env(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv } {
-  const directory = temp('anvil-office-command-bin-')
-  const log = join(temp('anvil-office-command-log-'), 'git.log')
-  const which = process.platform === 'win32' ? 'where' : 'which'
-  const realGit = execFileSync(which, ['git'], { encoding: 'utf8' })
-    .split(/\r?\n/)
-    .find((line) => line !== '')
-  assert.ok(realGit, 'the real git executable must be resolvable')
-  if (process.platform === 'win32') {
-    const wrapper = join(directory, 'git.cmd')
-    writeFileSync(
-      wrapper,
-      ['@echo off', '>>"%ANVIL_OFFICE_GIT_LOG%" echo %CD%', `"${realGit}" %*`, ''].join('\r\n'),
-      'utf8',
-    )
-  } else {
-    const wrapper = join(directory, 'git')
-    writeFileSync(
-      wrapper,
-      [
-        '#!/bin/sh',
-        'printf \'%s\\n\' "$PWD" >> "$ANVIL_OFFICE_GIT_LOG"',
-        `exec '${realGit.replace(/'/g, "'\\''")}' "$@"`,
-        '',
-      ].join('\n'),
-      'utf8',
-    )
-    chmodSync(wrapper, 0o755)
-  }
+function gitTrace(): GitTrace {
+  const directory = temp('anvil-office-command-trace-')
   return {
-    directory,
-    log,
     env(base) {
-      return { ...withPath(base, directory), ANVIL_OFFICE_GIT_LOG: log }
+      return { ...base, GIT_TRACE2_EVENT: directory }
+    },
+    events() {
+      const events: Array<Record<string, unknown>> = []
+      for (const entry of readdirSync(directory)) {
+        const text = readFileSync(join(directory, entry), 'utf8')
+        for (const line of text.split(/\r?\n/)) {
+          if (line.trim() === '') continue
+          events.push(JSON.parse(line) as Record<string, unknown>)
+        }
+      }
+      return events
     },
   }
 }
@@ -214,6 +180,51 @@ function startCommand(cwd: string, args: string[], env: NodeJS.ProcessEnv): Prom
     child.on('error', (error) => finish(error))
     child.on('exit', (code, signal) => {
       if (!settled) finish(new Error(`dashboard --office exited (${signal ?? code}): ${stderr}\n${stdout}`))
+    })
+  })
+}
+
+function startSignalChild(
+  configHome: string,
+  root: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ child: StartedChild; url: string }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [SIGNAL_CHILD, configHome, root], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      windowsHide: true,
+    }) as StartedChild
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const timer = setTimeout(() => {
+      finish(new Error(`Office signal child did not print a URL in 30s: ${stderr}\n${stdout}`))
+      child.kill()
+    }, 30_000)
+    const finish = (error?: Error): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (error !== undefined) rejectPromise(error)
+    }
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk
+      const match = /http:\/\/127\.0\.0\.1:\d+\/\?token=[^\s"']+/.exec(stdout)
+      if (match !== null && !settled) {
+        settled = true
+        clearTimeout(timer)
+        resolvePromise({ child, url: match[0] })
+      }
+    })
+    child.stderr.on('data', (chunk: string) => {
+      stderr += chunk
+    })
+    child.on('error', (error) => finish(error))
+    child.on('exit', (code, signal) => {
+      if (!settled) finish(new Error(`Office signal child exited (${signal ?? code}): ${stderr}\n${stdout}`))
     })
   })
 }
@@ -356,8 +367,8 @@ describe('the Office command startup', () => {
     const unlisted = makeRepo(fixture.git, join(root, 'unlisted'), originFor('anvil'))
     const bare = temp('anvil-office-command-outside-')
     const configHome = temp('anvil-office-command-start-config-')
-    const probe = gitProbe()
-    const env = probe.env({ ...fixture.env, ANVIL_CONFIG_HOME: configHome })
+    const trace = gitTrace()
+    const env = trace.env({ ...fixture.env, ANVIL_CONFIG_HOME: configHome })
 
     const outside = await startCommand(bare, ['--office', '--office-slot', `anvil=${anvil}`, '--json'], env)
     try {
@@ -379,23 +390,22 @@ describe('the Office command startup', () => {
       await stop(inside.child)
     }
 
-    const queried = existsSync(probe.log)
-      ? readFileSync(probe.log, 'utf8')
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter((line) => line !== '')
-          .map((line) => {
-            try {
-              return realpathSync.native(line)
-            } catch {
-              return line
-            }
-          })
-      : []
+    const events = trace.events()
+    assert.ok(events.length > 0, 'expected Git trace2 events from the configured root')
+    const worktrees: string[] = []
+    for (const event of events) {
+      if (event.event !== 'def_repo' || typeof event.worktree !== 'string') continue
+      try {
+        worktrees.push(realpathSync.native(event.worktree))
+      } catch {
+        worktrees.push(event.worktree)
+      }
+    }
+    assert.ok(worktrees.includes(anvil), `expected Git to inspect the configured root: ${JSON.stringify(worktrees)}`)
     assert.equal(
-      queried.some((line) => line === unlisted),
+      worktrees.some((worktree) => worktree === unlisted),
       false,
-      `portfolio startup queried the launch checkout: ${JSON.stringify(queried)}`,
+      `portfolio startup queried the launch checkout: ${JSON.stringify(worktrees)}`,
     )
   })
 
@@ -479,20 +489,43 @@ describe('the Office command startup', () => {
       const root = temp(`anvil-office-command-${signal.toLowerCase()}-`)
       const anvil = makeRepo(fixture.git, join(root, 'anvil'), originFor('anvil'))
       const configHome = temp(`anvil-office-command-${signal.toLowerCase()}-config-`)
+      const expected = signal === 'SIGINT' ? 130 : 143
+
+      if (process.platform === 'win32') {
+        // Windows child.kill cannot deliver SIGINT/SIGTERM to the handlers. Start the launch
+        // in a child and ask it to emit the signal, so the registered shutdown path runs.
+        const started = await startSignalChild(configHome, anvil, {
+          ...fixture.env,
+          ANVIL_CONFIG_HOME: configHome,
+        })
+        try {
+          const port = portFromUrl(started.url)
+          const exited = waitExit(started.child)
+          assert.ok(started.child.send)
+          started.child.send(signal)
+          const result = await exited
+          assert.equal(result.code, expected)
+          await assertPortClosed(port)
+        } finally {
+          await stop(started.child)
+        }
+        return
+      }
+
       const started = await startCommand(root, ['--office', '--office-slot', `anvil=${anvil}`, '--json'], {
         ...fixture.env,
         ANVIL_CONFIG_HOME: configHome,
       })
-      const port = portFromUrl(started.url)
-      const exited = waitExit(started.child)
-      started.child.kill(signal)
-      const result = await exited
-      if (process.platform !== 'win32') {
-        assert.equal(result.code, signal === 'SIGINT' ? 130 : 143)
-      } else {
-        assert.notEqual(result.code, null)
+      try {
+        const port = portFromUrl(started.url)
+        const exited = waitExit(started.child)
+        started.child.kill(signal)
+        const result = await exited
+        assert.equal(result.code, expected)
+        await assertPortClosed(port)
+      } finally {
+        await stop(started.child)
       }
-      await assertPortClosed(port)
     })
   }
 })

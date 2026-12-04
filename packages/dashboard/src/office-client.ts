@@ -918,6 +918,23 @@ function officeHandoffUnsafe(value: string): boolean {
   return /[\u0000-\u001f\u007f]/.test(value)
 }
 
+/**
+ * Escape control characters in a displayed path.
+ *
+ * A root is data, not layout: a literal newline must stay on the canonical-root line rather
+ * than introduce what looks like another card line. The command renderers still reject the
+ * same value outright, but the readable root is shown with a visible escape.
+ */
+function officeHandoffDisplay(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f]/g, (character) => {
+    const code = character.charCodeAt(0)
+    if (code === 0x09) return '\\t'
+    if (code === 0x0a) return '\\n'
+    if (code === 0x0d) return '\\r'
+    return `\\u${code.toString(16).padStart(4, '0')}`
+  })
+}
+
 /** POSIX single-quote quoting: everything is literal, including $, backticks and quotes. */
 function officePosixQuote(value: string): string | null {
   if (officeHandoffUnsafe(value)) return null
@@ -998,7 +1015,7 @@ export function officeHandoffPlatform(): OfficeHandoffPlatform {
  */
 export function officeHandoffLines(root: string | null, platform: OfficeHandoffPlatform): string[] {
   if (root === null || root === '') return []
-  const lines = [`Canonical root (validated at snapshot time): ${root}`]
+  const lines = [`Canonical root (validated at snapshot time): ${officeHandoffDisplay(root)}`]
   for (const entry of officeHandoffCommands(root, platform)) {
     if (entry.command !== null) lines.push(`${entry.shell}: ${entry.command}`)
     else lines.push(`${entry.shell}: ${entry.notice ?? 'This path cannot be shown as a safe command.'}`)
@@ -1182,7 +1199,7 @@ function officePresidencyItems(
             `Plan: ${partial ? 'partial' : 'complete'}`,
             ...(partial ? [`Warnings: ${warnings.join('; ')}`] : []),
             `Read command: ${officeArgv(source.argv)}`,
-            `Checkout root: ${officeText(source.cwd)}`,
+            `Checkout root: ${officeHandoffDisplay(officeText(source.cwd))}`,
             'Context: the office clears Git repository-selection overrides and applies its read restrictions.',
             officeGradeLine(slot),
             ...degradedLines,
@@ -1558,6 +1575,7 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officePlanPayload,
   officeArgv,
   officeHandoffUnsafe,
+  officeHandoffDisplay,
   officePosixQuote,
   officePowershellQuote,
   officeCmdQuote,

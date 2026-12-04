@@ -881,7 +881,9 @@ no theme directory scan, repo-local theme setting or request-driven file read.
 
 The listener binds to `127.0.0.1` and prints one tokenized URL; the token then stays in an
 HttpOnly cookie. `--port <n>` works as it does for the single-repo dashboard (`0`, the
-default, asks the OS for a free port). The board is a snapshot, not live state: use the
+default, asks the OS for a free port). A bind failure such as `EADDRINUSE` exits 1 with the
+structured `DASHBOARD_BIND_FAILED` error and no listener; source, config and theme problems
+remain visible notices instead. The board is a snapshot, not live state: use the
 page's refresh to revalidate the pinned roots and re-read the three read-only sources
 (`doctor`, `plan --offline` and `crew status`). A source failure stays beside the others.
 Stop it with Ctrl+C. It never opens a browser for you.
@@ -1109,7 +1111,7 @@ Exit codes are part of the public contract and do not change:
 | Code | Meaning |
 | --- | --- |
 | 0 | success |
-| 1 | unclassified failure |
+| 1 | unclassified failure; a local listener bind failure (`DASHBOARD_BIND_FAILED`, for example `EADDRINUSE`) |
 | 2 | bad flags, unknown command, missing argument |
 | 3 | configuration missing, unparseable or invalid |
 | 4 | authentication missing or expired, or the transport cannot reach the host |

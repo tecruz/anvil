@@ -1464,6 +1464,44 @@ describe('Office view model', () => {
     assert.match(list.text, /anvil dashboard --repo/)
   })
 
+  test('a canonical root with a newline cannot add an apparent card line', () => {
+    const root = '/tmp/office\nInjected line\rwith return'
+    const data = snapshot([
+      slot('anvil', {
+        plan: result(
+          {
+            warnings: [],
+            suggestions: [{ id: 'fix:handoff', title: 'Hand off to Work', detail: 'Open the single-repo view.' }],
+          },
+          { status: 'ok', error: null },
+        ),
+      }),
+    ])
+    data.slots[0]!.canonicalRoot = root
+    data.slots[0]!.sources.plan.cwd = root
+
+    const lines = officeHandoffLines(root, 'posix')
+    assert.ok(
+      lines.includes('Canonical root (validated at snapshot time): /tmp/office\\nInjected line\\rwith return'),
+      lines.join('\n'),
+    )
+    assert.equal(lines.filter((line) => line.startsWith('Canonical root (validated at snapshot time):')).length, 1)
+    assert.equal(
+      lines.some((line) => /[\u0000-\u001f\u007f]/.test(line)),
+      false,
+      'displayed lines never contain raw control characters',
+    )
+
+    const view = buildOfficeViewModel(data, null, false, 'posix')
+    const card = officeCardsForRoom(view, 'presidency').find((item) => item.kind === 'recommendation')
+    assert.ok(card)
+    assert.equal(card.lines.filter((line) => line.startsWith('Canonical root (validated at snapshot time):')).length, 1)
+    assert.equal(
+      card.lines.some((line) => /[\u0000-\u001f\u007f]/.test(line)),
+      false,
+    )
+  })
+
   test('Windows hand-off renders PowerShell and cmd.exe with the root as one argument', () => {
     const root = String.raw`C:\Work\A & B ^ C\O'Brien`
     const commands = officeHandoffCommands(root, 'windows')
