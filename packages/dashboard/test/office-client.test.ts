@@ -28,7 +28,6 @@ import {
   OFFICE_ZONE_BOUNDS,
   OFFICE_ZONE_PROP_SLOTS,
   type OfficePresentation,
-  type OfficeRoomKey,
   type OfficeSnapshot,
   type OfficeSnapshotSlot,
   type OfficeSourceResult,
@@ -530,18 +529,18 @@ describe('Office assets', () => {
 
   test('CSS positions every sprite from the atlas table and is built from the palette', () => {
     assert.match(OFFICE_CSS, /--office-cell: 64px/)
-    assert.match(OFFICE_CSS, /--office-scale: 1\.25/)
-    assert.match(OFFICE_CSS, /--office-tile-width: 80px/)
-    assert.match(OFFICE_CSS, /--office-tile-height: 40px/)
-    assert.match(OFFICE_CSS, /--office-sprite-size: 80px/)
-    assert.match(OFFICE_CSS, /--office-atlas-width: 640px/)
-    assert.match(OFFICE_CSS, /--office-atlas-height: 640px/)
+    assert.match(OFFICE_CSS, /--office-scale: 1\.5/)
+    assert.match(OFFICE_CSS, /--office-tile-width: 96px/)
+    assert.match(OFFICE_CSS, /--office-tile-height: 48px/)
+    assert.match(OFFICE_CSS, /--office-sprite-size: 96px/)
+    assert.match(OFFICE_CSS, /--office-atlas-width: 768px/)
+    assert.match(OFFICE_CSS, /--office-atlas-height: 768px/)
     assert.match(OFFICE_CSS, /\.sprite-floor-presidency \{ background-position: -0px -0px; \}/)
-    assert.match(OFFICE_CSS, /\.sprite-agent-orphan-overlay \{ background-position: -240px -160px; \}/)
+    assert.match(OFFICE_CSS, /\.sprite-agent-orphan-overlay \{ background-position: -288px -192px; \}/)
     assert.match(OFFICE_CSS, /url\("\/assets\/office\.png"\)/)
   })
 
-  test('CSS generates the shared isometric floor, zone labels and every prop placement', () => {
+  test('CSS generates the shared isometric floor, legend and every prop placement', () => {
     for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
       assert.match(OFFICE_CSS, new RegExp(`\\.office-col-${col} \\{ left: \\d+px; \\}`))
     }
@@ -561,21 +560,22 @@ describe('Office assets', () => {
       for (const prop of OFFICE_ZONE_PROP_SLOTS[key]) {
         assert.match(OFFICE_CSS, new RegExp(`\\.${officePropClass(key, prop)} \\{ left: -?\\d+px; top: -?\\d+px; \\}`))
       }
-      assert.match(
-        OFFICE_CSS,
-        new RegExp(
-          `\\.office-zone-label-${officeKebab(key)} \\{ left: -?\\d+px; top: -?\\d+px; width: \\d+px; height: \\d+px; \\}`,
-        ),
-      )
+      assert.match(OFFICE_CSS, new RegExp(`\\.office-legend-swatch\\.${officeTileClass(key)} \\{`))
     }
+    assert.match(OFFICE_CSS, /\.office-walkway\s*{[^}]*background-image:\s*none;/s)
+    assert.match(OFFICE_CSS, /\.office-legend\s*{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/s)
+    assert.match(OFFICE_CSS, /@media\s*\(max-width:\s*64rem\)\s*{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s)
+    assert.match(OFFICE_CSS, /@media\s*\(max-width:\s*40rem\)\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s)
     const floorWidth = Number(/--office-floor-width: (\d+)px/.exec(OFFICE_CSS)?.[1])
     assert.ok(floorWidth >= OFFICE_MIN_FLOOR_WIDTH, `floor width ${floorWidth} must be at least 1150`)
-    assert.ok(OFFICE_GEOMETRY.tileWidth === 80 && OFFICE_GEOMETRY.tileHeight === 40)
-    // Odd rows are staggered on the cells, not with a row transform that would create a
-    // stacking context over the labels.
+    assert.ok(floorWidth <= 1260, `floor width ${floorWidth} must fit the 1260px viewport`)
+    assert.equal(OFFICE_GEOMETRY.tileWidth, 96)
+    assert.equal(OFFICE_GEOMETRY.tileHeight, 48)
+    // Odd rows are staggered on the cells, not with a row transform that could create a
+    // stacking context over props or agents.
     assert.doesNotMatch(OFFICE_CSS, /\.office-floor-row\s*\{[^}]*transform:/s)
     assert.doesNotMatch(OFFICE_CSS, /\.office-floor-row-odd\s*\{[^}]*transform:/s)
-    assert.match(OFFICE_CSS, /\.office-floor-row-odd \.office-col-0 \{ left: 40px; \}/)
+    assert.match(OFFICE_CSS, /\.office-floor-row-odd \.office-col-0 \{ left: 48px; \}/)
     assert.doesNotMatch(OFFICE_CSS, /office-agent-pos-|office-agent-flow|office-agent-overflow/)
   })
 
@@ -610,7 +610,7 @@ describe('Office room navigation', () => {
 })
 
 describe('Office isometric scene', () => {
-  test('renders exactly one shared floor plane, no per-room floors, and every zone label', async () => {
+  test('renders exactly one shared floor plane, one outside legend and no floor labels', async () => {
     const view = buildOfficeViewModel(fixture())
     const dom = await renderOfficeClient({ imageOk: true })
     const map = dom.registry.get('office-rooms')
@@ -623,14 +623,30 @@ describe('Office isometric scene', () => {
 
     const plane = floorPlane(dom)
     assert.equal(withClass(plane, 'office-floor-row').length, OFFICE_FLOOR_ROWS)
+    assert.equal(withClass(plane, 'office-zone-label').length, 0, 'labels must not sit on the floor')
     assert.deepEqual(
-      withClass(plane, 'office-zone-label').map((label) => label.textContent),
+      withClass(map, 'office-legend-label').map((label) => label.textContent),
       view.rooms.map((room) => room.visualLabel),
     )
     assert.deepEqual(
-      withClass(plane, 'office-zone-label').map((label) => label.textContent),
+      withClass(map, 'office-legend-label').map((label) => label.textContent),
       OFFICE_ROOM_KEYS.map((key) => OFFICE_ROOM_LABELS[key]),
     )
+    const legend = withClass(map, 'office-legend')
+    assert.equal(legend.length, 1)
+    assert.equal(withClass(legend[0]!, 'office-legend-item').length, OFFICE_ROOM_KEYS.length)
+    assert.ok(map.children.indexOf(legend[0]!) < map.children.indexOf(floorViewport(dom)))
+    for (const element of withClass(legend[0]!, 'office-legend-item')) {
+      assert.equal(element.attributes.has('tabindex'), false, 'the legend is not a tab stop')
+    }
+    for (const key of OFFICE_ROOM_KEYS) {
+      const item = withClass(legend[0]!, `office-legend-item-${officeKebab(key)}`)[0]
+      assert.ok(item, `${key} legend item must render`)
+      const swatch = withClass(item, 'office-legend-swatch')[0]
+      assert.ok(swatch, `${key} legend swatch must render`)
+      assert.ok(hasClass(swatch, officeTileClass(key)), `${key} swatch must use its zone floor crop class`)
+      assert.equal(swatch.attributes.get('aria-hidden'), 'true', `${key} swatch is decorative`)
+    }
   })
 
   test('each zone owns a non-overlapping tile range and uses only its own floor slot', async () => {
@@ -659,22 +675,18 @@ describe('Office isometric scene', () => {
     assert.equal(tiles.length, expectedTotal)
   })
 
-  test('geometry omits the irregular corners, stays connected, and appends only crowded zone rows', () => {
+  test('geometry fills the full base rectangle, stays connected, and appends full rows', () => {
     const occupied = new Set<string>()
     for (let row = 0; row < OFFICE_FLOOR_ROWS; row += 1) {
       for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
         const zone = officeZoneOfTile(row, col)
-        if (zone === null) continue
+        assert.notEqual(zone, null, `${row}:${col} must be tiled`)
         const cell = `${row}:${col}`
         assert.equal(occupied.has(cell), false, `two zones claim ${cell}`)
         occupied.add(cell)
       }
     }
-    for (const row of [0, 1, 2]) {
-      for (const col of [0, 1, 2, 3, 10, 11, 12, 13]) {
-        assert.equal(officeZoneOfTile(row, col), null, `${row}:${col} must be omitted`)
-      }
-    }
+    assert.equal(occupied.size, OFFICE_FLOOR_COLUMNS * OFFICE_FLOOR_ROWS)
 
     // Flood-fill across shared edges: one connected floor, not four detached rooms.
     const start = `${OFFICE_ZONE_BOUNDS.presidency.rowStart}:${OFFICE_ZONE_BOUNDS.presidency.colStart}`
@@ -714,10 +726,10 @@ describe('Office isometric scene', () => {
       assert.equal(unique.size, count)
       for (const cell of cells) {
         assert.ok(cell.col >= dressing.colStart && cell.col <= dressing.colEnd)
-        assert.ok(cell.row >= dressing.rowStart)
+        assert.ok(cell.row >= 1)
       }
     }
-    assert.equal(officeFloorRowsNeeded({ dressingRoom: 100 }), OFFICE_FLOOR_ROWS + extra100)
+    assert.equal(officeFloorRowsNeeded({ dressingRoom: 100 }), officeFloorGeometry({ dressingRoom: 100 }).rows)
     assert.deepEqual(
       officeZonesOnRow(OFFICE_FLOOR_ROWS, {
         presidency: 0,
@@ -729,22 +741,10 @@ describe('Office isometric scene', () => {
     )
     assert.deepEqual(officeZonesOnRow(OFFICE_FLOOR_ROWS + extra40, { dressingRoom: extra40 }), [])
 
-    // Presidency grows toward the rear, so it cannot collide with a crowded Youth front.
-    const presidencyExtra = officeExtraRowsNeeded('presidency', 100)
-    const youthExtra = officeExtraRowsNeeded('youthAcademy', 100)
-    assert.ok(presidencyExtra > 0)
-    assert.ok(youthExtra > 0)
     const range = officeFloorRowRange({ presidency: 100, youthAcademy: 100 })
-    assert.equal(range.firstRow, -presidencyExtra)
-    assert.equal(range.lastRow, OFFICE_FLOOR_ROWS - 1 + youthExtra)
-    assert.deepEqual(officeZonesOnRow(-1, { presidency: presidencyExtra }), ['presidency'])
-    assert.deepEqual(officeZonesOnRow(OFFICE_FLOOR_ROWS, { presidency: presidencyExtra, youthAcademy: youthExtra }), [
-      'youthAcademy',
-    ])
-    const presidencyCells = new Set(officeZonePlacements('presidency', 100).map((cell) => `${cell.row}:${cell.col}`))
-    for (const cell of officeZonePlacements('youthAcademy', 100)) {
-      assert.equal(presidencyCells.has(`${cell.row}:${cell.col}`), false)
-    }
+    assert.equal(range.firstRow, 0)
+    assert.ok(range.lastRow > OFFICE_FLOOR_ROWS - 1)
+    assert.deepEqual(officeZonesOnRow(OFFICE_FLOOR_ROWS, { presidency: 0, youthAcademy: 1 }), ['youthAcademy'])
   })
 
   test('one shared desk and chair stand in Presidency, with one distinctive prop per zone', async () => {
@@ -805,16 +805,18 @@ describe('Office isometric scene', () => {
     assert.doesNotMatch(JSON.stringify(view), /\+?\d+\s+more/i)
   })
 
-  test('floor labels show theme names only after the image has decoded', async () => {
+  test('legend labels show theme names only after the image has decoded', async () => {
     const data = themedSnapshot()
     const dom = await renderOfficeClient({ imageOk: true, snapshot: data })
+    const map = dom.registry.get('office-rooms')
+    assert.ok(map)
     assert.deepEqual(
-      withClass(floorPlane(dom), 'office-zone-label').map((label) => label.textContent),
+      withClass(map, 'office-legend-label').map((label) => label.textContent),
       OFFICE_ROOM_KEYS.map((key) => data.presentation.labels?.[key] ?? OFFICE_ROOM_LABELS[key]),
     )
   })
 
-  test('a maximum-length wide-character label uses the compact class and fits its reserved box', async () => {
+  test('a maximum-length wide-character legend label keeps its whole text and wraps', async () => {
     const wide = '拝啓'.repeat(20)
     assert.equal(Array.from(wide).length, 40, 'fixture must be exactly the 40-code-point maximum')
     const data = themedSnapshot()
@@ -825,44 +827,23 @@ describe('Office isometric scene', () => {
       youthAcademy: wide,
     }
     const dom = await renderOfficeClient({ imageOk: true, snapshot: data })
-    const plane = floorPlane(dom)
-    const geometry = officeFloorGeometry()
-    const innerWidth = (room: OfficeRoomKey): number => {
-      const width = OFFICE_GEOMETRY.labelWidths[room]
-      return (
-        width -
-        OFFICE_GEOMETRY.labelPaddingX * 2 -
-        OFFICE_GEOMETRY.labelBorderWidth -
-        OFFICE_GEOMETRY.labelBorderLeftWidth
-      )
-    }
-    const innerHeight =
-      OFFICE_GEOMETRY.labelHeight - OFFICE_GEOMETRY.labelPaddingY * 2 - OFFICE_GEOMETRY.labelBorderWidth * 2
-
+    const map = dom.registry.get('office-rooms')
+    assert.ok(map)
     for (const room of OFFICE_ROOM_KEYS) {
-      const label = withClass(plane, 'office-zone-label').find((element) =>
-        hasClass(element, `office-zone-label-${officeKebab(room)}`),
-      )
-      assert.ok(label, `${room} label must render`)
+      const item: OfficeDomElement | undefined = withClass(map, `office-legend-item-${officeKebab(room)}`)[0]
+      assert.ok(item, `${room} legend item must render`)
+      const label: OfficeDomElement | undefined = withClass(item, 'office-legend-label')[0]
+      assert.ok(label, `${room} legend label must render`)
       assert.equal(label.textContent, wide, `${room} must keep the whole label text`)
-      assert.ok(hasClass(label, 'office-zone-label-compact'), `${room} must use the compact size class`)
-      assert.ok(
-        Array.from(wide).length * OFFICE_GEOMETRY.labelCompactFontSize <=
-          innerWidth(room) * OFFICE_GEOMETRY.labelCompactLines,
-        `${room} wide label must fit the reserved width and line count`,
-      )
-      assert.ok(
-        OFFICE_GEOMETRY.labelCompactLineHeight * OFFICE_GEOMETRY.labelCompactLines <= innerHeight,
-        `${room} compact lines must fit the reserved height`,
-      )
-      assert.ok(geometry.labels.some((candidate) => candidate.room === room))
     }
-    assert.match(OFFICE_CSS, /\.office-zone-label-compact\s*{[^}]*font-size:\s*11px;/s)
-    assert.match(OFFICE_CSS, /\.office-zone-label-compact\s*{[^}]*line-height:\s*13px;/s)
-    assert.match(OFFICE_CSS, /\.office-zone-label\s*{[^}]*word-break:\s*break-all;/s)
+    assert.match(OFFICE_CSS, /\.office-legend-label\s*{[^}]*white-space:\s*normal;/s)
+    assert.match(OFFICE_CSS, /\.office-legend-label\s*{[^}]*overflow-wrap:\s*anywhere;/s)
+    assert.match(OFFICE_CSS, /\.office-legend-label\s*{[^}]*word-break:\s*break-word;/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-legend-(?:item|label)\s*{[^}]*overflow:\s*hidden;/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-legend-(?:item|label)\s*{[^}]*height:\s*\d+px;/s)
   })
 
-  test('40 and 100 Dressing-room claims grow only that wing and keep every sprite, card and list item', async () => {
+  test('40 and 100 Dressing-room claims grow complete rows and keep every sprite, card and list item', async () => {
     for (const count of [40, 100]) {
       const crew = Array.from({ length: count }, (_, index) => ({
         key: `claim-${String(index).padStart(3, '0')}`,
@@ -881,7 +862,7 @@ describe('Office isometric scene', () => {
       const plane = floorPlane(dom)
       const geometry = officeFloorGeometry({ dressingRoom: count })
       const extra = geometry.extraRows.dressingRoom
-      assert.ok(extra > 0, `${count} claims must add Dressing-room rows`)
+      assert.ok(extra > 0, `${count} claims must add complete rows`)
       assert.equal(geometry.agents.length, count, `${count} placed agents`)
       assert.equal(withClass(plane, 'office-floor-row').length, geometry.rows, `${count} rows`)
       assert.equal(withClass(plane, 'office-agent').length, count, `${count} sprites`)
@@ -898,6 +879,11 @@ describe('Office isometric scene', () => {
         dressingWidth * (dressingHeight + extra),
         `${count} dressing tiles`,
       )
+      assert.equal(
+        tiles.filter((tile) => hasClass(tile, 'office-walkway')).length,
+        (OFFICE_FLOOR_COLUMNS - dressingWidth) * extra,
+        `${count} walkway tiles`,
+      )
       for (const key of OFFICE_ROOM_KEYS.filter((candidate) => candidate !== 'dressingRoom')) {
         const bounds = OFFICE_ZONE_BOUNDS[key]
         const width = bounds.colEnd - bounds.colStart + 1
@@ -905,7 +891,7 @@ describe('Office isometric scene', () => {
         assert.equal(
           tiles.filter((tile) => hasClass(tile, officeTileClass(key))).length,
           width * height,
-          `${key} tiles must not move for ${count} claims`,
+          `${key} base tiles must not move for ${count} claims`,
         )
       }
       assert.equal(withClass(plane, 'office-agent-flow').length, 0)
@@ -1005,8 +991,8 @@ describe('Office isometric scene', () => {
       (card.attributes.get('aria-label') ?? '').includes('crew status unavailable'),
     )
     assert.ok(unavailableCard)
-    const labelTarget = check(unavailableCard, 'office-zone-label')
-    assert.ok(hasClass(labelTarget, 'office-zone-label-dressing-room'))
+    const fallbackTarget = check(unavailableCard, 'office-prop')
+    assert.ok(hasClass(fallbackTarget, 'sprite-dressing-room-lockers'))
 
     const medicalCards = withClass(detailsSection(dom, 'medical'), 'office-card')
     const medicalTarget = check(medicalCards[0]!, 'office-prop')

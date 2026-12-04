@@ -879,6 +879,16 @@ Themes change art and room labels only. A missing, malformed or hostile theme fa
 the bundled default with a visible notice, keeping every valid slot and Youth mark. There is
 no theme directory scan, repo-local theme setting or request-driven file read.
 
+The board draws one open-plan, twelve-column floor: the Dressing room is the west band,
+Presidency is central/rear, Medical is the east band and the Youth academy is the front
+strip. A colour-keyed legend sits directly above the floor and wraps from four to two to one
+columns; theme labels appear there only after the atlas has decoded. Crowded Dressing-room
+claims extend the floor with complete rows, and the non-Dressing cells of each added row are
+a neutral CSS walkway, so the plane stays rectangular without pretending those cells belong
+to another room. The floor scales at 1.5x (96px tiles and sprite frames) and scrolls inside
+its own viewport when it is taller or wider than the window; the page itself does not scroll
+sideways for up to eight claims at 1280px.
+
 The listener binds to `127.0.0.1` and prints one tokenized URL; the token then stays in an
 HttpOnly cookie. `--port <n>` works as it does for the single-repo dashboard (`0`, the
 default, asks the OS for a free port). A bind failure such as `EADDRINUSE` exits 1 with the

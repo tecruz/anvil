@@ -124,6 +124,14 @@ describe('Office contrast', () => {
       assert.match(OFFICE_CSS, new RegExp(value, 'i'))
     }
   })
+
+  test('the legend text is the non-colour cue and meets the text threshold', () => {
+    const textRatio = contrast(OFFICE_PALETTE.text, OFFICE_PALETTE.panel)
+    assert.ok(textRatio >= 4.5, `legend text on panel is ${textRatio.toFixed(2)}:1, expected at least 4.5:1`)
+    // The swatch is decorative and aria-hidden, so its floor crop needs no contrast ratio;
+    // the outlined swatch still uses the tested 3:1 border colour.
+    assert.match(OFFICE_CSS, /\.office-legend-swatch\s*{[^}]*border:\s*1px solid var\(--office-border\)/s)
+  })
 })
 
 describe('Office scrolling and reflow', () => {
@@ -138,6 +146,19 @@ describe('Office scrolling and reflow', () => {
     assert.match(OFFICE_CSS, /\.office-card\s*{[^}]*scroll-margin:\s*[^;]+;/s)
     assert.match(OFFICE_CSS, /\.office-details\s*{[^}]*scroll-margin-top:\s*[^;]+;/s)
     assert.doesNotMatch(OFFICE_CSS, /(?:html|body)\s*{[^}]*width:\s*\d+px/s)
+  })
+
+  test('the legend sits above the floor, wraps 4 to 2 to 1 columns and never clips labels', () => {
+    assert.match(OFFICE_CSS, /\.office-legend\s*{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/s)
+    assert.match(OFFICE_CSS, /\.office-legend\s*{[^}]*background:\s*var\(--office-panel\)/s)
+    assert.match(OFFICE_CSS, /@media\s*\(max-width:\s*64rem\)\s*{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s)
+    assert.match(OFFICE_CSS, /@media\s*\(max-width:\s*40rem\)\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s)
+    assert.match(OFFICE_CSS, /\.office-legend-label\s*{[^}]*white-space:\s*normal;/s)
+    assert.match(OFFICE_CSS, /\.office-legend-label\s*{[^}]*overflow-wrap:\s*anywhere;/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-legend-(?:item|label)\s*{[^}]*overflow:\s*hidden;/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-legend-(?:item|label)\s*{[^}]*height:\s*\d+px;/s)
+    assert.match(OFFICE_CLIENT_SCRIPT, /office-legend/)
+    assert.doesNotMatch(OFFICE_CLIENT_SCRIPT, /office-zone-label/)
   })
 
   test('the floor stays one plane at narrow widths while the card rail and list reflow', () => {

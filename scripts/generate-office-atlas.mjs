@@ -45,6 +45,7 @@ const COLORS = {
   maroonDark: [92, 27, 41, 255],
   navy: [27, 42, 65, 255],
   navyLight: [58, 80, 112, 255],
+  navySoft: [70, 93, 126, 255],
   slate: [101, 113, 130, 255],
   slateLight: [160, 170, 184, 255],
   wood: [146, 94, 55, 255],
@@ -55,6 +56,9 @@ const COLORS = {
   amber: [222, 151, 47, 255],
   blue: [73, 121, 189, 255],
   violet: [123, 93, 181, 255],
+  tealSoft: [56, 170, 156, 255],
+  creamSoft: [232, 225, 204, 255],
+  maroonSoft: [151, 58, 76, 255],
 }
 
 const pixels = Buffer.alloc(SIZE * SIZE * 4)
@@ -109,30 +113,18 @@ function cellOrigin(col, row) {
   return { x: col * CELL, y: row * CELL }
 }
 
-/** A 64 by 32 isometric floor diamond with a room-specific inset pattern. */
-function drawFloor(col, row, base, edge, accent, pattern) {
+/**
+ * A 64 by 32 isometric floor diamond with a broad, low-contrast surface. Each room keeps a
+ * distinct palette but no busy repeated motif; the room is identified by its prop and the
+ * legend, not by texture.
+ */
+function drawFloor(col, row, base, edge, inset) {
   const { x, y } = cellOrigin(col, row)
   const cx = x + 32
   const cy = y + 32
-  diamond(cx, cy, 32, 16, COLORS.outline)
-  diamond(cx, cy, 31, 15, edge)
-  diamond(cx, cy, 28, 13, base)
-  diamond(cx, cy, 22, 9, accent)
-  line(cx - 20, cy, cx - 5, cy, edge)
-  line(cx + 5, cy, cx + 20, cy, edge)
-
-  if (pattern === 'board') {
-    rect(cx - 9, cy - 3, 4, 4, COLORS.gold)
-    rect(cx - 2, cy - 5, 4, 4, COLORS.cream)
-    rect(cx + 5, cy - 2, 4, 4, COLORS.goldDark)
-  } else if (pattern === 'lockers') {
-    for (let index = 0; index < 3; index++) rect(cx - 12 + index * 9, cy - 4, 6, 8, edge)
-  } else if (pattern === 'cross') {
-    rect(cx - 2, cy - 7, 5, 14, COLORS.cream)
-    rect(cx - 7, cy - 2, 15, 5, COLORS.cream)
-  } else if (pattern === 'cones') {
-    for (let index = 0; index < 3; index++) rect(cx - 11 + index * 10, cy - 3, 4, 4, COLORS.amber)
-  }
+  diamond(cx, cy, 32, 16, edge)
+  diamond(cx, cy, 31, 15, base)
+  diamond(cx, cy, 24, 11, inset)
 }
 
 function drawTaskBoard(col, row) {
@@ -301,11 +293,12 @@ function drawOrphanOverlay(col, row) {
 }
 
 function renderAtlas() {
-  // Floors first, in the four room cells of row 0.
-  drawFloor(0, 0, COLORS.navyLight, COLORS.navy, COLORS.gold, 'board')
-  drawFloor(1, 0, COLORS.teal, COLORS.tealDark, COLORS.tealLight, 'lockers')
-  drawFloor(2, 0, COLORS.cream, COLORS.slate, COLORS.maroonLight, 'cross')
-  drawFloor(3, 0, COLORS.maroon, COLORS.maroonDark, COLORS.gold, 'cones')
+  // Floors first, in the four room cells of row 0. Broad, distinct zone palettes with a
+  // single soft inset instead of per-tile motifs.
+  drawFloor(0, 0, COLORS.navyLight, COLORS.navy, COLORS.navySoft)
+  drawFloor(1, 0, COLORS.teal, COLORS.tealDark, COLORS.tealSoft)
+  drawFloor(2, 0, COLORS.cream, COLORS.slateLight, COLORS.creamSoft)
+  drawFloor(3, 0, COLORS.maroon, COLORS.maroonDark, COLORS.maroonSoft)
 
   // One distinctive prop per room, then shared furniture.
   drawTaskBoard(0, 1)
