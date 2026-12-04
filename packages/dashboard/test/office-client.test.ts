@@ -16,8 +16,10 @@ import {
   OFFICE_FALLBACK_NOTICE,
   OFFICE_FLOOR_COLUMNS,
   OFFICE_FLOOR_ROWS,
+  OFFICE_GEOMETRY,
   OFFICE_HOSTED_CI_LABEL,
   OFFICE_HTML,
+  OFFICE_MIN_FLOOR_WIDTH,
   OFFICE_PROP_PLACEMENTS,
   OFFICE_ROOM_FLOOR_SLOTS,
   OFFICE_ROOM_KEYS,
@@ -34,6 +36,7 @@ import {
   officeCardsForSlot,
   officeExtraRowsNeeded,
   officeFallbackState,
+  officeFloorGeometry,
   officeFloorRowRange,
   officeFloorRowsNeeded,
   officeImageStateAfter,
@@ -176,6 +179,7 @@ class OfficeDomElement {
   className = ''
   hidden = false
   disabled = false
+  scrollCalls: Array<{ block?: string; inline?: string; behavior?: string }> = []
   readonly tag: string
   private identifier = ''
   private readonly register: (id: string, element: OfficeDomElement) => void
@@ -211,6 +215,10 @@ class OfficeDomElement {
 
   replaceChildren(...children: OfficeDomElement[]): void {
     this.children = children
+  }
+
+  scrollIntoView(options?: { block?: string; inline?: string; behavior?: string }): void {
+    this.scrollCalls.push(options ?? {})
   }
 
   contains(candidate: OfficeDomElement): boolean {
@@ -320,6 +328,10 @@ function hasClass(element: OfficeDomElement, className: string): boolean {
 
 function withClass(root: OfficeDomElement, className: string): OfficeDomElement[] {
   return collect(root).filter((element) => hasClass(element, className))
+}
+
+function fire(element: OfficeDomElement, type: 'focus' | 'blur'): void {
+  for (const listener of element.listeners[type] ?? []) listener()
 }
 
 function detailsSection(dom: OfficeDom, key: string): OfficeDomElement {
@@ -471,8 +483,14 @@ describe('Office assets', () => {
 
   test('CSS positions every sprite from the atlas table and is built from the palette', () => {
     assert.match(OFFICE_CSS, /--office-cell: 64px/)
+    assert.match(OFFICE_CSS, /--office-scale: 1\.25/)
+    assert.match(OFFICE_CSS, /--office-tile-width: 80px/)
+    assert.match(OFFICE_CSS, /--office-tile-height: 40px/)
+    assert.match(OFFICE_CSS, /--office-sprite-size: 80px/)
+    assert.match(OFFICE_CSS, /--office-atlas-width: 640px/)
+    assert.match(OFFICE_CSS, /--office-atlas-height: 640px/)
     assert.match(OFFICE_CSS, /\.sprite-floor-presidency \{ background-position: -0px -0px; \}/)
-    assert.match(OFFICE_CSS, /\.sprite-agent-orphan-overlay \{ background-position: -192px -128px; \}/)
+    assert.match(OFFICE_CSS, /\.sprite-agent-orphan-overlay \{ background-position: -240px -160px; \}/)
     assert.match(OFFICE_CSS, /url\("\/assets\/office\.png"\)/)
   })
 
@@ -494,13 +512,18 @@ describe('Office assets', () => {
       assert.ok(floorSlot)
       assert.match(OFFICE_CSS, new RegExp(`\\.${officeTileClass(key)} \\{ background-position: -\\d+px -\\d+px; \\}`))
       for (const prop of OFFICE_ZONE_PROP_SLOTS[key]) {
-        assert.match(OFFICE_CSS, new RegExp(`\\.${officePropClass(key, prop)} \\{ left: \\d+px; top: \\d+px; \\}`))
+        assert.match(OFFICE_CSS, new RegExp(`\\.${officePropClass(key, prop)} \\{ left: -?\\d+px; top: -?\\d+px; \\}`))
       }
       assert.match(
         OFFICE_CSS,
-        new RegExp(`\\.office-zone-label-${officeKebab(key)} \\{ left: \\d+px; top: \\d+px; \\}`),
+        new RegExp(
+          `\\.office-zone-label-${officeKebab(key)} \\{ left: -?\\d+px; top: -?\\d+px; width: \\d+px; min-height: \\d+px; \\}`,
+        ),
       )
     }
+    const floorWidth = Number(/--office-floor-width: (\d+)px/.exec(OFFICE_CSS)?.[1])
+    assert.ok(floorWidth >= OFFICE_MIN_FLOOR_WIDTH, `floor width ${floorWidth} must be at least 1200`)
+    assert.ok(OFFICE_GEOMETRY.tileWidth === 80 && OFFICE_GEOMETRY.tileHeight === 40)
     assert.match(OFFICE_CSS, /\.office-floor-row-odd\s*{[^}]*transform:/s)
     assert.doesNotMatch(OFFICE_CSS, /office-agent-pos-|office-agent-flow|office-agent-overflow/)
   })
@@ -757,13 +780,11 @@ describe('Office isometric scene', () => {
       ])
       const dom = await renderOfficeClient({ imageOk: true, snapshot: data })
       const plane = floorPlane(dom)
-      const extra = officeExtraRowsNeeded('dressingRoom', count)
+      const geometry = officeFloorGeometry({ dressingRoom: count })
+      const extra = geometry.extraRows.dressingRoom
       assert.ok(extra > 0, `${count} claims must add Dressing-room rows`)
-      assert.equal(
-        withClass(plane, 'office-floor-row').length,
-        officeFloorRowsNeeded({ dressingRoom: count }),
-        `${count} rows`,
-      )
+      assert.equal(geometry.agents.length, count, `${count} placed agents`)
+      assert.equal(withClass(plane, 'office-floor-row').length, geometry.rows, `${count} rows`)
       assert.equal(withClass(plane, 'office-agent').length, count, `${count} sprites`)
       assert.equal(withClass(plane, 'office-agent-overlay').length, 1, `${count} orphan overlay`)
       assert.equal(withClass(detailsSection(dom, 'dressingRoom'), 'office-card').length, count, `${count} cards`)
@@ -823,6 +844,71 @@ describe('Office isometric scene', () => {
     for (const className of ['office-tile', 'office-prop', 'office-agent']) {
       for (const element of withClass(map, className)) assert.equal(element.attributes.get('aria-hidden'), 'true')
     }
+  })
+
+  test('row groups render back-to-front and tiles stay behind the props, sprites and labels in each row', async () => {
+    const dom = await renderOfficeClient({ imageOk: true })
+    const plane = floorPlane(dom)
+    const rows = withClass(plane, 'office-floor-row')
+    const rowNumbers = rows.map((row) => Number(/office-floor-row-(-?\d+)/.exec(row.className)?.[1]))
+    assert.deepEqual(
+      rowNumbers,
+      [...rowNumbers].sort((left, right) => left - right),
+    )
+    for (const row of rows) {
+      let sawNonTile = false
+      for (const child of row.children) {
+        if (hasClass(child, 'office-tile')) {
+          assert.equal(sawNonTile, false, 'a tile must not paint over a prop, sprite or label in the same row')
+        } else {
+          sawNonTile = true
+        }
+      }
+    }
+  })
+
+  test('card focus scrolls its matching sprite, prop or zone label into view and blur clears the highlight', async () => {
+    const dom = await renderOfficeClient({ imageOk: true })
+    const plane = floorPlane(dom)
+    const highlight = 'office-floor-highlight'
+
+    const check = (card: OfficeDomElement, className: string): OfficeDomElement => {
+      assert.equal(withClass(plane, highlight).length, 0, 'blur must clear the previous highlight')
+      fire(card, 'focus')
+      const marked = withClass(plane, highlight)
+      assert.equal(marked.length, 1, `${className} must be highlighted exactly once`)
+      const target = marked[0]!
+      assert.ok(hasClass(target, className), `expected ${className}, got ${target.className}`)
+      assert.equal(target.scrollCalls.length, 1, 'focus must call scrollIntoView once')
+      assert.equal(target.scrollCalls[0]?.block, 'nearest')
+      assert.equal(target.scrollCalls[0]?.inline, 'nearest')
+      assert.equal(target.scrollCalls[0]?.behavior, 'auto')
+      assert.notEqual(target.scrollCalls[0]?.behavior, 'smooth', 'reduced-motion users get instant scrolling')
+      fire(card, 'blur')
+      assert.equal(withClass(plane, highlight).length, 0, 'blur must remove the highlight')
+      return target
+    }
+
+    const presidencyCards = withClass(detailsSection(dom, 'presidency'), 'office-card')
+    const presidencyTarget = check(presidencyCards[0]!, 'office-prop')
+    assert.ok(hasClass(presidencyTarget, 'sprite-presidency-task-board'))
+
+    const dressingCards = withClass(detailsSection(dom, 'dressingRoom'), 'office-card')
+    const claimCard = dressingCards.find((card) => (card.attributes.get('aria-label') ?? '').includes('alive-claim'))
+    assert.ok(claimCard)
+    const claimTarget = check(claimCard, 'office-agent')
+    assert.ok(hasClass(claimTarget, 'sprite-agent-alive'))
+
+    const unavailableCard = dressingCards.find((card) =>
+      (card.attributes.get('aria-label') ?? '').includes('crew status unavailable'),
+    )
+    assert.ok(unavailableCard)
+    const labelTarget = check(unavailableCard, 'office-zone-label')
+    assert.ok(hasClass(labelTarget, 'office-zone-label-dressing-room'))
+
+    const medicalCards = withClass(detailsSection(dom, 'medical'), 'office-card')
+    const medicalTarget = check(medicalCards[0]!, 'office-prop')
+    assert.ok(hasClass(medicalTarget, 'sprite-medical-cot'))
   })
 })
 

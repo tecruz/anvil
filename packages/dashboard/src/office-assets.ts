@@ -11,12 +11,11 @@ import {
   OFFICE_CLIENT_SCRIPT,
   OFFICE_FLOOR_COLUMNS,
   OFFICE_FLOOR_ROWS,
-  OFFICE_PROP_PLACEMENTS,
+  OFFICE_GEOMETRY,
   OFFICE_ROOM_FLOOR_SLOTS,
   OFFICE_ROOM_KEYS,
-  OFFICE_ZONE_LABEL_CELLS,
-  OFFICE_ZONE_PROP_SLOTS,
   type OfficeRoomKey,
+  officeFloorGeometry,
   officeKebab,
   officePropClass,
   officeSpriteClass,
@@ -29,7 +28,6 @@ import {
   OFFICE_ATLAS_ROWS,
   OFFICE_ATLAS_SLOTS,
   OFFICE_ATLAS_TILE_HEIGHT,
-  OFFICE_ATLAS_TILE_WIDTH,
 } from './theme.ts'
 
 /**
@@ -50,37 +48,36 @@ export const OFFICE_PALETTE = Object.freeze({
   border: '#767676',
 })
 
+/**
+ * The same pure geometry the scene renders from. Combining it here keeps the generated
+ * stylesheet and the DOM in lockstep; no hand-written coordinate can drift from the tests.
+ */
+const CSS_GEOMETRY = officeFloorGeometry()
+
 function spriteRules(): string {
   return Object.entries(OFFICE_ATLAS_SLOTS)
     .map(([name, slot]) => {
-      const x = slot.col * OFFICE_ATLAS_CELL_SIZE
-      const y = slot.row * OFFICE_ATLAS_CELL_SIZE
+      const x = slot.col * OFFICE_ATLAS_CELL_SIZE * OFFICE_GEOMETRY.scale
+      const y = slot.row * OFFICE_ATLAS_CELL_SIZE * OFFICE_GEOMETRY.scale
       return `.${officeSpriteClass(name)} { background-position: -${String(x)}px -${String(y)}px; }`
     })
     .join('\n')
 }
 
-/**
- * Shared isometric geometry. Rows flow vertically in the DOM; a row's stagger and its
- * cells' horizontal positions are generated CSS classes. No element carries coordinates.
- */
-const FLOOR_ROW_STEP = OFFICE_ATLAS_TILE_HEIGHT / 2
-const FLOOR_STAGGER = OFFICE_ATLAS_TILE_WIDTH / 2
-const FLOOR_WIDTH = OFFICE_FLOOR_COLUMNS * OFFICE_ATLAS_TILE_WIDTH + FLOOR_STAGGER
-
-function floorLeft(row: number, col: number): number {
-  return col * OFFICE_ATLAS_TILE_WIDTH + Math.abs(row % 2) * FLOOR_STAGGER
+function rowLocalLeft(row: number, x: number): number {
+  return x - Math.abs(row % 2) * OFFICE_GEOMETRY.stagger
 }
 
-function floorTop(row: number): number {
-  return row * FLOOR_ROW_STEP
+function rowLocalTop(row: number, y: number): number {
+  return y - row * OFFICE_GEOMETRY.rowStep
 }
 
 function floorTileSpriteRules(): string {
+  const tileOffset = Math.round((OFFICE_ATLAS_CELL_SIZE - OFFICE_ATLAS_TILE_HEIGHT) / 2)
   return OFFICE_ROOM_KEYS.map((room: OfficeRoomKey) => {
     const slot = OFFICE_ATLAS_SLOTS[OFFICE_ROOM_FLOOR_SLOTS[room]]
-    const x = slot.col * OFFICE_ATLAS_CELL_SIZE
-    const y = slot.row * OFFICE_ATLAS_CELL_SIZE + Math.round((OFFICE_ATLAS_CELL_SIZE - OFFICE_ATLAS_TILE_HEIGHT) / 2)
+    const x = slot.col * OFFICE_ATLAS_CELL_SIZE * OFFICE_GEOMETRY.scale
+    const y = (slot.row * OFFICE_ATLAS_CELL_SIZE + tileOffset) * OFFICE_GEOMETRY.scale
     return `.${officeTileClass(room)} { background-position: -${String(x)}px -${String(y)}px; }`
   }).join('\n')
 }
@@ -89,7 +86,7 @@ function floorTileSpriteRules(): string {
 function columnRules(): string {
   const rules: string[] = []
   for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
-    rules.push(`.office-col-${col} { left: ${String(col * OFFICE_ATLAS_TILE_WIDTH)}px; }`)
+    rules.push(`.office-col-${col} { left: ${String(col * OFFICE_GEOMETRY.tileWidth)}px; }`)
   }
   return rules.join('\n')
 }
@@ -100,35 +97,42 @@ function cellRules(): string {
   for (let row = 0; row < OFFICE_FLOOR_ROWS; row += 1) {
     for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
       if (officeZoneOfTile(row, col) === null) continue
-      rules.push(`.office-cell-r${row}-c${col} { left: ${String(col * OFFICE_ATLAS_TILE_WIDTH)}px; }`)
+      rules.push(`.office-cell-r${row}-c${col} { left: ${String(col * OFFICE_GEOMETRY.tileWidth)}px; }`)
     }
   }
   return rules.join('\n')
 }
 
 function propRules(): string {
-  const rules: string[] = []
-  for (const room of OFFICE_ROOM_KEYS) {
-    for (const prop of OFFICE_ZONE_PROP_SLOTS[room]) {
-      const placement = OFFICE_PROP_PLACEMENTS[prop]
-      if (placement === undefined) continue
-      rules.push(
-        `.${officePropClass(room, prop)} { left: ${String(floorLeft(placement.row, placement.col))}px; top: ${String(floorTop(placement.row))}px; }`,
-      )
-    }
-  }
-  return rules.join('\n')
+  return CSS_GEOMETRY.props
+    .map((prop) => {
+      const left = rowLocalLeft(prop.anchor.row, prop.x)
+      const top = rowLocalTop(prop.anchor.row, prop.y)
+      return `.${officePropClass(prop.room, prop.slot)} { left: ${String(left)}px; top: ${String(top)}px; }`
+    })
+    .join('\n')
 }
 
 function zoneLabelRules(): string {
-  return OFFICE_ROOM_KEYS.map((room: OfficeRoomKey) => {
-    const cell = OFFICE_ZONE_LABEL_CELLS[room]
-    return `.office-zone-label-${officeKebab(room)} { left: ${String(floorLeft(cell.row, cell.col))}px; top: ${String(floorTop(cell.row))}px; }`
-  }).join('\n')
+  return CSS_GEOMETRY.labels
+    .map((label) => {
+      const left = rowLocalLeft(label.anchor.row, label.x)
+      const top = rowLocalTop(label.anchor.row, label.y)
+      return `.office-zone-label-${officeKebab(label.room)} { left: ${String(left)}px; top: ${String(top)}px; width: ${String(label.width)}px; min-height: ${String(label.height)}px; }`
+    })
+    .join('\n')
 }
 
-const atlasWidth = OFFICE_ATLAS_COLUMNS * OFFICE_ATLAS_CELL_SIZE
-const atlasHeight = OFFICE_ATLAS_ROWS * OFFICE_ATLAS_CELL_SIZE
+const atlasWidth = OFFICE_ATLAS_COLUMNS * OFFICE_ATLAS_CELL_SIZE * OFFICE_GEOMETRY.scale
+const atlasHeight = OFFICE_ATLAS_ROWS * OFFICE_ATLAS_CELL_SIZE * OFFICE_GEOMETRY.scale
+const floorPadTop = OFFICE_GEOMETRY.gutter + OFFICE_GEOMETRY.spriteSize / 2
+const labelOverflow = Math.max(
+  0,
+  ...CSS_GEOMETRY.labels.map(
+    (label) => rowLocalTop(label.anchor.row, label.y) + label.height - OFFICE_GEOMETRY.rowStep,
+  ),
+)
+const floorPadBottom = OFFICE_GEOMETRY.gutter + labelOverflow
 
 export const OFFICE_HTML = `<!doctype html>
 <html lang="en">
@@ -187,11 +191,18 @@ export const OFFICE_CSS = `:root {
   --office-unknown: ${OFFICE_PALETTE.unknown};
   --office-border: ${OFFICE_PALETTE.border};
   --office-cell: ${String(OFFICE_ATLAS_CELL_SIZE)}px;
-  --office-tile-width: ${String(OFFICE_ATLAS_TILE_WIDTH)}px;
-  --office-tile-height: ${String(OFFICE_ATLAS_TILE_HEIGHT)}px;
+  --office-scale: ${String(OFFICE_GEOMETRY.scale)};
+  --office-tile-width: ${String(OFFICE_GEOMETRY.tileWidth)}px;
+  --office-tile-height: ${String(OFFICE_GEOMETRY.tileHeight)}px;
+  --office-sprite-size: ${String(OFFICE_GEOMETRY.spriteSize)}px;
+  --office-row-step: ${String(OFFICE_GEOMETRY.rowStep)}px;
+  --office-stagger: ${String(OFFICE_GEOMETRY.stagger)}px;
+  --office-gutter: ${String(OFFICE_GEOMETRY.gutter)}px;
+  --office-floor-pad-top: ${String(floorPadTop)}px;
+  --office-floor-pad-bottom: ${String(floorPadBottom)}px;
   --office-atlas-width: ${String(atlasWidth)}px;
   --office-atlas-height: ${String(atlasHeight)}px;
-  --office-floor-width: ${String(FLOOR_WIDTH)}px;
+  --office-floor-width: ${String(CSS_GEOMETRY.width)}px;
   font-family: system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
@@ -259,21 +270,22 @@ main { max-width: 70rem; margin: 0 auto; min-width: 0; }
   overflow: auto;
   overscroll-behavior: contain;
   background: var(--office-panel);
-  border: 1px solid var(--office-border);
-  border-radius: 0.5rem;
-  padding: 0.75rem;
+  border: 2px solid var(--office-border);
+  border-radius: 0.65rem;
+  box-shadow: 0 12px 28px rgba(28, 28, 28, 0.16), 0 2px 6px rgba(28, 28, 28, 0.1);
+  padding: 0;
 }
 .office-floor-plane {
   position: relative;
   width: var(--office-floor-width);
-  padding-bottom: 2rem;
+  padding: var(--office-floor-pad-top) var(--office-gutter) var(--office-floor-pad-bottom);
 }
 .office-floor-row {
   position: relative;
-  height: calc(var(--office-tile-height) / 2);
+  height: var(--office-row-step);
 }
 .office-floor-row-odd {
-  transform: translateX(calc(var(--office-tile-width) / 2));
+  transform: translateX(var(--office-stagger));
 }
 .office-tile,
 .office-prop,
@@ -297,36 +309,50 @@ main { max-width: 70rem; margin: 0 auto; min-width: 0; }
 }
 .office-prop {
   position: absolute;
-  width: var(--office-cell);
-  height: var(--office-cell);
+  width: var(--office-sprite-size);
+  height: var(--office-sprite-size);
   z-index: 2;
   pointer-events: none;
 }
 .office-agent {
   position: absolute;
-  top: calc(var(--office-cell) / -2);
-  width: var(--office-cell);
-  height: var(--office-cell);
+  top: calc(var(--office-sprite-size) / -2);
+  width: var(--office-sprite-size);
+  height: var(--office-sprite-size);
   z-index: 3;
   pointer-events: none;
 }
 .office-agent-overlay {
   position: absolute;
   inset: 0;
-  width: var(--office-cell);
-  height: var(--office-cell);
+  width: var(--office-sprite-size);
+  height: var(--office-sprite-size);
 }
 .office-zone-label {
   position: absolute;
   z-index: 4;
+  display: flex;
+  align-items: center;
   background: var(--office-panel);
   color: var(--office-text);
   border: 1px solid var(--office-border);
-  border-radius: 0.35rem;
-  padding: 0.2rem 0.4rem;
+  border-left-width: 4px;
+  border-radius: 0.45rem;
+  padding: 0.25rem 0.45rem;
   font-size: 0.8rem;
   font-weight: 600;
-  white-space: nowrap;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-shadow: 0 2px 6px rgba(28, 28, 28, 0.14);
+}
+.office-zone-label-presidency { border-left-color: var(--office-accent); }
+.office-zone-label-dressing-room { border-left-color: var(--office-warning); }
+.office-zone-label-medical { border-left-color: var(--office-danger); }
+.office-zone-label-youth-academy { border-left-color: var(--office-success); }
+.office-floor-highlight {
+  outline: 3px dashed var(--office-focus);
+  outline-offset: 3px;
 }
 .office-details-rail {
   display: grid;
