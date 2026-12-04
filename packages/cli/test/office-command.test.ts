@@ -267,14 +267,18 @@ async function assertPortClosed(port: number): Promise<void> {
   })
 }
 
-async function officeSession(url: string): Promise<{ cookie: string; snapshot: OfficeSnapshot }> {
+interface OfficeSnapshotBody extends OfficeSnapshot {
+  presentation: { themeId: string | null; name: string | null; labels: Record<string, string>; notices: string[] }
+}
+
+async function officeSession(url: string): Promise<{ cookie: string; snapshot: OfficeSnapshotBody }> {
   const boot = await fetch(url, { redirect: 'manual' })
   assert.equal(boot.status, 302, await boot.clone().text())
   const cookie = (boot.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
   assert.notEqual(cookie, '')
   const response = await fetch(new URL('/api/snapshot', url), { headers: { cookie } })
   assert.equal(response.status, 200, await response.clone().text())
-  return { cookie, snapshot: (await response.json()) as OfficeSnapshot }
+  return { cookie, snapshot: (await response.json()) as OfficeSnapshotBody }
 }
 
 function slotByName(snapshot: OfficeSnapshot, name: string) {
@@ -763,6 +767,12 @@ describe('Office config and theme selection', () => {
       assert.equal(flag.theme.name, 'Flag theme')
       assert.deepEqual(flag.config.youthAcademy, ['anvil'])
       assert.equal(slotByName(flag.snapshot, 'anvil').status, 'validated')
+
+      // The exported snapshot and the UI presentation must name the same selected theme,
+      // never the overridden office.json value.
+      const body = (await officeSession(flag.server.url)).snapshot
+      assert.equal(body.themeId, 'flag-theme')
+      assert.equal(body.presentation.themeId, 'flag-theme')
     } finally {
       await flag.close()
     }
@@ -781,6 +791,12 @@ describe('Office config and theme selection', () => {
       assert.match(rejected.theme.notices.join(' '), /using the default theme/)
       assert.deepEqual(rejected.config.youthAcademy, ['anvil'])
       assert.equal(slotByName(rejected.snapshot, 'anvil').status, 'validated')
+
+      // A rejected override falls back to the default everywhere; the old file theme id
+      // must not survive at the snapshot top level.
+      const body = (await officeSession(rejected.server.url)).snapshot
+      assert.equal(body.themeId, null)
+      assert.equal(body.presentation.themeId, null)
     } finally {
       await rejected.close()
     }

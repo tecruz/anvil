@@ -83,7 +83,6 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
     ...read.config,
     slots: { ...read.config.slots, ...(options.slots ?? {}) },
   }
-  const effectiveRead: OfficeConfigRead = { ...read, config }
 
   const themeId = options.themeId ?? config.themeId
   const theme = loadOfficeTheme({
@@ -91,6 +90,12 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
     themeId,
     defaultAtlas: options.atlas ?? bundledOfficeAtlas(),
   })
+
+  // The snapshot and presentation fields must name the same effective theme, including a
+  // rejected override that falls back to the default. The loaded selection is the single
+  // source of truth, so the portfolio never re-applies the office.json id over it.
+  const effectiveConfig: OfficeConfig = { ...config, themeId: theme.themeId }
+  const effectiveRead: OfficeConfigRead = { ...read, config: effectiveConfig }
 
   const portfolio = createOfficePortfolio({
     configHome,
@@ -174,7 +179,7 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
 
   return {
     server,
-    config,
+    config: effectiveConfig,
     configFileState: effectiveRead.fileState,
     configNotices: [...effectiveRead.notices],
     theme,
