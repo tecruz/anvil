@@ -26,20 +26,30 @@ export const OFFICE_ROOM_LABELS: Readonly<Record<OfficeRoomKey, string>> = Objec
 })
 
 /**
- * The fixed isometric floor field shared by every room. The CSS generator in
- * `office-assets.ts` and the browser client both read these constants, so the number of
- * tiles and their position classes can never drift.
+ * The shared office floor footprint. It is one isometric plane, not four room cells:
+ * Presidency is the central/rear spine, the Dressing room is the west wing, Medical is
+ * the east wing, and the Youth academy is the front. Cells outside every zone are
+ * omitted, so the footprint is intentionally irregular and still connected.
  */
-export const OFFICE_FLOOR_COLUMNS = 6
-export const OFFICE_FLOOR_ROWS = 5
+export const OFFICE_FLOOR_COLUMNS = 14
+export const OFFICE_FLOOR_ROWS = 10
 
-/**
- * How many agents get an explicit, hand-placed CSS position. Agents after this count use
- * the CSS-grid flow fallback, which keeps the staggered look for any number of agents.
- */
-export const OFFICE_AGENT_POSITION_COUNT = 20
+export interface OfficeZoneBounds {
+  readonly rowStart: number
+  readonly rowEnd: number
+  readonly colStart: number
+  readonly colEnd: number
+}
 
-/** The floor sprite each room uses; the first four floor slots in `OFFICE_ATLAS_SLOTS`. */
+/** The non-overlapping base rectangles that make up the one connected floor. */
+export const OFFICE_ZONE_BOUNDS = Object.freeze({
+  presidency: { rowStart: 0, rowEnd: 6, colStart: 4, colEnd: 9 },
+  dressingRoom: { rowStart: 3, rowEnd: 9, colStart: 0, colEnd: 3 },
+  medical: { rowStart: 3, rowEnd: 9, colStart: 10, colEnd: 13 },
+  youthAcademy: { rowStart: 7, rowEnd: 9, colStart: 4, colEnd: 9 },
+}) satisfies Record<OfficeRoomKey, OfficeZoneBounds>
+
+/** The floor sprite each zone uses; the first four floor slots in `OFFICE_ATLAS_SLOTS`. */
 export const OFFICE_ROOM_FLOOR_SLOTS = {
   presidency: 'floorPresidency',
   dressingRoom: 'floorDressingRoom',
@@ -47,13 +57,43 @@ export const OFFICE_ROOM_FLOOR_SLOTS = {
   youthAcademy: 'floorYouthAcademy',
 } as const satisfies Record<OfficeRoomKey, string>
 
-/** The fixed props standing in each room. The desk and chair are shared by every room. */
-export const OFFICE_ROOM_PROP_SLOTS = {
+/**
+ * Exactly one shared desk and chair, standing in the Presidency hub; every other zone
+ * keeps only its own distinctive prop.
+ */
+export const OFFICE_ZONE_PROP_SLOTS = {
   presidency: ['presidencyTaskBoard', 'sharedDesk', 'sharedChair'],
-  dressingRoom: ['dressingRoomLockers', 'sharedDesk', 'sharedChair'],
-  medical: ['medicalCot', 'sharedDesk', 'sharedChair'],
-  youthAcademy: ['youthAcademyCones', 'sharedDesk', 'sharedChair'],
+  dressingRoom: ['dressingRoomLockers'],
+  medical: ['medicalCot'],
+  youthAcademy: ['youthAcademyCones'],
 } as const satisfies Record<OfficeRoomKey, readonly string[]>
+
+/** Kept as the room-keyed name for callers that still read the prop table. */
+export const OFFICE_ROOM_PROP_SLOTS = OFFICE_ZONE_PROP_SLOTS
+
+export interface OfficePropPlacement {
+  readonly room: OfficeRoomKey
+  readonly row: number
+  readonly col: number
+}
+
+/** One fixed floor cell for each prop on the shared plane. */
+export const OFFICE_PROP_PLACEMENTS: Readonly<Record<string, OfficePropPlacement>> = Object.freeze({
+  presidencyTaskBoard: { room: 'presidency', row: 1, col: 5 },
+  sharedDesk: { room: 'presidency', row: 3, col: 6 },
+  sharedChair: { room: 'presidency', row: 4, col: 7 },
+  dressingRoomLockers: { room: 'dressingRoom', row: 4, col: 1 },
+  medicalCot: { room: 'medical', row: 4, col: 11 },
+  youthAcademyCones: { room: 'youthAcademy', row: 8, col: 6 },
+})
+
+/** The cell where a zone's always-visible floor label sits. */
+export const OFFICE_ZONE_LABEL_CELLS = Object.freeze({
+  presidency: { row: 0, col: 5 },
+  dressingRoom: { row: 3, col: 1 },
+  medical: { row: 3, col: 11 },
+  youthAcademy: { row: 7, col: 6 },
+}) satisfies Record<OfficeRoomKey, { row: number; col: number }>
 
 export const OFFICE_HOSTED_CI_LABEL = 'Hosted CI not checked'
 
@@ -183,22 +223,153 @@ export function officeSpriteClass(slotName: string): string {
   return `sprite-${officeKebab(slotName)}`
 }
 
-/** The generated crop for a room's 64 by 32 floor-diamond tile. */
+/** The generated crop for a zone's 64 by 32 floor-diamond tile. */
 export function officeTileClass(room: OfficeRoomKey): string {
   return `office-tile-${officeKebab(OFFICE_ROOM_FLOOR_SLOTS[room])}`
 }
 
-/** The generated isometric placement for one fixed prop in one room. */
+/** The generated isometric placement for one fixed prop in one zone. */
 export function officePropClass(room: OfficeRoomKey, slotName: string): string {
   return `office-prop-${officeKebab(room)}-${officeKebab(slotName)}`
 }
 
+export interface OfficeCell {
+  readonly row: number
+  readonly col: number
+}
+
+/** The base zone that owns one floor cell, or null where the irregular footprint is omitted. */
+export function officeZoneOfTile(row: number, col: number): OfficeRoomKey | null {
+  for (const key of OFFICE_ROOM_KEYS) {
+    const bounds = OFFICE_ZONE_BOUNDS[key]
+    if (row >= bounds.rowStart && row <= bounds.rowEnd && col >= bounds.colStart && col <= bounds.colEnd) {
+      return key
+    }
+  }
+  return null
+}
+
+export function officeZoneWidth(zone: OfficeRoomKey): number {
+  const bounds = OFFICE_ZONE_BOUNDS[zone]
+  return bounds.colEnd - bounds.colStart + 1
+}
+
+/** Cells occupied by a zone's fixed props, so agent sprites never stand on the furniture. */
+export function officeZoneReservedCells(zone: OfficeRoomKey): string[] {
+  const reserved: string[] = []
+  for (const prop of OFFICE_ZONE_PROP_SLOTS[zone]) {
+    const placement = OFFICE_PROP_PLACEMENTS[prop]
+    if (placement !== undefined) reserved.push(`${String(placement.row)}:${String(placement.col)}`)
+  }
+  return reserved
+}
+
+/** Every base cell in a zone that is not reserved for furniture, in reading order. */
+export function officeZoneBaseCells(zone: OfficeRoomKey): OfficeCell[] {
+  const bounds = OFFICE_ZONE_BOUNDS[zone]
+  const reserved = officeZoneReservedCells(zone)
+  const cells: OfficeCell[] = []
+  for (let row = bounds.rowStart; row <= bounds.rowEnd; row += 1) {
+    for (let col = bounds.colStart; col <= bounds.colEnd; col += 1) {
+      if (!reserved.includes(`${String(row)}:${String(col)}`)) cells.push({ row, col })
+    }
+  }
+  return cells
+}
+
+export function officeZoneCapacity(zone: OfficeRoomKey): number {
+  return officeZoneBaseCells(zone).length
+}
+
 /**
- * Explicit placement for the first N agents; every later agent flows through the staggered
- * CSS-grid fallback instead of being removed or capped.
+ * The Presidency spine grows toward the rear (above the base footprint); the wings and
+ * the front academy grow toward the viewer. This keeps the shared columns from overlapping
+ * when more than one zone is crowded.
  */
-export function officeAgentPositionClass(index: number): string {
-  return index < OFFICE_AGENT_POSITION_COUNT ? `office-agent-pos-${index}` : 'office-agent-flow'
+export function officeZoneGrowsRear(zone: OfficeRoomKey): boolean {
+  return zone === 'presidency'
+}
+
+export function officeExtraRow(zone: OfficeRoomKey, extraIndex: number): number {
+  return officeZoneGrowsRear(zone) ? -1 - extraIndex : OFFICE_FLOOR_ROWS + extraIndex
+}
+
+/**
+ * Extra floor rows a zone needs so every item in it gets a cell. Extra rows are appended
+ * beyond that zone's own area; no other zone's base cells move.
+ */
+export function officeExtraRowsNeeded(zone: OfficeRoomKey, itemCount: number): number {
+  const count = Math.max(0, Math.floor(itemCount))
+  const capacity = officeZoneCapacity(zone)
+  if (count <= capacity) return 0
+  return Math.ceil((count - capacity) / officeZoneWidth(zone))
+}
+
+/** Every cell a zone uses for a number of items: base cells first, then extra rows. */
+export function officeZonePlacements(zone: OfficeRoomKey, itemCount: number): OfficeCell[] {
+  const count = Math.max(0, Math.floor(itemCount))
+  const cells = officeZoneBaseCells(zone).slice(0, count)
+  if (cells.length >= count) return cells
+  const bounds = OFFICE_ZONE_BOUNDS[zone]
+  let extraIndex = 0
+  while (cells.length < count) {
+    const row = officeExtraRow(zone, extraIndex)
+    for (let col = bounds.colStart; col <= bounds.colEnd && cells.length < count; col += 1) {
+      cells.push({ row, col })
+    }
+    extraIndex += 1
+  }
+  return cells
+}
+
+export interface OfficeFloorRowRange {
+  readonly firstRow: number
+  readonly lastRow: number
+}
+
+/** The logical row range to render: rear extra rows first, then the base and front rows. */
+export function officeFloorRowRange(counts: Partial<Record<OfficeRoomKey, number>>): OfficeFloorRowRange {
+  let rear = 0
+  let front = 0
+  for (const key of OFFICE_ROOM_KEYS) {
+    const extra = officeExtraRowsNeeded(key, counts[key] ?? 0)
+    if (officeZoneGrowsRear(key)) rear = Math.max(rear, extra)
+    else front = Math.max(front, extra)
+  }
+  return { firstRow: -rear, lastRow: OFFICE_FLOOR_ROWS - 1 + front }
+}
+
+/** The total number of logical rows the one floor renderer must emit. */
+export function officeFloorRowsNeeded(counts: Partial<Record<OfficeRoomKey, number>>): number {
+  const range = officeFloorRowRange(counts)
+  return range.lastRow - range.firstRow + 1
+}
+
+/**
+ * Which zones have tiles on a logical row. Base rows follow the shared footprint; rows
+ * beyond it are the extra rows each crowded zone appended for itself.
+ */
+export function officeZonesOnRow(row: number, extraRows: Partial<Record<OfficeRoomKey, number>>): OfficeRoomKey[] {
+  const zones: OfficeRoomKey[] = []
+  if (row < 0) {
+    const extraIndex = -1 - row
+    for (const key of OFFICE_ROOM_KEYS) {
+      if (officeZoneGrowsRear(key) && (extraRows[key] ?? 0) > extraIndex) zones.push(key)
+    }
+    return zones
+  }
+  if (row < OFFICE_FLOOR_ROWS) {
+    for (const key of OFFICE_ROOM_KEYS) {
+      const bounds = OFFICE_ZONE_BOUNDS[key]
+      if (row >= bounds.rowStart && row <= bounds.rowEnd) zones.push(key)
+    }
+    return zones
+  }
+  const extraIndex = row - OFFICE_FLOOR_ROWS
+  for (const key of OFFICE_ROOM_KEYS) {
+    if (!officeZoneGrowsRear(key) && (extraRows[key] ?? 0) > extraIndex) zones.push(key)
+  }
+  return zones
 }
 
 function officeGrade(slot: OfficeSnapshotSlot): string | null {
@@ -790,7 +961,18 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officeSpriteClass,
   officeTileClass,
   officePropClass,
-  officeAgentPositionClass,
+  officeZoneOfTile,
+  officeZoneWidth,
+  officeZoneReservedCells,
+  officeZoneBaseCells,
+  officeZoneCapacity,
+  officeZoneGrowsRear,
+  officeExtraRow,
+  officeExtraRowsNeeded,
+  officeZonePlacements,
+  officeFloorRowRange,
+  officeFloorRowsNeeded,
+  officeZonesOnRow,
   officeGrade,
   officeDegraded,
   officeGradeLine,
@@ -860,44 +1042,72 @@ function startOfficeClient(): void {
     const target = document.getElementById('office-rooms')
     if (target === null) return
     target.replaceChildren()
+
+    // One plane for the whole office. Rows flow vertically; each row is staggered by a
+    // CSS class, so extra rows need no new per-element geometry.
+    const counts: Partial<Record<OfficeRoomKey, number>> = {}
+    const extraRows: Record<OfficeRoomKey, number> = {
+      presidency: 0,
+      dressingRoom: 0,
+      medical: 0,
+      youthAcademy: 0,
+    }
+    const placements: Record<OfficeRoomKey, OfficeCell[]> = {
+      presidency: [],
+      dressingRoom: [],
+      medical: [],
+      youthAcademy: [],
+    }
     for (const room of view.rooms) {
-      const section = make('section', `office-room office-room-${room.key}`)
-      section.id = `room-${room.key}`
-      const headingId = `room-${room.key}-heading`
-      section.setAttribute('aria-labelledby', headingId)
-      const heading = make('h2', 'office-room-heading', room.visualLabel)
-      heading.id = headingId
-      section.appendChild(heading)
+      counts[room.key] = room.items.length
+      extraRows[room.key] = officeExtraRowsNeeded(room.key, room.items.length)
+      placements[room.key] = officeZonePlacements(room.key, room.items.length)
+    }
 
-      const scroll = make('div', 'office-room-scroll')
-      scroll.setAttribute('tabindex', '-1')
-
-      // The floor is a field of the room's 64 by 32 isometric tiles. Every position and
-      // atlas crop is a generated CSS class; the DOM carries no coordinates itself.
-      const plane = make('div', 'office-scene-plane')
-      const floor = make('div', 'office-floor-plane')
-      floor.setAttribute('aria-hidden', 'true')
-      for (let row = 0; row < OFFICE_FLOOR_ROWS; row += 1) {
-        for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
-          const tile = make('span', `office-tile office-tile-r${row}-c${col} ${officeTileClass(room.key)}`)
+    const viewport = make('div', 'office-floor-viewport')
+    const plane = make('div', 'office-floor-plane')
+    const rows: Record<number, OfficeClientElement> = {}
+    const range = officeFloorRowRange(counts)
+    for (let row = range.firstRow; row <= range.lastRow; row += 1) {
+      const rowNode = make(
+        'div',
+        `office-floor-row office-floor-row-${row} office-floor-row-${Math.abs(row % 2) === 1 ? 'odd' : 'even'}`,
+      )
+      for (const zone of officeZonesOnRow(row, extraRows)) {
+        const bounds = OFFICE_ZONE_BOUNDS[zone]
+        for (let col = bounds.colStart; col <= bounds.colEnd; col += 1) {
+          const tile = make(
+            'span',
+            `office-tile office-cell-r${row}-c${col} office-col-${col} ${officeTileClass(zone)}`,
+          )
           tile.setAttribute('aria-hidden', 'true')
-          floor.appendChild(tile)
+          rowNode.appendChild(tile)
         }
       }
-      for (const prop of OFFICE_ROOM_PROP_SLOTS[room.key]) {
+      plane.appendChild(rowNode)
+      rows[row] = rowNode
+    }
+
+    for (const room of view.rooms) {
+      for (const prop of OFFICE_ZONE_PROP_SLOTS[room.key]) {
         const propNode = make('span', `office-prop ${officePropClass(room.key, prop)} ${officeSpriteClass(prop)}`)
         propNode.setAttribute('aria-hidden', 'true')
-        floor.appendChild(propNode)
+        plane.appendChild(propNode)
       }
+    }
 
-      let agentIndex = 0
-      let overflowCount = 0
-      const overflow = make('div', 'office-agent-overflow')
-      overflow.setAttribute('aria-hidden', 'true')
-      for (const item of room.items) {
-        if (item.liveness === null) continue
+    for (const room of view.rooms) {
+      const cells = placements[room.key]
+      for (let index = 0; index < room.items.length; index += 1) {
+        const item = room.items[index]
+        if (item === undefined || item.liveness === null) continue
+        const cell = cells[index]
+        if (cell === undefined) continue
         const sprite = officeLivenessSprite(item.liveness)
-        const agent = make('span', `office-agent ${officeAgentPositionClass(agentIndex)} ${officeSpriteClass(sprite)}`)
+        const agent = make(
+          'span',
+          `office-agent office-cell-r${cell.row}-c${cell.col} office-col-${cell.col} ${officeSpriteClass(sprite)}`,
+        )
         agent.setAttribute('aria-hidden', 'true')
         // The orphan marker is an independent overlay stacked on the same agent, never a
         // replacement sprite and never a separate tab stop.
@@ -906,16 +1116,27 @@ function startOfficeClient(): void {
           overlay.setAttribute('aria-hidden', 'true')
           agent.appendChild(overlay)
         }
-        if (agentIndex < OFFICE_AGENT_POSITION_COUNT) floor.appendChild(agent)
-        else {
-          overflow.appendChild(agent)
-          overflowCount += 1
-        }
-        agentIndex += 1
+        rows[cell.row]?.appendChild(agent)
       }
-      plane.appendChild(floor)
-      if (overflowCount > 0) plane.appendChild(overflow)
-      scroll.appendChild(plane)
+    }
+
+    for (const room of view.rooms) {
+      const label = make('span', `office-zone-label office-zone-label-${officeKebab(room.key)}`, room.visualLabel)
+      plane.appendChild(label)
+    }
+
+    viewport.appendChild(plane)
+    target.appendChild(viewport)
+
+    const rail = make('div', 'office-details-rail')
+    for (const room of view.rooms) {
+      const section = make('section', `office-details office-zone-cards office-zone-cards-${room.key}`)
+      section.id = `scene-room-${room.key}`
+      const headingId = `scene-room-${room.key}-heading`
+      section.setAttribute('aria-labelledby', headingId)
+      const heading = make('h2', 'office-details-heading', room.visualLabel)
+      heading.id = headingId
+      section.appendChild(heading)
 
       const plaques = make('div', 'office-plaques')
       if (room.items.length === 0) {
@@ -930,10 +1151,10 @@ function startOfficeClient(): void {
         for (const line of item.lines) card.appendChild(make('p', 'office-card-line', line))
         plaques.appendChild(card)
       }
-      scroll.appendChild(plaques)
-      section.appendChild(scroll)
-      target.appendChild(section)
+      section.appendChild(plaques)
+      rail.appendChild(section)
     }
+    target.appendChild(rail)
   }
 
   function renderList(view: OfficeViewModel): void {
@@ -1061,10 +1282,12 @@ const OFFICE_CLIENT_CONSTANTS = [
   `const OFFICE_ROOM_KEYS = ${JSON.stringify(OFFICE_ROOM_KEYS)};`,
   `const OFFICE_ROOM_LABELS = ${JSON.stringify(OFFICE_ROOM_LABELS)};`,
   `const OFFICE_ROOM_FLOOR_SLOTS = ${JSON.stringify(OFFICE_ROOM_FLOOR_SLOTS)};`,
-  `const OFFICE_ROOM_PROP_SLOTS = ${JSON.stringify(OFFICE_ROOM_PROP_SLOTS)};`,
+  `const OFFICE_ZONE_BOUNDS = ${JSON.stringify(OFFICE_ZONE_BOUNDS)};`,
+  `const OFFICE_ZONE_PROP_SLOTS = ${JSON.stringify(OFFICE_ZONE_PROP_SLOTS)};`,
+  `const OFFICE_PROP_PLACEMENTS = ${JSON.stringify(OFFICE_PROP_PLACEMENTS)};`,
+  `const OFFICE_ZONE_LABEL_CELLS = ${JSON.stringify(OFFICE_ZONE_LABEL_CELLS)};`,
   `const OFFICE_FLOOR_COLUMNS = ${JSON.stringify(OFFICE_FLOOR_COLUMNS)};`,
   `const OFFICE_FLOOR_ROWS = ${JSON.stringify(OFFICE_FLOOR_ROWS)};`,
-  `const OFFICE_AGENT_POSITION_COUNT = ${JSON.stringify(OFFICE_AGENT_POSITION_COUNT)};`,
   `const OFFICE_HOSTED_CI_LABEL = ${JSON.stringify(OFFICE_HOSTED_CI_LABEL)};`,
   `const OFFICE_FALLBACK_NOTICE = ${JSON.stringify(OFFICE_FALLBACK_NOTICE)};`,
 ]

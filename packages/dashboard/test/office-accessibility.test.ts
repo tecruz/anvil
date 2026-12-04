@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import {
   buildOfficeViewModel,
+  OFFICE_CLIENT_SCRIPT,
   OFFICE_CSS,
   OFFICE_HTML,
   OFFICE_PALETTE,
@@ -126,28 +127,26 @@ describe('Office contrast', () => {
 })
 
 describe('Office scrolling and reflow', () => {
-  test('rooms are a responsive two-column grid that collapses to one column', () => {
-    assert.match(OFFICE_CSS, /\.office-rooms\s*{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s)
+  test('one floor viewport scrolls locally with a bounded height and never hides overflow', () => {
+    assert.match(OFFICE_CSS, /\.office-floor-viewport\s*{[^}]*max-height:\s*[^;]+;/s)
+    assert.match(OFFICE_CSS, /\.office-floor-viewport\s*{[^}]*overflow:\s*auto;/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-floor-viewport\s*{[^}]*overflow:\s*hidden;/s)
+    assert.doesNotMatch(OFFICE_CSS, /overflow:\s*hidden/)
+    assert.match(OFFICE_CSS, /\.office-card\s*{[^}]*scroll-margin:\s*[^;]+;/s)
+    assert.match(OFFICE_CSS, /\.office-details\s*{[^}]*scroll-margin-top:\s*[^;]+;/s)
+    assert.doesNotMatch(OFFICE_CSS, /(?:html|body)\s*{[^}]*width:\s*\d+px/s)
+  })
+
+  test('the floor stays one plane at narrow widths while the card rail and list reflow', () => {
     assert.match(
       OFFICE_CSS,
-      /@media\s*\(max-width:\s*48rem\)\s*{[^}]*\.office-rooms\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s,
+      /@media\s*\(max-width:\s*48rem\)\s*{[^}]*\.office-details-rail\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s,
     )
-    assert.doesNotMatch(OFFICE_CSS, /body\s*{[^}]*width:\s*\d+px/s)
-  })
-
-  test('a dense room scrolls at a bounded height and focused cards scroll into view', () => {
-    assert.match(OFFICE_CSS, /\.office-room-scroll\s*{[^}]*max-height:\s*[^;]+;/s)
-    assert.match(OFFICE_CSS, /\.office-room-scroll\s*{[^}]*overflow:\s*auto;/s)
-    assert.doesNotMatch(OFFICE_CSS, /\.office-room-scroll\s*{[^}]*overflow:\s*hidden;/s)
-    assert.match(OFFICE_CSS, /\.office-card\s*{[^}]*scroll-margin:\s*[^;]+;/s)
-    assert.match(OFFICE_CSS, /\.office-room\s*{[^}]*scroll-margin-top:\s*[^;]+;/s)
-  })
-
-  test('the isometric floor scales inside the room instead of widening the page', () => {
-    assert.match(OFFICE_CSS, /\.office-scene-plane\s*{[^}]*min-width:\s*28rem;/s)
-    assert.match(OFFICE_CSS, /\.office-floor-plane\s*{[^}]*width:\s*28rem;/s)
-    assert.match(OFFICE_CSS, /\.office-floor-plane\s*{[^}]*height:\s*17rem;/s)
-    assert.doesNotMatch(OFFICE_CSS, /\.office-scene-plane\s*{[^}]*overflow:\s*hidden;/s)
+    assert.match(OFFICE_CSS, /\.office-floor-plane\s*{[^}]*width:\s*var\(--office-floor-width\)/s)
+    assert.match(OFFICE_CSS, /\.office-floor-row-odd\s*{[^}]*transform:/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-rooms\s*{/)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-room\s*{/)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-room-scroll\s*{/)
     assert.doesNotMatch(OFFICE_CSS, /(?:html|body)\s*{[^}]*width:\s*\d+px/s)
   })
 
@@ -172,6 +171,7 @@ describe('Office keyboard semantics', () => {
         ['youthAcademy', 'Youth academy'],
       ],
     )
+    assert.ok(OFFICE_HTML.indexOf('office-room-nav') < OFFICE_HTML.indexOf('id="office-scene"'))
   })
 
   test('every card is a named tab stop and every sprite is hidden from assistive technology', () => {
@@ -180,7 +180,9 @@ describe('Office keyboard semantics', () => {
       assert.ok(item.lines.length > 0)
     }
     assert.match(OFFICE_CSS, /\.office-card:focus-visible/)
-    // The serialized client sets this on each article; the sprites carry aria-hidden.
+    assert.match(OFFICE_CLIENT_SCRIPT, /setAttribute\('tabindex', '0'\)/)
+    assert.doesNotMatch(OFFICE_CLIENT_SCRIPT, /setAttribute\('tabindex', '[1-9]/)
+    assert.match(OFFICE_CLIENT_SCRIPT, /setAttribute\('aria-hidden', 'true'\)/)
     assert.match(OFFICE_HTML, /id="office-list"/)
     const view = buildOfficeViewModel(snapshot)
     for (const room of view.rooms) {
