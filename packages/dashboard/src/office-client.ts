@@ -44,7 +44,9 @@ export const OFFICE_MIN_FLOOR_WIDTH = 1150
 /**
  * Compact label panel constants. The rendered pill and the reserved collision box are both
  * computed from these values, so the model cannot be smaller or larger than the visible box.
- * The bounded width wraps theme labels over up to two 17px lines.
+ * The bounded width wraps normal theme labels over up to two 17px lines; labels longer than
+ * the normal threshold use the smaller compact class, which fits all 40 valid code points in
+ * three lines inside the same reserved box.
  */
 const OFFICE_LABEL_LINES = 2
 const OFFICE_LABEL_LINE_HEIGHT = 20
@@ -54,6 +56,21 @@ const OFFICE_LABEL_BORDER_WIDTH = 1
 const OFFICE_LABEL_BORDER_LEFT_WIDTH = 4
 const OFFICE_LABEL_HEIGHT =
   OFFICE_LABEL_LINES * OFFICE_LABEL_LINE_HEIGHT + OFFICE_LABEL_PADDING_Y * 2 + OFFICE_LABEL_BORDER_WIDTH * 2
+
+/**
+ * Labels up to this many code points use the normal 17px size. Longer labels use the
+ * compact class; at 11px even a 40-code-point wide CJK label fits in three lines inside the
+ * narrowest label box.
+ */
+export const OFFICE_LABEL_NORMAL_CODE_POINTS = 20
+const OFFICE_LABEL_COMPACT_LINES = 3
+const OFFICE_LABEL_COMPACT_FONT_SIZE = 11
+const OFFICE_LABEL_COMPACT_LINE_HEIGHT = 13
+
+/** The CSP-safe size class for a floor label, chosen from its Unicode code-point count. */
+export function officeZoneLabelSizeClass(text: string): string {
+  return Array.from(text).length > OFFICE_LABEL_NORMAL_CODE_POINTS ? 'office-zone-label-compact' : ''
+}
 
 /**
  * Shared isometric geometry constants, in displayed CSS pixels.
@@ -79,6 +96,9 @@ export const OFFICE_GEOMETRY = Object.freeze({
   labelFontSize: 17,
   labelLineHeight: OFFICE_LABEL_LINE_HEIGHT,
   labelLines: OFFICE_LABEL_LINES,
+  labelCompactFontSize: OFFICE_LABEL_COMPACT_FONT_SIZE,
+  labelCompactLineHeight: OFFICE_LABEL_COMPACT_LINE_HEIGHT,
+  labelCompactLines: OFFICE_LABEL_COMPACT_LINES,
   labelPaddingX: OFFICE_LABEL_PADDING_X,
   labelPaddingY: OFFICE_LABEL_PADDING_Y,
   labelBorderWidth: OFFICE_LABEL_BORDER_WIDTH,
@@ -482,6 +502,48 @@ export interface OfficeFloorGeometry {
   readonly height: number
 }
 
+export interface OfficeFloorScrollPosition {
+  readonly left: number
+  readonly top: number
+}
+
+export interface OfficeFloorViewportScroll {
+  readonly scrollLeft: number
+  readonly scrollTop: number
+  readonly clientWidth: number
+  readonly clientHeight: number
+}
+
+/**
+ * The scrollTop/scrollLeft that bring one floor box into the local viewport. The offsets
+ * mirror the generated stylesheet (plane padding and first rendered row) and are applied
+ * only to `.office-floor-viewport`, so focusing a card never scrolls the page.
+ */
+export function officeFloorScrollOffset(
+  target: OfficeGeometryBox,
+  firstRow: number,
+  viewport: OfficeFloorViewportScroll,
+): OfficeFloorScrollPosition {
+  const geometry = OFFICE_GEOMETRY
+  const margin = geometry.gutter / 2
+  const padTop = geometry.gutter + geometry.spriteSize / 2
+  const left = geometry.gutter + target.x
+  const right = left + target.width
+  const top = padTop - firstRow * geometry.rowStep + target.y
+  const bottom = top + target.height
+  let nextLeft = viewport.scrollLeft
+  let nextTop = viewport.scrollTop
+  if (viewport.clientWidth > 0) {
+    if (left - margin < nextLeft) nextLeft = left - margin
+    else if (right + margin > nextLeft + viewport.clientWidth) nextLeft = right + margin - viewport.clientWidth
+  }
+  if (viewport.clientHeight > 0) {
+    if (top - margin < nextTop) nextTop = top - margin
+    else if (bottom + margin > nextTop + viewport.clientHeight) nextTop = bottom + margin - viewport.clientHeight
+  }
+  return { left: Math.max(0, nextLeft), top: Math.max(0, nextTop) }
+}
+
 /**
  * One pure projection for the whole floor.
  *
@@ -656,7 +718,9 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
       for (let col = bounds.colStart; col <= bounds.colEnd && placed < total; col += 1) tryPlace(row, col)
     }
     let extraIndex = 0
-    while (placed < total && extraIndex < OFFICE_FLOOR_ROWS * 64) {
+    // No fixed cutoff: keep appending rows until every sprite in this zone has a safe cell.
+    // Each new row is farther from every existing box, so this always terminates.
+    while (placed < total) {
       const row = officeExtraRow(room, extraIndex)
       for (let col = bounds.colStart; col <= bounds.colEnd && placed < total; col += 1) tryPlace(row, col)
       extraRows[room] = extraIndex + 1
@@ -1282,11 +1346,14 @@ interface OfficeClientElement {
   hidden: boolean
   textContent: string | null
   disabled: boolean
+  scrollTop: number
+  scrollLeft: number
+  clientWidth: number
+  clientHeight: number
   appendChild(child: OfficeClientElement): OfficeClientElement
   setAttribute(name: string, value: string): void
   addEventListener(type: string, listener: () => void): void
   replaceChildren(...children: OfficeClientElement[]): void
-  scrollIntoView?: (options?: { block?: string; inline?: string; behavior?: string }) => void
 }
 
 interface OfficeClientDocument {
@@ -1321,6 +1388,7 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officeTileClass,
   officePropClass,
   officeZoneOfTile,
+  officeZoneLabelSizeClass,
   officeZoneWidth,
   officeZoneReservedCells,
   officeZoneBaseCells,
@@ -1333,6 +1401,7 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officeFloorRowsNeeded,
   officeZonesOnRow,
   officeFloorGeometry,
+  officeFloorScrollOffset,
   officeGrade,
   officeDegraded,
   officeGradeLine,
@@ -1453,14 +1522,22 @@ function startOfficeClient(): void {
     }
 
     const propElements: Record<string, OfficeClientElement> = {}
+    const propBoxes: Record<string, OfficeGeometryBox> = {}
     for (const prop of geometry.props) {
       const node = make('span', `office-prop ${officePropClass(prop.room, prop.slot)} ${officeSpriteClass(prop.slot)}`)
       node.setAttribute('aria-hidden', 'true')
       propElements[prop.slot] = node
+      propBoxes[prop.slot] = prop
       rows[prop.anchor.row]?.appendChild(node)
     }
 
     const agentElements: Record<OfficeRoomKey, OfficeClientElement[]> = {
+      presidency: [],
+      dressingRoom: [],
+      medical: [],
+      youthAcademy: [],
+    }
+    const agentBoxes: Record<OfficeRoomKey, OfficeGeometryBox[]> = {
       presidency: [],
       dressingRoom: [],
       medical: [],
@@ -1484,6 +1561,7 @@ function startOfficeClient(): void {
         agent.appendChild(overlay)
       }
       agentElements[placement.room][placement.index] = agent
+      agentBoxes[placement.room][placement.index] = placement
       rows[cell.row]?.appendChild(agent)
     }
 
@@ -1493,13 +1571,23 @@ function startOfficeClient(): void {
       medical: make('span', ''),
       youthAcademy: make('span', ''),
     }
+    const labelBoxes: Record<OfficeRoomKey, OfficeGeometryBox> = {
+      presidency: { x: 0, y: 0, width: 0, height: 0 },
+      dressingRoom: { x: 0, y: 0, width: 0, height: 0 },
+      medical: { x: 0, y: 0, width: 0, height: 0 },
+      youthAcademy: { x: 0, y: 0, width: 0, height: 0 },
+    }
     for (const label of geometry.labels) {
+      const labelText =
+        view.rooms.find((room) => room.key === label.room)?.visualLabel ?? OFFICE_ROOM_LABELS[label.room]
+      const sizeClass = officeZoneLabelSizeClass(labelText)
       const node = make(
         'span',
-        `office-zone-label office-zone-label-${officeKebab(label.room)}`,
-        view.rooms.find((room) => room.key === label.room)?.visualLabel ?? OFFICE_ROOM_LABELS[label.room],
+        `office-zone-label office-zone-label-${officeKebab(label.room)}${sizeClass === '' ? '' : ` ${sizeClass}`}`,
+        labelText,
       )
       labelElements[label.room] = node
+      labelBoxes[label.room] = label
       rows[label.anchor.row]?.appendChild(node)
     }
 
@@ -1529,28 +1617,37 @@ function startOfficeClient(): void {
         card.appendChild(cardHeading)
         for (const line of item.lines) card.appendChild(make('p', 'office-card-line', line))
 
-        // Focus scrolls the floor, never a new tab stop: claims use their matching agent,
-        // furniture-backed cards use that prop, and the rest fall back to the zone label.
+        // Focus scrolls the floor viewport, never a new tab stop and never the page:
+        // claims use their matching agent, furniture-backed cards use that prop, and the
+        // rest fall back to the zone label.
         let focusTarget = labelElements[room.key]
+        let focusBox = labelBoxes[room.key]
         if (item.liveness !== null) {
           const agent = agentElements[room.key][agentIndex]
+          const box = agentBoxes[room.key][agentIndex]
           agentIndex += 1
-          if (agent !== undefined) focusTarget = agent
+          if (agent !== undefined && box !== undefined) {
+            focusTarget = agent
+            focusBox = box
+          }
         } else {
           for (const sprite of item.sprites) {
             const prop = propElements[sprite]
-            if (prop !== undefined) {
+            const box = propBoxes[sprite]
+            if (prop !== undefined && box !== undefined) {
               focusTarget = prop
+              focusBox = box
               break
             }
           }
         }
         const targetElement = focusTarget
+        const targetBox = focusBox
         card.addEventListener('focus', () => {
           setFloorHighlight(targetElement, true)
-          if (typeof targetElement.scrollIntoView === 'function') {
-            targetElement.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' })
-          }
+          const next = officeFloorScrollOffset(targetBox, geometry.firstRow, viewport)
+          viewport.scrollLeft = next.left
+          viewport.scrollTop = next.top
         })
         card.addEventListener('blur', () => {
           setFloorHighlight(targetElement, false)
@@ -1695,6 +1792,7 @@ const OFFICE_CLIENT_CONSTANTS = [
   `const OFFICE_FLOOR_COLUMNS = ${JSON.stringify(OFFICE_FLOOR_COLUMNS)};`,
   `const OFFICE_FLOOR_ROWS = ${JSON.stringify(OFFICE_FLOOR_ROWS)};`,
   `const OFFICE_GEOMETRY = ${JSON.stringify(OFFICE_GEOMETRY)};`,
+  `const OFFICE_LABEL_NORMAL_CODE_POINTS = ${JSON.stringify(OFFICE_LABEL_NORMAL_CODE_POINTS)};`,
   `const OFFICE_HOSTED_CI_LABEL = ${JSON.stringify(OFFICE_HOSTED_CI_LABEL)};`,
   `const OFFICE_FALLBACK_NOTICE = ${JSON.stringify(OFFICE_FALLBACK_NOTICE)};`,
 ]

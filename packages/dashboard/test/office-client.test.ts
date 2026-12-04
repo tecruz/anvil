@@ -28,6 +28,7 @@ import {
   OFFICE_ZONE_BOUNDS,
   OFFICE_ZONE_PROP_SLOTS,
   type OfficePresentation,
+  type OfficeRoomKey,
   type OfficeSnapshot,
   type OfficeSnapshotSlot,
   type OfficeSourceResult,
@@ -39,6 +40,7 @@ import {
   officeFloorGeometry,
   officeFloorRowRange,
   officeFloorRowsNeeded,
+  officeFloorScrollOffset,
   officeImageStateAfter,
   officeKebab,
   officeLiveness,
@@ -179,6 +181,10 @@ class OfficeDomElement {
   className = ''
   hidden = false
   disabled = false
+  scrollTop = 0
+  scrollLeft = 0
+  clientWidth = 0
+  clientHeight = 0
   scrollCalls: Array<{ block?: string; inline?: string; behavior?: string }> = []
   readonly tag: string
   private identifier = ''
@@ -347,6 +353,14 @@ function floorPlane(dom: OfficeDom): OfficeDomElement {
   assert.ok(map, 'office-rooms must exist')
   const found = withClass(map, 'office-floor-plane')
   assert.equal(found.length, 1, 'the office must have exactly one floor plane')
+  return found[0]!
+}
+
+function floorViewport(dom: OfficeDom): OfficeDomElement {
+  const map = dom.registry.get('office-rooms')
+  assert.ok(map, 'office-rooms must exist')
+  const found = withClass(map, 'office-floor-viewport')
+  assert.equal(found.length, 1, 'the office must have exactly one floor viewport')
   return found[0]!
 }
 
@@ -767,6 +781,54 @@ describe('Office isometric scene', () => {
     )
   })
 
+  test('a maximum-length wide-character label uses the compact class and fits its reserved box', async () => {
+    const wide = '拝啓'.repeat(20)
+    assert.equal(Array.from(wide).length, 40, 'fixture must be exactly the 40-code-point maximum')
+    const data = themedSnapshot()
+    data.presentation.labels = {
+      presidency: wide,
+      dressingRoom: wide,
+      medical: wide,
+      youthAcademy: wide,
+    }
+    const dom = await renderOfficeClient({ imageOk: true, snapshot: data })
+    const plane = floorPlane(dom)
+    const geometry = officeFloorGeometry()
+    const innerWidth = (room: OfficeRoomKey): number => {
+      const width = OFFICE_GEOMETRY.labelWidths[room]
+      return (
+        width -
+        OFFICE_GEOMETRY.labelPaddingX * 2 -
+        OFFICE_GEOMETRY.labelBorderWidth -
+        OFFICE_GEOMETRY.labelBorderLeftWidth
+      )
+    }
+    const innerHeight =
+      OFFICE_GEOMETRY.labelHeight - OFFICE_GEOMETRY.labelPaddingY * 2 - OFFICE_GEOMETRY.labelBorderWidth * 2
+
+    for (const room of OFFICE_ROOM_KEYS) {
+      const label = withClass(plane, 'office-zone-label').find((element) =>
+        hasClass(element, `office-zone-label-${officeKebab(room)}`),
+      )
+      assert.ok(label, `${room} label must render`)
+      assert.equal(label.textContent, wide, `${room} must keep the whole label text`)
+      assert.ok(hasClass(label, 'office-zone-label-compact'), `${room} must use the compact size class`)
+      assert.ok(
+        Array.from(wide).length * OFFICE_GEOMETRY.labelCompactFontSize <=
+          innerWidth(room) * OFFICE_GEOMETRY.labelCompactLines,
+        `${room} wide label must fit the reserved width and line count`,
+      )
+      assert.ok(
+        OFFICE_GEOMETRY.labelCompactLineHeight * OFFICE_GEOMETRY.labelCompactLines <= innerHeight,
+        `${room} compact lines must fit the reserved height`,
+      )
+      assert.ok(geometry.labels.some((candidate) => candidate.room === room))
+    }
+    assert.match(OFFICE_CSS, /\.office-zone-label-compact\s*{[^}]*font-size:\s*11px;/s)
+    assert.match(OFFICE_CSS, /\.office-zone-label-compact\s*{[^}]*line-height:\s*13px;/s)
+    assert.match(OFFICE_CSS, /\.office-zone-label\s*{[^}]*word-break:\s*break-all;/s)
+  })
+
   test('40 and 100 Dressing-room claims grow only that wing and keep every sprite, card and list item', async () => {
     for (const count of [40, 100]) {
       const crew = Array.from({ length: count }, (_, index) => ({
@@ -871,23 +933,26 @@ describe('Office isometric scene', () => {
     }
   })
 
-  test('card focus scrolls its matching sprite, prop or zone label into view and blur clears the highlight', async () => {
+  test('card focus scrolls only its matching sprite, prop or zone label inside the floor viewport and blur clears the highlight', async () => {
     const dom = await renderOfficeClient({ imageOk: true })
     const plane = floorPlane(dom)
+    const viewport = floorViewport(dom)
+    viewport.clientWidth = 1000
+    viewport.clientHeight = 300
     const highlight = 'office-floor-highlight'
 
     const check = (card: OfficeDomElement, className: string): OfficeDomElement => {
       assert.equal(withClass(plane, highlight).length, 0, 'blur must clear the previous highlight')
+      viewport.scrollTop = 0
+      viewport.scrollLeft = 0
       fire(card, 'focus')
       const marked = withClass(plane, highlight)
       assert.equal(marked.length, 1, `${className} must be highlighted exactly once`)
       const target = marked[0]!
       assert.ok(hasClass(target, className), `expected ${className}, got ${target.className}`)
-      assert.equal(target.scrollCalls.length, 1, 'focus must call scrollIntoView once')
-      assert.equal(target.scrollCalls[0]?.block, 'nearest')
-      assert.equal(target.scrollCalls[0]?.inline, 'nearest')
-      assert.equal(target.scrollCalls[0]?.behavior, 'auto')
-      assert.notEqual(target.scrollCalls[0]?.behavior, 'smooth', 'reduced-motion users get instant scrolling')
+      assert.equal(target.scrollCalls.length, 0, 'focus must not use scrollIntoView, which scrolls ancestors')
+      assert.ok(viewport.scrollTop >= 0)
+      assert.ok(viewport.scrollLeft >= 0)
       fire(card, 'blur')
       assert.equal(withClass(plane, highlight).length, 0, 'blur must remove the highlight')
       return target
@@ -913,6 +978,48 @@ describe('Office isometric scene', () => {
     const medicalCards = withClass(detailsSection(dom, 'medical'), 'office-card')
     const medicalTarget = check(medicalCards[0]!, 'office-prop')
     assert.ok(hasClass(medicalTarget, 'sprite-medical-cot'))
+  })
+
+  test('focusing a far-down card scrolls only the floor viewport, keeping the card itself in place', async () => {
+    const count = 100
+    const crew = Array.from({ length: count }, (_, index) => ({
+      key: `claim-${String(index).padStart(3, '0')}`,
+      branch: `feat/${String(index)}`,
+      worktree: `/w/${String(index)}`,
+      state: 'active',
+      agentAlive: index % 3 === 0 ? true : index % 3 === 1 ? false : null,
+      orphaned: false,
+    }))
+    const data = snapshot([slot('anvil', { crewStatus: result({ crew }) })])
+    const dom = await renderOfficeClient({ imageOk: true, snapshot: data })
+    const plane = floorPlane(dom)
+    const viewport = floorViewport(dom)
+    viewport.clientWidth = 1000
+    viewport.clientHeight = 300
+    const cards = withClass(detailsSection(dom, 'dressingRoom'), 'office-card')
+    const lastCard = cards[cards.length - 1]!
+    const before = { top: viewport.scrollTop, left: viewport.scrollLeft }
+    fire(lastCard, 'focus')
+    assert.ok(viewport.scrollTop > before.top, 'the floor viewport must scroll down to the far sprite')
+    assert.equal(viewport.scrollLeft, before.left, 'a centred far-down sprite needs no horizontal scroll')
+
+    const target = withClass(plane, 'office-floor-highlight')[0]
+    assert.ok(target, 'the far sprite must be highlighted')
+    for (const element of collect(dom.registry.get('office-rooms')!)) {
+      assert.equal(element.scrollCalls.length, 0, 'focus must never call scrollIntoView on any ancestor or target')
+    }
+
+    const geometry = officeFloorGeometry({ dressingRoom: count })
+    const agent = geometry.agents.find((candidate) => candidate.index === count - 1)
+    assert.ok(agent, 'the last claim must have a placed sprite')
+    const next = officeFloorScrollOffset(agent, geometry.firstRow, {
+      scrollTop: viewport.scrollTop,
+      scrollLeft: viewport.scrollLeft,
+      clientWidth: viewport.clientWidth,
+      clientHeight: viewport.clientHeight,
+    })
+    assert.equal(next.top, viewport.scrollTop, 'the far sprite is already fully inside the viewport')
+    assert.equal(next.left, viewport.scrollLeft, 'the far sprite is already fully inside the viewport')
   })
 })
 

@@ -190,6 +190,17 @@ describe('Office floor geometry', () => {
     }
   })
 
+  test('a crowded zone places every sprite past the old 640-extra-row cutoff', () => {
+    const count = 1000
+    const geometry = officeFloorGeometry({ dressingRoom: count })
+    assertGeometry(geometry, `Dressing room ${count}`)
+    assert.equal(geometry.counts.dressingRoom, count)
+    assert.equal(geometry.agents.length, count)
+    assert.equal(geometry.agents.filter((agent) => agent.room === 'dressingRoom').length, count)
+    assert.ok(geometry.extraRows.dressingRoom > 0)
+    assert.ok(geometry.lastRow > OFFICE_FLOOR_ROWS - 1)
+  })
+
   test('crowded Presidency, Medical, Academy and a fully crowded office stay collision-free', () => {
     for (const room of ['presidency', 'medical', 'youthAcademy'] as const) {
       const geometry = officeFloorGeometry({ [room]: 100 })

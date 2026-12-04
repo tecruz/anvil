@@ -357,12 +357,17 @@ main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
   white-space: normal;
   overflow: hidden;
   overflow-wrap: anywhere;
+  word-break: break-all;
   box-shadow: 0 2px 6px rgba(28, 28, 28, 0.16);
 }
 .office-zone-label-presidency { border-left-color: var(--office-accent); background: #f6f8ff; }
 .office-zone-label-dressing-room { border-left-color: var(--office-warning); background: #fffaf1; }
 .office-zone-label-medical { border-left-color: var(--office-danger); background: #fff6f7; }
 .office-zone-label-youth-academy { border-left-color: var(--office-success); background: #f4fbf5; }
+.office-zone-label-compact {
+  font-size: ${String(OFFICE_GEOMETRY.labelCompactFontSize)}px;
+  line-height: ${String(OFFICE_GEOMETRY.labelCompactLineHeight)}px;
+}
 .office-floor-highlight {
   outline: 3px dashed var(--office-focus);
   outline-offset: 3px;
