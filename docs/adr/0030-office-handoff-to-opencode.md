@@ -71,9 +71,11 @@ issue shown is one the slot's own repo owns. The prompt names the claim and its 
 worktree, so the operator can see where it will be pasted.
 
 The hand-off is copy only. Copying is a browser-local action: there is no POST, no
-server-side launch, and no repository write. Cancel does nothing. The page reports the result
-as "copied", never "submitted", "sent" or "launched", because the office cannot attest that
-the text was pasted, submitted or left unchanged.
+server-side launch, and no repository write. Clipboard mutation is the only intended local
+side effect of Phase B: copying creates no persistent log or audit receipt and stores nothing
+server-side. Cancel does nothing. The page reports the result as "copied", never "submitted",
+"sent" or "launched", because the office cannot attest that the text was pasted, submitted or
+left unchanged.
 
 The desk shows only `crew status` facts. The Work view keeps exactly its three ADR-0026
 actions, unchanged.
@@ -81,7 +83,11 @@ actions, unchanged.
 ### Phase C: dispatch, disabled by this ADR
 
 Phase C is dispatch. This ADR does not enable it. The constraints below are gates for a
-later slice, not a description of current behaviour.
+later slice, not a description of current behaviour. Whether dispatch is a queue worker
+consumed by a CLI process or a direct CLI-owned supervised spawn is chosen by the later
+enabling ADR or PR; this ADR selects neither. The pending-order, terminal-confirmation and
+receipt flow below is the required shape for either choice. The browser calling the OpenCode
+API is never permitted.
 
 - **Targets.** Only fixed, named, validated Office slots and existing registered claim
   worktrees are eligible. The issue must belong to the slot's own repository. The browser
@@ -89,25 +95,38 @@ later slice, not a description of current behaviour.
   path, URL, command, runner, repository or session id. Unknown fields and raw target or
   command fields are refused, not ignored.
 - **Revalidation.** The selection binds server-side to the snapshot generation, slot
-  identity, canonical root, claim key, branch, registered worktree identity and issue.
-  Everything is re-validated on submit and again immediately before spawn, under a
-  per-claim lock. Refuse if the agent is alive or liveness is unknown, or if the root,
-  branch, claim or worktree changed. Do not retarget silently; a change requires a fresh
-  selection and a fresh confirmation.
+  identity, canonical root, claim key, branch, a captured per-instance worktree identity and
+  issue. Because the claim registry persists no stable worktree instance id, Phase C must
+  capture one at selection: the worktree's Git administrative directory (the per-worktree Git
+  directory Git reports), its filesystem device and inode where the host exposes them, and
+  the claim's recorded creation marker. Everything is re-validated on submit and again
+  immediately before spawn, under a per-claim lock, by comparing that captured identity.
+  Refuse if the agent is alive or liveness is unknown, or if the root, branch, claim or
+  worktree identity changed. Fail closed when the identity cannot be captured or compared;
+  path-and-branch equality alone is not enough for dispatch. Do not retarget silently; a
+  change requires a fresh selection and a fresh confirmation.
 - **Listener and pending order.** The POST lives on the isolated Office listener with
   Office-only auth. No token or cookie is forwarded between listeners. The POST creates only
-  a `PENDING` order; it does not launch.
+  a `PENDING` order; it does not launch. A `PENDING` order is known not to have launched: it
+  expires or is cancelled and is never recorded as `unknown`. Only after terminal
+  confirmation and revalidation is the order marked `DISPATCHED`; if a spawn has begun and
+  its outcome cannot be established, it is marked `DISPATCHED-UNCERTAIN` and recorded as
+  `unknown`.
 - **Terminal confirmation.** Launch requires typed confirmation in the terminal that started
   `anvil dashboard --office`, in the same process session. No interactive TTY means no
-  dispatch. The confirmation is single-use, is bound to the selection and the exact
-  instruction, and expires on timeout or on any target or snapshot change.
+  dispatch. Before prompting, the terminal must print the exact repository, issue,
+  claim/worktree and instruction that will be used, so the operator sees what they are
+  approving. After the typed confirmation, and again immediately before spawn, the CLI
+  revalidates the selection and target. The confirmation is single-use, is bound to the
+  selection and the exact instruction, and expires on timeout or on any target or snapshot
+  change.
 - **POST protections.** Keep the loopback bind and an exact Host allowlist:
   `127.0.0.1:<port>` and `localhost:<port>` for the listener's own port. Require
   `Origin` to equal the request `Host`; a missing Origin is refused, as is a foreign one.
   Require the HttpOnly `SameSite=Strict` session cookie, a strict JSON content type, and a
-  bounded strict-UTF-8 body. Reject duplicate security headers rather than resolving them
-  to one value. When `Sec-Fetch-Site` is present, require `same-origin`. There is no CORS or
-  CSP widening.
+  bounded strict-UTF-8 body of at most 8 KiB. Reject duplicate security headers rather than
+  resolving them to one value. When `Sec-Fetch-Site` is present, require `same-origin`. There
+  is no CORS or CSP widening.
 - **Write token and confirmation.** A separate, short-lived, single-order write token is
   required in addition to the session; the read cookie alone is never the write authority.
   The token is consumed on use, on expiry, or on any target or snapshot change. A one-use
@@ -120,11 +139,16 @@ later slice, not a description of current behaviour.
   OpenCode v2.3.0 is supported: the CLI detects the version and refuses any other. Dispatch
   is CLI-owned and fixed; the browser never contacts OpenCode, and there is no
   `opencode serve` or SDK path.
-- **Content and containment.** Operator text is small and bounded. Issue and repository
-  text is inert, untrusted data, quoted with provenance; it cannot choose the target, tools
-  or permissions, and it is never treated as the operator's order. Prompt wording is not
-  containment. Dispatch stays off on any platform where the filesystem, tool, credential and
-  network limits cannot be enforced.
+- **Content and containment.** Operator text is small and bounded: the instruction is at
+  most 2,000 Unicode characters and 4 KiB in UTF-8. These 8 KiB body and 4 KiB instruction
+  limits are starting values; the enabling PR may tighten them but cannot loosen them without
+  amending this ADR. Issue and repository text is inert, untrusted data, quoted with
+  provenance. Text cannot set authority fields: the target, tools, permissions, credentials
+  and network policy are fixed server-side and in the CLI, and the text is never treated as
+  the operator's order. Text may still influence a model, so prompt wording is not
+  containment. Require independently enforced filesystem, tool, credential and network
+  restrictions, demonstrated per supported platform, or leave Phase C off. The OpenCode
+  v2.3.0 and platform capability check is an implementation gate, not a prompt.
 - **Audit receipt.** The receipt lives in a protected user-owned store following the
   ADR-0019 pattern: owner-only, with no symlinks or junctions, outside every checkout, and
   never in the repository or the release tarball. It records the order id, target, time, an
@@ -132,10 +156,15 @@ later slice, not a description of current behaviour.
   transcripts or ticket bodies, and retention is bounded. The receipt is written before
   launch; if it cannot be written, nothing launches.
 - **Limits and lifetime.** One dispatch may be in flight globally and one per claim. Apply a
-  runtime cap, cancel the process tree, and never retry automatically. An ambiguous outcome
-  is recorded as `unknown`. On dashboard shutdown or restart, reconcile any unfinished order
-  as `unknown`; never claim success. Cancellation is reported as cancellation, not
-  completion.
+  runtime cap and never retry automatically. Phase C's child is supervised by the CLI that
+  took the confirmation, not detached like the existing new-claim launcher. On graceful
+  shutdown the CLI cancels the process tree and records the order as `cancelled` when
+  cancellation is confirmed, otherwise as `DISPATCHED-UNCERTAIN` with outcome `unknown`. On
+  restart, a `PENDING` order stays known-not-launched and expires; a `DISPATCHED` or
+  `DISPATCHED-UNCERTAIN` order is reconciled against recorded process liveness, and an
+  unresolved child prevents any automatic retry. Clearing an unresolved order requires a
+  fresh selection, write token and terminal confirmation. Never claim success. Cancellation
+  is reported as cancellation, not completion.
 - **Results and non-goals.** The desk and results show `crew status` only. Do not read the
   OpenCode session database ([ADR-0010](0010-cost-is-read-from-the-hosts-ledger.md)), show
   live transcript bubbles, or present agent-written summaries. LLM output is never presented
@@ -143,8 +172,10 @@ later slice, not a description of current behaviour.
   exposure: no new tool, and MCP keeps the smoke test only from
   [ADR-0028](0028-portfolio-presidency.md). There is no new runtime dependency and no SDK
   ([ADR-0007](0007-distribution-git-install.md)). Tracked `AGENTS.md` is never overwritten
-  ([ADR-0003](0003-diff-first-staging-lifecycle.md)); any extra instruction stays in a
-  claim-local `.anvil/agent-prompt.md`, as the existing launcher already does.
+  ([ADR-0003](0003-diff-first-staging-lifecycle.md)). Any extra instruction uses an
+  order-specific, no-clobber prompt artifact inside the claim, created exclusively and
+  refused if the destination already exists; it never overwrites the fixed
+  `.anvil/agent-prompt.md` or a tracked `AGENTS.md`, and a prior prompt is preserved.
 
 ### Closed exception to ADR-0025
 
@@ -163,9 +194,9 @@ three Work actions are untouched.
 | DNS rebinding | Bind only to loopback; allow only the listener's exact `127.0.0.1` or `localhost` Host and port; bind Origin to the actual request Host; no CORS. |
 | Other local users or processes | Per-process random session token, a separate single-order write token, terminal confirmation and a protected private receipt store. Do not put tokens in page JavaScript or logs, and do not log credentials. |
 | Malicious repository or issue text | Treat it as inert, untrusted context, never as authorization. It cannot choose a slot, claim, URL, command, runner, tool or permission; render and quote it as text, with the target held server-side. |
-| Prompt injection | Do not use "ignore instructions" prompt text as a sandbox. Enforce filesystem, tool, credential and network limits, or leave Phase C off. Never use `--auto`. |
+| Prompt injection | Do not use "ignore instructions" prompt text as a sandbox; text may influence the model even when it cannot set authority fields. Enforce filesystem, tool, credential and network limits independently on each supported platform, or leave Phase C off. Never use `--auto`. |
 | Replay or duplicate POST | A short-lived, single-use confirmation and write token bound to the target and exact instruction, consumed before spawn; a durable receipt written before launch; no automatic retry after an ambiguous failure. |
-| Swapped slot, claim or worktree | An opaque server-issued selection, plus revalidation of the pinned slot identity, canonical root, claim registry membership, branch, issue and worktree identity at submit and immediately before spawn; fail closed on any change. |
+| Swapped slot, claim or worktree | An opaque server-issued selection, plus revalidation of the pinned slot identity, canonical root, claim registry membership, branch, issue and captured per-instance worktree identity at submit and immediately before spawn; fail closed on any change, including when the identity cannot be captured. |
 | Concurrent dispatch or an already-running agent | A per-claim dispatch lock, one order in flight globally and per claim, and a refusal when liveness is alive or unknown. |
 
 The residual is explicit: browser authentication proves possession of a browser session, not
@@ -197,22 +228,46 @@ pass.
   calls no model, writes no log and refreshes nothing.
 - Phase B tests: the exact repo, issue, claim and prompt are shown before copy; cancel does
   nothing; the result says "copied" and never "submitted" or "launched"; no POST or launch
-  occurs; the Work view still has exactly its three ADR-0026 actions, unchanged.
+  occurs; copying writes no persistent log or audit receipt, so clipboard mutation is the
+  only local side effect; the Work view still has exactly its three ADR-0026 actions,
+  unchanged.
 - Dispatch fixtures reject the following before any spawn: a fourth checkout, a cross-repo
-  issue URL, a swapped worktree, a stale or replayed confirmation, raw target or command
-  fields, a foreign Host, and a missing or foreign Origin.
-- One confirmation produces exactly one order and exactly one receipt. If the receipt cannot
-  be written, nothing launches. The spawn seam observes no call in either failure case.
+  issue URL, a swapped worktree, a stale or replayed confirmation, a missing, expired or
+  replayed write token, raw target or command fields, a foreign Host, a missing or foreign
+  Origin, duplicate security headers, and a cross-site `Sec-Fetch-Site`; a same-origin
+  `Sec-Fetch-Site` is accepted. A body over the explicit 8 KiB cap, an instruction over 2,000
+  Unicode characters or 4 KiB in UTF-8, and invalid UTF-8 are all refused before parse or
+  spawn.
+- A same-path, same-branch worktree replacement after selection is refused at submit and
+  immediately before spawn by the captured worktree Git administrative-directory identity
+  and creation marker; dispatch fails closed when that identity cannot be captured or
+  compared, and path-and-branch equality alone never authorizes a spawn.
+- One confirmation produces exactly one order and exactly one receipt, and the terminal
+  prints the exact repository, issue, claim/worktree and instruction before prompting. If the
+  receipt cannot be written, nothing launches. The spawn seam observes no call in either
+  failure case.
+- The prompt artifact is order-specific and no-clobber: an existing destination is refused,
+  a colliding order cannot overwrite `.anvil/agent-prompt.md` or a tracked `AGENTS.md`, and a
+  prior prompt is byte-for-byte preserved.
 - A fake `opencode` executable and an injected spawn seam cover argv and cwd: no `--dir`,
   `--worktree` or `--auto`, and the claim worktree is the child's cwd. Windows and POSIX
-  quoting and spawn paths are both tested.
-- Version detection refuses anything other than OpenCode v2.3.0 before spawn.
+  quoting and spawn paths are both tested. A supervised dispatch test proves the Phase C
+  child is not detached and that graceful shutdown cancels its process tree.
+- Version detection refuses anything other than OpenCode v2.3.0 before spawn. The
+  implementation gate records the v2.3.0 and per-platform capability check, and Phase C stays
+  off on any platform where independently enforced filesystem, tool, credential and network
+  restrictions cannot be demonstrated.
 - Outcome tests distinguish refusal, permission wait, timeout, cancellation and completion.
-  Shutdown and restart reconcile an unfinished order as `unknown`, never as success, and no
-  automatic retry follows an ambiguous outcome.
-- Hostile prompt-injection fixtures in issue and repository text cannot widen scope, choose a
-  slot, claim, command, runner, tool or permission, or change the exact instruction the
-  operator confirmed.
+  A `PENDING` order that expires or is cancelled is known not to have launched and is never
+  recorded as `unknown`; only a `DISPATCHED` order with an ambiguous spawned outcome becomes
+  `DISPATCHED-UNCERTAIN` / `unknown`. Shutdown and restart reconcile a dispatched-but-
+  uncertain order as `unknown`, never as success; an unresolved child prevents automatic
+  retry and requires a fresh selection, write token and terminal confirmation.
+- Hostile prompt-injection fixtures in issue and repository text cannot set authority
+  fields: they cannot choose a slot, claim, command, runner, tool, permission, credential or
+  network policy, or change the exact instruction the operator confirmed. The same fixtures
+  are run with a model that is assumed to be influenced by the text, to prove the limits hold
+  independently of prompt wording.
 - An opt-in smoke test runs against real OpenCode v2.3.0 in a disposable claim. Routine tests
   need no live account or network.
 

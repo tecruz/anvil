@@ -65,7 +65,8 @@ dashboard's repository guard; it does not query the launch directory for a repo.
   ADR-0029's image exception. It accepts no POST and exposes neither `/api/brief` nor
   `/api/action` in the MVP. No instruction or chat box in the MVP; the post-MVP hand-off is
   recorded in [ADR-0030](0030-office-handoff-to-opencode.md), and its dispatch gate stays
-  closed until ADR-0030's gates pass.
+  closed until *all* of ADR-0030's gates pass **and** a later ADR or PR explicitly enables
+  Phase C. Passing tests never turns dispatch on by itself.
 - Repository facts come only from `anvil doctor --json`, `anvil plan --offline --json` and
   `anvil crew status --json`. Crew status resolves the claim registry from the main worktree,
   so all three sources run in the same validated root. Validation and all three source
@@ -115,9 +116,14 @@ dashboard's repository guard; it does not query the launch directory for a repo.
   its canonical path exactly matches a registered worktree root of the slot's Git repository,
   not a subdirectory; a check run from that directory finds that its actual Git top-level is
   that path and its common Git directory is the slot's; and that worktree has the claim's
-  branch checked out. The registry has no stable worktree instance id, so a worktree
-  recreated at the same path on the same branch of the same repository passes by design.
-  Missing or unverified paths show as unavailable. Agents at desks show process alive, not
+  branch checked out. The registry has no persisted stable worktree instance id, so a
+  worktree recreated at the same path on the same branch of the same repository passes this
+  view-only membership check by design. Phase C dispatch, only if a later decision enables
+  it, additionally captures a per-instance identity at selection and re-compares it at submit
+  and immediately before spawn, failing closed when it cannot; a same-path, same-branch
+  replacement after selection is then refused. That requirement narrows only the dispatch
+  route and does not change the MVP membership rule above. Missing or unverified paths show
+  as unavailable. Agents at desks show process alive, not
   running, or liveness unknown, with a separate orphaned marker when reported. Liveness comes
   from the PID in the claim registry: the portfolio CLI validates the whole value, including
   the legacy decimal string ADR-0010 preserves, as a decimal PID within the supported range,
@@ -157,7 +163,8 @@ dashboard's repository guard; it does not query the launch directory for a repo.
   office-targeted actions must keep destination resolution and enforcement in the CLI.
   [ADR-0030](0030-office-handoff-to-opencode.md) records the post-MVP hand-off; it adds no
   portfolio Claim, Verify or Ship and leaves ADR-0026's three Work actions unchanged, and its
-  dispatch gate stays closed until ADR-0030's gates pass.
+  dispatch gate stays closed until *all* of ADR-0030's gates pass **and** a later ADR or PR
+  explicitly enables Phase C. Passing tests never turns dispatch on by itself.
   Portfolio Ship may update tickets only in the three named repos, including comments,
   transitions and PR auto-close directives. The CLI must pin effective push and PR
   destinations to the slot's repo and refuse on mismatch or uncertainty. The ticket rule
