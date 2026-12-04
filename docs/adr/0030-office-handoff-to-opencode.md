@@ -61,21 +61,23 @@ unknown; it is not an empty list or a zero.
 
 Asking starts no process, calls no model, writes no log, and does not warm, refresh or
 re-read the snapshot. The answer is derived from the cache the page is already showing.
-Phase A adds no POST and no write.
+Phase A adds no POST and performs no writes at all.
 
 ### Phase B: manual hand-off
 
 Phase B is manual hand-off. For a validated slot and an existing registered claim, the
 office shows the exact repo, issue, claim and prompt before the operator copies it. The
 issue shown is one the slot's own repo owns. The prompt names the claim and its branch and
-worktree, so the operator can see where it will be pasted.
+worktree, so the operator can see where it will be pasted. The browser preview renders all
+untrusted issue and repository text strictly as text (`textContent`, never markup).
 
-The hand-off is copy only. Copying is a browser-local action: there is no POST, no
-server-side launch, and no repository write. Clipboard mutation is the only intended local
-side effect of Phase B: copying creates no persistent log or audit receipt and stores nothing
-server-side. Cancel does nothing. The page reports the result as "copied", never "submitted",
-"sent" or "launched", because the office cannot attest that the text was pasted, submitted or
-left unchanged.
+The hand-off is copy only. Copying is a browser-local action: it creates no Anvil-side
+server, repository, filesystem or audit writes, and no server-side launch. Clipboard mutation
+is its intended side effect. The "no log" claim applies to Anvil only: copying creates no
+persistent Anvil log or audit receipt and stores nothing server-side; it makes no promise
+about OS or browser clipboard history. Cancel does nothing. The page reports the result as
+"copied", never "submitted", "sent" or "launched", because the office cannot attest that the
+text was pasted, submitted or left unchanged.
 
 The desk shows only `crew status` facts. The Work view keeps exactly its three ADR-0026
 actions, unchanged.
@@ -107,11 +109,13 @@ either choice. The browser calling the OpenCode API is never permitted.
 - **Listener and durable order state.** The POSTs live on the isolated Office listener with
   Office-only auth; no token or cookie crosses listeners. The order-creation POST creates only
   a durable `PENDING` order and cannot launch; storing it in the protected store lets it expire
-  or be cancelled across a restart without ever becoming `unknown`. The enabling decision
-  defines the order state machine separately from the receipt: `PENDING` (expired or cancelled),
-  `LAUNCH-APPROVED`, `DISPATCHED`, `DISPATCHED-UNCERTAIN`, `COMPLETED`, `REFUSED`, `TIMED-OUT`
-  and `CANCELLED`. Only terminal confirmation and revalidation reach `LAUNCH-APPROVED`; an
-  unestablished spawn outcome is `DISPATCHED-UNCERTAIN` / `unknown`.
+  or be cancelled across a restart without ever becoming `UNKNOWN`. Order states and
+  transitions are defined here, once, separately from the receipt:
+  - `PENDING → EXPIRED | CANCELLED | LAUNCH-APPROVED`. `EXPIRED` (including on restart) and
+    pre-launch `CANCELLED` are terminal outcomes with no launch receipt.
+  - `LAUNCH-APPROVED → DISPATCHED-UNCERTAIN → one terminal outcome: COMPLETED | REFUSED |
+    TIMED-OUT | CANCELLED-RUNNING | UNKNOWN`. Only terminal confirmation and revalidation
+    reach `LAUNCH-APPROVED`; an unestablished spawn outcome is `DISPATCHED-UNCERTAIN`.
 - **Terminal confirmation and rendering.** Launch requires typed confirmation in the terminal
   that started `anvil dashboard --office`, in the same process session; no interactive TTY
   means no dispatch. Before prompting, the terminal prints the exact repository, issue,
@@ -143,6 +147,10 @@ either choice. The browser calling the OpenCode API is never permitted.
   3. The order-creation POST presents the write token and creates exactly one `PENDING`
      order. It consumes the write token and cannot launch.
   4. Typed terminal approval alone moves that `PENDING` order to launch.
+
+  In acceptance criterion 3, "one confirmation" means this typed terminal approval: one
+  approval yields exactly one launch and one receipt. The order-creation POST only creates a
+  `PENDING` order.
 
   The four things below are distinct, and none is interchangeable with another:
   - **Session cookie.** The existing HttpOnly `SameSite=Strict` Office session cookie
@@ -195,15 +203,16 @@ either choice. The browser calling the OpenCode API is never permitted.
   environment and configuration it owns, and hostile project configuration must not change
   tools, permissions, credentials, network or agent. Independently enforced filesystem, tool,
   credential and network restrictions must be demonstrated per platform, or Phase C stays off.
-- **Audit receipt.** The receipt lives in the protected, owner-only ADR-0019 store, with no
-  symlinks or junctions, outside every checkout and never in the repository or release tarball.
-  It records the order id, target, time, an instruction digest, the confirmation and the
-  outcome; no credentials, transcripts or ticket bodies, and bounded retention. Exactly one
-  receipt per order applies from the approved-launch state onward: an expired or cancelled
-  `PENDING` order has no launch receipt. The receipt is created durably and create-only before
-  spawn; the final outcome is appended or updated atomically. A failed update or ambiguous
-  outcome leaves the order `DISPATCHED-UNCERTAIN` / `unknown`, never success. A failed pre-spawn
-  write launches nothing.
+- **Audit receipt.** The receipt lives in a separate order and receipt store that follows
+  ADR-0019's protections (owner-only, no links, outside every checkout); its path is chosen by
+  the enabling decision, and it is not the setup-approval store. It is never in the repository
+  or release tarball. It records the order id, target, time, an instruction digest, the
+  confirmation and the outcome; no credentials, transcripts or ticket bodies, and bounded
+  retention. Exactly one receipt per order applies from `LAUNCH-APPROVED` onward: an `EXPIRED`
+  or pre-launch `CANCELLED` order has no launch receipt. The receipt is created durably and
+  create-only before spawn; the final outcome is appended or updated atomically. A failed
+  update or ambiguous outcome leaves the order `DISPATCHED-UNCERTAIN` / `UNKNOWN`, never
+  success. A failed pre-spawn write launches nothing.
 - **Limits, lock and crash recovery.** One dispatch may be in flight globally and one per
   claim, coordinated across processes through the protected store with a shared lock protocol
   defined by the enabling decision: an OS-level exclusive lock or exclusive-create lock file,
@@ -215,15 +224,25 @@ either choice. The browser calling the OpenCode API is never permitted.
   non-cooperating processes remain the residual. Never auto-release a stale lock while the
   recorded child may still run. Apply the runtime and output caps chosen by the enabling
   decision and never retry automatically. Capture output up to the cap; on reaching it, cancel
-  the process tree, mark the output truncated, and record `cancelled` (`output-cap`), not
-  success. The child is supervised, not detached. Graceful shutdown cancels the process tree
-  and records `cancelled` when confirmed, otherwise `DISPATCHED-UNCERTAIN` / `unknown`, never
-  success or completion. A crash after spawn but before the PID or outcome is durably recorded
-  leaves the order `DISPATCHED-UNCERTAIN`, blocks retry for that claim until the operator
-  resolves it, and is never treated as not launched. On restart, durable `PENDING` orders
+  the process tree, mark the output truncated, and record `CANCELLED-RUNNING` (`output-cap`),
+  not success. The child is supervised, not detached. Graceful shutdown cancels the process
+  tree and records `CANCELLED-RUNNING` when confirmed, otherwise `DISPATCHED-UNCERTAIN` /
+  `UNKNOWN`, never success or completion.
+
+  The CLI never grants an agent permission. A permission wait is bounded by the runtime cap:
+  when the cap is reached, or the run is non-interactive and blocked, the supervisor cancels
+  the process tree and records `TIMED-OUT` (`permission-wait`), never waiting indefinitely.
+
+  A crash after spawn but before the PID or outcome is durably recorded leaves the order
+  `DISPATCHED-UNCERTAIN`, blocks retry for that claim, and is never treated as not launched.
+  Nothing resolves such an order automatically, and no fresh token or confirmation can retry
+  it: the claim stays blocked until the operator inspects the claim worktree and resolves it
+  with an explicit CLI command run in the terminal, which records the resolution in the receipt
+  store. The enabling decision defines that command and its checks, including process checks,
+  and tests that the claim stays blocked until then. On restart, durable `PENDING` orders
   expire; dispatched and uncertain orders are reconciled against recorded liveness, an
-  unresolved child preventing automatic retry. Clearing an unresolved order needs a fresh
-  selection, both POST tokens and terminal confirmation.
+  unresolved child preventing automatic retry. These permission-wait and uncertain-recovery
+  defaults are binding floors; the enabling decision may refine but not weaken them.
 - **Results and non-goals.** The desk and results show `crew status` only. Do not read the
   OpenCode session database ([ADR-0010](0010-cost-is-read-from-the-hosts-ledger.md)), show
   live transcript bubbles, or present agent-written summaries. LLM output is never presented
@@ -249,8 +268,9 @@ A confirmation-gated order POST on the Office listener, and only that listener, 
 deliberate, narrow exception to ADR-0025's rule against write actions and commands from
 HTTP. It is effective only when a later slice enables Phase C. It is not a generic command
 route, does not permit portfolio Claim, Verify or Ship, and does not relax the Host, Origin,
-cookie, CSP or body rules. Phase A and Phase B add no POST and no write. ADR-0026 and its
-three Work actions are untouched.
+cookie, CSP or body rules. Phase A performs no writes at all; Phase B adds no POST and only
+mutates the clipboard, with no Anvil-side server, repository, filesystem or audit writes.
+ADR-0026 and its three Work actions are untouched.
 
 ### Threat model
 
@@ -259,7 +279,7 @@ three Work actions are untouched.
 | Other local web pages or forms | Require the Office session cookie, the case-sensitive exact serialized `Origin` `http://<request Host>` from an allowed loopback Host and port, strict JSON, a bounded body, a one-use POST confirmation token and a separate single-order write token; a missing, malformed, `null` or foreign Origin is refused. SameSite=Strict is defence in depth, not the only check. |
 | DNS rebinding | Bind only to loopback; allow only the listener's exact `127.0.0.1` or `localhost` Host and port; require the Host to be one of those exact allowed authorities, then compare Origin case-sensitively to the literal serialized `http://<request Host>`; no CORS. |
 | Other local users or processes | Per-process random session secret (a bearer cookie), a one-use POST confirmation token, a separate single-order write token, typed terminal confirmation and a protected private receipt store. The tokens travel only in request headers and are never stored in page JavaScript beyond the in-memory preview, never placed in URLs and never logged; do not log credentials. |
-| Malicious repository or issue text | Treat it as inert, untrusted context, never as authorization. It cannot choose a slot, claim, URL, command, runner, tool or permission; render it with terminal-safe escaping, quoted with provenance, with the target held server-side. |
+| Malicious repository or issue text | Treat it as inert, untrusted context, never as authorization. It cannot choose a slot, claim, URL, command, runner, tool or permission; render it in the browser preview strictly as text and in the terminal with terminal-safe escaping, quoted with provenance, with the target held server-side. |
 | Prompt injection | Do not use "ignore instructions" prompt text as a sandbox; text may influence the model even when it cannot set authority fields. Enforce filesystem, tool, credential and network limits independently on each supported platform, and isolate project/user configuration, plugins, MCP and environment, or leave Phase C off. Never use `--auto`. |
 | Replay or duplicate POST | A one-use POST confirmation token and a separate single-order write token, each with its own binding and consumption: the confirmation token is bound to the selection, snapshot generation, instruction digest and cookie session and is consumed by the acceptance POST, which creates nothing and returns the write token; the write token is bound to the accepted selection and is consumed when the order-creation POST creates exactly one `PENDING` order, on expiry, or on any target or snapshot change. The typed terminal approval is a separate single-use human step that no browser value can satisfy. A durable receipt is created before launch, and a failed or ambiguous outcome update leaves the order uncertain. No automatic retry after an ambiguous failure. |
 | Swapped slot, claim or worktree | An opaque server-issued selection, plus revalidation of the pinned slot identity, canonical root, claim registry membership, branch, issue and captured per-instance worktree identity at submit and immediately before spawn; the identity must demonstrably change on same-path recreation, and any change or inability to verify it fails closed. |
@@ -294,8 +314,9 @@ remains off until its tests pass.
   calls no model, writes no log and refreshes nothing.
 - Phase B tests: the exact repo, issue, claim and prompt are shown before copy; cancel does
   nothing; the result says "copied" and never "submitted" or "launched"; no POST or launch
-  occurs; copying writes no persistent log or audit receipt, so clipboard mutation is the
-  only local side effect; the Work view still has exactly its three ADR-0026 actions.
+  occurs; copying makes no Anvil-side write, log or audit receipt (only the clipboard changes)
+  and promises nothing about OS or browser clipboard history; the Work view still has exactly
+  its three ADR-0026 actions.
 - Dispatch fixtures reject before any spawn: a fourth checkout, a cross-repo issue URL, a
   swapped worktree, raw target or command fields, a foreign Host, duplicate security headers,
   and a cross-site `Sec-Fetch-Site`; a same-origin `Sec-Fetch-Site` is accepted. A body over
@@ -311,6 +332,9 @@ remains off until its tests pass.
   bound to a different selection or pending order, is refused independently; a valid token is
   consumed when exactly one `PENDING` order is created, or on expiry, or on any target or
   snapshot change. Neither token is accepted on the other POST.
+- End-to-end exactly-once: replaying or racing the acceptance POST, the order-creation POST or
+  the terminal approval produces no extra orders, receipts or spawns; one terminal approval
+  yields exactly one launch and one receipt.
 - No browser-supplied value can stand in for typed terminal approval: the session cookie, a
   valid confirmation token and a valid write token still create only a `PENDING` order. The
   cookie is tested as a bearer session secret another client could present, not as proof of a
@@ -325,15 +349,19 @@ remains off until its tests pass.
   and immediately before spawn by the per-instance identity; dispatch fails closed on any
   platform or filesystem where that identity cannot be captured or compared, and path-and-
   branch equality alone never authorizes a spawn.
-- The order state machine is durable and separate from the receipt: a `PENDING` order survives
-  a restart and expires or is cancelled without a launch receipt; the exactly-one-receipt
+- The order state machine is durable and separate from the receipt, with exactly the
+  transitions defined above: `PENDING` survives a restart and moves only to `EXPIRED`,
+  `CANCELLED` or `LAUNCH-APPROVED`; `EXPIRED` and pre-launch `CANCELLED` have no launch
+  receipt; `LAUNCH-APPROVED` leads to `DISPATCHED-UNCERTAIN` and then exactly one of
+  `COMPLETED`, `REFUSED`, `TIMED-OUT`, `CANCELLED-RUNNING` or `UNKNOWN`. The exactly-one-receipt
   guarantee applies from approved launch onward. The receipt is create-only before spawn; a
   failed pre-spawn write launches nothing; a failed or ambiguous final update leaves the order
-  `DISPATCHED-UNCERTAIN` / `unknown`, never success, with no second receipt.
+  `DISPATCHED-UNCERTAIN` / `UNKNOWN`, never success, with no second receipt.
 - The terminal prints the exact repository, issue, claim/worktree and instruction before
   prompting, and renders all untrusted fields and the instruction with unambiguous escaping of
   control and bidirectional/invisible characters; hostile values cannot disguise what is
-  approved.
+  approved. The browser preview renders hostile issue and repository markup strictly as text
+  (`textContent`, never markup) and cannot inject DOM or script.
 - The prompt artifact is order-specific and no-clobber: an existing destination is refused,
   a colliding order cannot overwrite `.anvil/agent-prompt.md` or a tracked `AGENTS.md`, and a
   prior prompt is byte-for-byte preserved.
@@ -341,7 +369,7 @@ remains off until its tests pass.
   `--worktree` or `--auto`, and the claim worktree is the child's cwd, on Windows and POSIX.
   A supervised test proves the child is not detached and graceful shutdown cancels its process
   tree. Output-cap tests prove output is bounded, truncation is visible, and the cap cancels the
-  tree and records `cancelled` (`output-cap`), not success.
+  tree and records `CANCELLED-RUNNING` (`output-cap`), not success.
 - Two competing Office processes cannot both hold the canonical claim's cross-process lock or
   dispatch against the same claim; the second is refused or waits, and the global limit is
   shared. Every Anvil operation that can launch against, release, remove or otherwise
@@ -352,14 +380,17 @@ remains off until its tests pass.
   implementation gate records the v2.3.0 and per-platform capability check, and Phase C stays
   off on any platform where filesystem, tool, credential and network restrictions cannot be
   demonstrated.
-- Outcome tests distinguish refusal, permission wait, timeout, cancellation and completion.
-  An expired or cancelled `PENDING` order is known not to have launched and is never `unknown`;
-  only a dispatched order with an ambiguous spawned outcome becomes `DISPATCHED-UNCERTAIN` /
-  `unknown`. A crash after spawn but before the PID or outcome is durably recorded leaves the
-  order `DISPATCHED-UNCERTAIN`, blocks retry for the claim until the operator resolves it, and
-  is never treated as not launched. Restart reconciles it as `unknown`, never success; an
-  unresolved child blocks automatic retry and needs a fresh selection, both POST tokens and
-  terminal confirmation.
+- Outcome tests distinguish refusal, permission wait, timeout, cancellation and completion; a
+  permission wait records `TIMED-OUT` (`permission-wait`) after the runtime cap, or immediately
+  when a non-interactive run is blocked. An `EXPIRED` or pre-launch `CANCELLED` order is known
+  not to have launched and is never `UNKNOWN`; only an order past approved launch with an
+  ambiguous spawned outcome becomes `DISPATCHED-UNCERTAIN` / `UNKNOWN`. A crash after spawn but
+  before the PID or outcome is durably recorded leaves the order `DISPATCHED-UNCERTAIN`, blocks
+  the claim, and is never treated as not launched. Restart reconciles it against recorded
+  liveness but never resolves it automatically or as success. With no persisted PID or outcome,
+  no fresh token or confirmation can retry it; the claim remains blocked until the operator
+  inspects the worktree and runs the explicit terminal resolution command, which records the
+  resolution in the receipt store. Blocked-claim behaviour is tested.
 - Hostile fixtures in issue and repository text cannot choose a slot, claim, command, runner,
   tool, permission, credential or network policy, or change the confirmed instruction. Hostile
   project/user config, plugins, MCP and inherited environment cannot change tools, permissions,
