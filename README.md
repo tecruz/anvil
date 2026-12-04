@@ -88,11 +88,19 @@ anvil setup plan        # review owner-declared setup commands; never execute or
 anvil playbook check    # check the playbook registry for dead links
 anvil playbook discover # find agent tooling the curated registry does not know yet
 anvil mcp               # serve doctor, plan and crew status to an MCP client over stdio
+anvil dashboard --office # opt-in portfolio board for the three named Office checkouts
 ```
 
 Working a ticket is four commands: `anvil issue create`, `anvil claim` (branch, worktree and
 the context an agent needs), `anvil crew verify`, `anvil ship`. Run `anvil --help` for the
 rest, and add `--json` to anything for the versioned envelope the opencode plugin consumes.
+
+`anvil dashboard --office` opens the opt-in Presidency board for up to three explicitly named
+checkouts (`anvil`, `CountryTracker`, `cannon-clash`). Configure them with repeatable
+`--office-slot <slot>=<absolute-root>` flags or the user-global `office.json`, choose a local
+PNG theme with `--theme`, and open the one-time loopback URL it prints. Validated cards show
+the official `anvil dashboard --repo <root>` Work hand-off. See
+[the Office section](docs/USAGE.md#the-office-portfolio).
 
 Start with `anvil doctor` on a repository you know. If its findings are wrong, that is a bug
 worth reporting - the tool was built by auditing twenty-seven real repositories, and the bugs

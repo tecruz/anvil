@@ -36,8 +36,8 @@ that supersedes it. The status line at the top is the source of truth.
 | [0025](0025-local-dashboard.md) | The local dashboard is a read-only view over CLI JSON | accepted |
 | [0026](0026-dashboard-gated-actions.md) | Three confirm-gated dashboard actions | accepted |
 | [0027](0027-3d-comparison-postponed.md) | The 3D comparison is postponed | accepted |
-| [0028](0028-portfolio-presidency.md) | The opt-in portfolio opens on the Presidency board | proposed |
-| [0029](0029-presentation-only-png-themes.md) | Office PNG themes change only visuals and labels | proposed |
+| [0028](0028-portfolio-presidency.md) | The opt-in portfolio opens on the Presidency board | accepted |
+| [0029](0029-presentation-only-png-themes.md) | Office PNG themes change only visuals and labels | accepted |
 
 The [architecture document](../ARCHITECTURE.md) describes the system as it is today; these
 describe the decisions that shaped it.

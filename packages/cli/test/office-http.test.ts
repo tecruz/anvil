@@ -65,7 +65,7 @@ function writeTheme(configHome: string, id: string, image: Buffer): void {
   writeFileSync(join(directory, 'office.png'), image)
 }
 
-function snapshot(): OfficeSnapshot {
+function snapshot(themeId: string | null = null): OfficeSnapshot {
   const at = '2026-12-03T10:00:00.000Z'
   const slots: OfficeSnapshotSlot[] = OFFICE_SLOT_NAMES.map((name) => ({
     name,
@@ -80,14 +80,18 @@ function snapshot(): OfficeSnapshot {
       crewStatus: { status: 'not-run', data: null, error: null, argv: null, cwd: null, snapshotAt: at },
     },
   }))
-  return { schemaVersion: 1, snapshotAt: at, slots, themeId: null, notices: [] }
+  return { schemaVersion: 1, snapshotAt: at, slots, themeId, notices: [] }
 }
 
 async function withServer<T>(
   theme: Parameters<typeof createOfficeServer>[0]['theme'],
   fn: (server: OfficeServerHandle) => Promise<T>,
 ): Promise<T> {
-  const server = await createOfficeServer({ loadSnapshot: async () => snapshot(), theme, token: 'office-theme-token' })
+  const server = await createOfficeServer({
+    loadSnapshot: async () => snapshot(theme.themeId),
+    theme,
+    token: 'office-theme-token',
+  })
   try {
     return await fn(server)
   } finally {
@@ -127,8 +131,16 @@ describe('Office theme HTTP integration', () => {
         assert.deepEqual(Buffer.from(await served.arrayBuffer()), image)
 
         const body = (await (await authed(server, '/api/snapshot')).json()) as {
-          presentation: { name: string | null; labels: Record<string, string>; notices: string[] }
+          themeId: string | null
+          presentation: {
+            themeId: string | null
+            name: string | null
+            labels: Record<string, string>
+            notices: string[]
+          }
         }
+        assert.equal(body.themeId, selection.themeId)
+        assert.equal(body.presentation.themeId, selection.themeId)
         assert.equal(body.presentation.name, 'Harbour Lantern FC')
         assert.equal(body.presentation.labels.presidency, 'The board')
         assert.equal(body.presentation.labels.medical, 'Treatment room')
@@ -169,9 +181,11 @@ describe('Office theme HTTP integration', () => {
         assert.deepEqual(Buffer.from(await served.arrayBuffer()), defaultAtlas)
 
         const body = (await (await authed(server, '/api/snapshot')).json()) as {
+          themeId: string | null
           presentation: { themeId: string | null; labels: Record<string, string>; notices: string[] }
         }
-        assert.equal(body.presentation.themeId, null)
+        assert.equal(body.themeId, selection.themeId)
+        assert.equal(body.presentation.themeId, selection.themeId)
         assert.deepEqual(body.presentation.labels, {})
         assert.match(body.presentation.notices.join(' '), /using the default theme/)
       },

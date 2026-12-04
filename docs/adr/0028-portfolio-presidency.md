@@ -1,7 +1,8 @@
 # ADR-0028: The opt-in portfolio opens on the Presidency board
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-30
+- Accepted: 2026-12-04
 - Companion to [ADR-0025](0025-local-dashboard.md)
 - Amends [ADR-0025](0025-local-dashboard.md) for the portfolio listener's routes and its
   three-source snapshot, separate from the single-repo refresh and staging view
@@ -26,7 +27,7 @@ remains the default. Per-slot roots use `--office-slot <slot>=<root>`, where `<s
 `anvil`, `CountryTracker` or `cannon-clash`; it may be given once per slot, and a repeated
 slot or an unknown slot name is a startup error. `--office` cannot be combined with `--repo`;
 `--office-slot` and `--theme` are valid only with `--office`. These flag names are part of
-this proposal.
+this decision.
 Portfolio mode skips the CLI's launch-directory repo discovery and the single-repo
 dashboard's repository guard; it does not query the launch directory for a repo.
 
@@ -146,8 +147,8 @@ dashboard's repository guard; it does not query the launch directory for a repo.
   the Work action runner, and for its startup revision probe. This hardens the existing
   command without changing ADR-0026's actions. A clickable cross-listener link is deferred
   until a later change provides a trusted listener-to-root binding; portfolio pages must
-  never embed or forward another listener's token or cookie. Accepting this proposed ADR is
-  the maintainer's approval of that narrowing.
+  never embed or forward another listener's token or cookie. The maintainer accepted this
+  ADR on 2026-12-04, approving that narrowing.
 - **No portfolio actions in the MVP.** Claim, Verify and Ship stay in single-repo Work under
   [ADR-0026](0026-dashboard-gated-actions.md). A later ADR for office-initiated or
   office-targeted actions must keep destination resolution and enforcement in the CLI.

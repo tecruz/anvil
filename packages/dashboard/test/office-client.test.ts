@@ -41,6 +41,8 @@ import {
   officeFloorRowRange,
   officeFloorRowsNeeded,
   officeFloorScrollOffset,
+  officeHandoffCommands,
+  officeHandoffLines,
   officeImageStateAfter,
   officeKebab,
   officeLiveness,
@@ -171,6 +173,37 @@ function themedSnapshot(): OfficeSnapshot & { presentation: OfficePresentation }
 
 function itemsText(items: Array<{ title: string; lines: string[] }>): string {
   return items.map((item) => `${item.title}\n${item.lines.join('\n')}`).join('\n\n')
+}
+
+/** The tiny inverse of the POSIX renderer, used to prove a root survives as one argument. */
+function parsePosixRepo(command: string): string {
+  const prefix = 'anvil dashboard --repo '
+  assert.ok(command.startsWith(prefix), command)
+  const quoted = command.slice(prefix.length)
+  assert.ok(quoted.startsWith("'") && quoted.endsWith("'"), command)
+  return quoted.slice(1, -1).replace(/'\\''/g, "'")
+}
+
+/** The tiny inverse of the PowerShell renderer. */
+function parsePowershellRepo(command: string): string {
+  const prefix = 'anvil dashboard --repo '
+  assert.ok(command.startsWith(prefix), command)
+  const quoted = command.slice(prefix.length)
+  assert.ok(quoted.startsWith("'") && quoted.endsWith("'"), command)
+  return quoted.slice(1, -1).replace(/''/g, "'")
+}
+
+/** The tiny inverse of the cmd.exe renderer, including its trailing-backslash doubling. */
+function parseCmdRepo(command: string): string {
+  const prefix = 'anvil dashboard --repo '
+  assert.ok(command.startsWith(prefix), command)
+  const quoted = command.slice(prefix.length)
+  assert.ok(quoted.startsWith('"') && quoted.endsWith('"'), command)
+  const inner = quoted.slice(1, -1)
+  const trailing = /(\\+)$/.exec(inner)
+  if (trailing === null) return inner
+  const run = trailing[1] ?? ''
+  return inner.slice(0, inner.length - run.length) + '\\'.repeat(run.length / 2)
 }
 
 class OfficeDomElement {
@@ -1328,6 +1361,196 @@ describe('Office view model', () => {
     assert.equal(view.hostedCi, OFFICE_HOSTED_CI_LABEL)
     assert.deepEqual(view.notices, ['snapshot notice', 'theme notice'])
     assert.equal(view.snapshotAt, AT)
+  })
+
+  test('B and C grades appear for their slots in both views', () => {
+    const view = buildOfficeViewModel(
+      snapshot([
+        slot('anvil', { doctor: result({ grade: 'B', degraded: [] }) }),
+        slot('CountryTracker', { doctor: result({ grade: 'C', degraded: [] }) }),
+      ]),
+      null,
+      false,
+      'posix',
+    )
+    const presidency = itemsText(officeCardsForRoom(view, 'presidency'))
+    assert.match(presidency, /Doctor grade: B/)
+    assert.match(presidency, /Doctor grade: C/)
+    const list = view.list
+      .filter((entry) => entry.room === 'presidency')
+      .map((entry) => entry.text)
+      .join('\n')
+    assert.match(list, /Doctor grade: B/)
+    assert.match(list, /Doctor grade: C/)
+    assert.equal(officeCardsForRoom(view, 'medical').length, 0, 'B and C stay out of Medical')
+  })
+
+  test('default and synthetic themes keep evidence, argv and the hand-off identical', () => {
+    const root = '/tmp/theme parity repo'
+    const data = snapshot([
+      slot('anvil', {
+        plan: result(
+          {
+            warnings: [],
+            suggestions: [{ id: 'fix:theme-parity', title: 'Keep evidence', detail: 'The facts do not move.' }],
+          },
+          { status: 'ok', error: null },
+        ),
+      }),
+    ])
+    data.slots[0]!.canonicalRoot = root
+    data.slots[0]!.sources.plan.argv = ['plan', '--offline', '--json']
+    data.slots[0]!.sources.plan.cwd = root
+
+    const plain = buildOfficeViewModel(data, null, false, 'posix')
+    const themed = buildOfficeViewModel(
+      data,
+      {
+        themeId: 'synthetic',
+        name: 'Synthetic club',
+        labels: { presidency: 'The board', medical: 'Treatment room' },
+        notices: ['theme notice'],
+      },
+      true,
+      'posix',
+    )
+    const plainItems = officeCardsForRoom(plain, 'presidency')
+    const themedItems = officeCardsForRoom(themed, 'presidency')
+    assert.deepEqual(
+      themedItems.map((item) => item.lines),
+      plainItems.map((item) => item.lines),
+      'theme labels must not change evidence or argv',
+    )
+    assert.deepEqual(
+      themedItems.map((item) => item.title),
+      plainItems.map((item) => item.title),
+    )
+    assert.equal(themed.rooms[0]?.visualLabel, 'The board')
+    assert.equal(plain.rooms[0]?.visualLabel, OFFICE_ROOM_LABELS.presidency)
+    assert.deepEqual(themedItems, plainItems)
+  })
+
+  test('validated cards show the canonical root and the official Work hand-off', () => {
+    const root = "/tmp/Office check 'quoted' $HOME `tick`"
+    const data = snapshot([
+      slot('anvil', {
+        plan: result(
+          {
+            warnings: [],
+            suggestions: [{ id: 'fix:handoff', title: 'Hand off to Work', detail: 'Open the single-repo view.' }],
+          },
+          { status: 'ok', error: null },
+        ),
+      }),
+    ])
+    data.slots[0]!.canonicalRoot = root
+    data.slots[0]!.sources.plan.cwd = root
+
+    const view = buildOfficeViewModel(data, null, false, 'posix')
+    const card = officeCardsForRoom(view, 'presidency').find((item) => item.kind === 'recommendation')
+    assert.ok(card)
+    const text = card.lines.join('\n')
+    assert.match(text, /Canonical root \(validated at snapshot time\):/)
+    assert.ok(
+      card.lines.includes(`Canonical root (validated at snapshot time): ${root}`),
+      'the canonical root stays on its own line, unquoted',
+    )
+    const posixCommand = `anvil dashboard --repo '${root.replace(/'/g, "'\\''")}'`
+    assert.ok(card.lines.includes(`POSIX shell: ${posixCommand}`), text)
+    assert.match(text, /Open the printed startup URL, then select Work/)
+    const list = view.list.find((entry) => entry.title === card.title)
+    assert.ok(list)
+    assert.match(list.text, /validated at snapshot time/)
+    assert.match(list.text, /anvil dashboard --repo/)
+  })
+
+  test('a canonical root with a newline cannot add an apparent card line', () => {
+    const root = '/tmp/office\nInjected line\rwith return'
+    const data = snapshot([
+      slot('anvil', {
+        plan: result(
+          {
+            warnings: [],
+            suggestions: [{ id: 'fix:handoff', title: 'Hand off to Work', detail: 'Open the single-repo view.' }],
+          },
+          { status: 'ok', error: null },
+        ),
+      }),
+    ])
+    data.slots[0]!.canonicalRoot = root
+    data.slots[0]!.sources.plan.cwd = root
+
+    const lines = officeHandoffLines(root, 'posix')
+    assert.ok(
+      lines.includes('Canonical root (validated at snapshot time): /tmp/office\\nInjected line\\rwith return'),
+      lines.join('\n'),
+    )
+    assert.equal(lines.filter((line) => line.startsWith('Canonical root (validated at snapshot time):')).length, 1)
+    assert.equal(
+      lines.some((line) => /[\u0000-\u001f\u007f]/.test(line)),
+      false,
+      'displayed lines never contain raw control characters',
+    )
+
+    const view = buildOfficeViewModel(data, null, false, 'posix')
+    const card = officeCardsForRoom(view, 'presidency').find((item) => item.kind === 'recommendation')
+    assert.ok(card)
+    assert.equal(card.lines.filter((line) => line.startsWith('Canonical root (validated at snapshot time):')).length, 1)
+    assert.equal(
+      card.lines.some((line) => /[\u0000-\u001f\u007f]/.test(line)),
+      false,
+    )
+  })
+
+  test('Windows hand-off renders PowerShell and cmd.exe with the root as one argument', () => {
+    const root = String.raw`C:\Work\A & B ^ C\O'Brien`
+    const commands = officeHandoffCommands(root, 'windows')
+    assert.deepEqual(
+      commands.map((entry) => entry.shell),
+      ['PowerShell', 'cmd.exe'],
+    )
+    assert.equal(commands[0]?.command, String.raw`anvil dashboard --repo 'C:\Work\A & B ^ C\O''Brien'`)
+    assert.equal(commands[1]?.command, String.raw`anvil dashboard --repo "C:\Work\A & B ^ C\O'Brien"`)
+    assert.equal(parsePowershellRepo(commands[0]?.command ?? ''), root)
+    assert.equal(parseCmdRepo(commands[1]?.command ?? ''), root)
+    for (const entry of commands) assert.equal(entry.notice, null)
+
+    const lines = officeHandoffLines(root, 'windows')
+    assert.ok(lines.includes(`PowerShell: ${commands[0]?.command}`))
+    assert.ok(lines.includes(`cmd.exe: ${commands[1]?.command}`))
+
+    const trailingRoot = 'C:\\trailing\\'
+    const trailing = officeHandoffCommands(trailingRoot, 'windows')
+    assert.equal(trailing[1]?.command, 'anvil dashboard --repo "C:\\trailing\\\\"')
+    assert.equal(parseCmdRepo(trailing[1]?.command ?? ''), trailingRoot)
+  })
+
+  test('cmd.exe shows a clear notice instead of a wrong command for unsafe paths', () => {
+    for (const root of [String.raw`C:\100%\repo`, String.raw`C:\bang!\repo`, String.raw`C:\quote"repo`]) {
+      const commands = officeHandoffCommands(root, 'windows')
+      assert.equal(commands[0]?.command, `anvil dashboard --repo '${root}'`, root)
+      assert.equal(commands[1]?.command, null, root)
+      assert.match(commands[1]?.notice ?? '', /cannot be safely quoted for cmd\.exe/, root)
+    }
+  })
+
+  test('POSIX and PowerShell hand-off commands round-trip every quoted character', () => {
+    const roots = [
+      '/tmp/with spaces/repo',
+      '/tmp/with \'single\' and "double"/repo',
+      '/tmp/with $HOME and `backticks`/repo',
+    ]
+    for (const root of roots) {
+      const posix = officeHandoffCommands(root, 'posix')[0]
+      assert.equal(parsePosixRepo(posix?.command ?? ''), root)
+      const powershell = officeHandoffCommands(root, 'windows')[0]
+      assert.equal(parsePowershellRepo(powershell?.command ?? ''), root)
+    }
+
+    const newline = officeHandoffCommands('/tmp/line\nbreak', 'posix')[0]
+    assert.equal(newline?.command, null)
+    assert.match(newline?.notice ?? '', /control characters/)
+    assert.match(officeHandoffLines('/tmp/line\rbreak', 'posix').join('\n'), /control characters/)
   })
 
   test('all 40 agents in one room are rendered in both the scene and the list', () => {

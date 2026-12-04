@@ -141,8 +141,13 @@ export async function run(argv: string[]): Promise<number> {
   // install. Commands that do need a repository discover it again inside their own `run`,
   // where the failure is funnelled into an envelope with the real exit code. The dashboard
   // alone clears repository-selection overrides so its `--repo` and current directory cannot
-  // be redirected by an inherited GIT_DIR or GIT_WORK_TREE.
-  const repo = await discoverRepoBestEffort(command.name === 'dashboard' ? clearGitRepositoryOverrides() : undefined)
+  // be redirected by an inherited GIT_DIR or GIT_WORK_TREE. Office portfolio mode does not
+  // discover the launch directory at all (ADR-0028): it is not the repository it presents.
+  const officeDashboard =
+    command.name === 'dashboard' && rest.some((argument) => argument === '--office' || argument.startsWith('--office='))
+  const repo = officeDashboard
+    ? null
+    : await discoverRepoBestEffort(command.name === 'dashboard' ? clearGitRepositoryOverrides() : undefined)
 
   const colorEnabled = shouldUseColor({
     noColor,

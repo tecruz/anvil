@@ -1,7 +1,8 @@
 # ADR-0029: Office PNG themes change only visuals and labels
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-30
+- Accepted: 2026-12-04
 - Companion to [ADR-0028](0028-portfolio-presidency.md)
 - Amends [ADR-0025](0025-local-dashboard.md) for one image route and an `img-src` exception,
   both limited to the portfolio listener

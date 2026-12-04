@@ -14,6 +14,8 @@ import { createDashboardServer, type DashboardInvoke, type StagedFileView, type 
 import { diffFile, inspectStaging, readRepoFile, readStaged, renderUnifiedDiff, summarize } from '@anvil/derive'
 import { clearGitRepositoryOverrides } from '@anvil/git'
 import { createCliInvoker, DASHBOARD_ACTION_TIMEOUT_MS } from '../mcp.ts'
+import { startOffice } from '../office/launch.ts'
+import { parseOfficeOptions } from '../office/options.ts'
 import { evidenceStore, headRevision, readVerificationEvidence } from './crew.ts'
 import type { Command } from './types.ts'
 
@@ -107,7 +109,8 @@ export function dashboardInvokers(
 export const dashboardCommand: Command = {
   name: 'dashboard',
   summary: 'Start a local overview with a task brief, readiness, context and work, with gated actions.',
-  usage: 'anvil dashboard [--repo <dir>] [--port <n>]',
+  usage:
+    'anvil dashboard [--repo <dir>] [--port <n>] | anvil dashboard --office [--office-slot <slot>=<root>]... [--theme <id>] [--port <n>]',
   details: [
     'Serves a small page over the same JSON contracts the CLI prints. It does not replace any',
     'command. Refresh re-reads the CLI output; the page is a snapshot, not a live agent view.',
@@ -125,69 +128,149 @@ export const dashboardCommand: Command = {
     'The server binds to 127.0.0.1 only. Open the one-time URL it prints; the session token',
     'is then kept in an HttpOnly cookie. Stop it with Ctrl+C.',
     '',
-    '--repo <dir>  repository to show; defaults to the current repository',
-    '--port <n>    port to bind; 0 (the default) asks the OS for a free port',
+    '--office starts the opt-in Office portfolio board instead. It does not query the launch',
+    'directory for a repository. Configure the three fixed checkouts with repeatable',
+    '--office-slot anvil=<root>, --office-slot CountryTracker=<root> and',
+    '--office-slot cannon-clash=<root>, or in office.json under ANVIL_CONFIG_HOME. Slot roots',
+    'must be absolute; ~ is not expanded. --theme selects a local PNG theme for this launch;',
+    'without it, the office.json theme is used. --office cannot be combined with --repo, and',
+    'the Office-only flags require --office. Open the printed URL and use the hand-off shown',
+    'on a validated card to open that repository in the single-repo dashboard.',
+    '',
+    '--repo <dir>        repository to show; defaults to the current repository',
+    '--port <n>          port to bind; 0 (the default) asks the OS for a free port',
+    '--office            start the portfolio Office board instead of the single-repo view',
+    '--office-slot <slot>=<root>  set one fixed slot root; repeat once per slot',
+    '--theme <id>        local theme id from ANVIL_CONFIG_HOME/themes/<id>',
   ].join('\n'),
   flags: {
     json: { type: 'boolean', short: 'j' },
     help: { type: 'boolean', short: 'h' },
     repo: { type: 'string' },
     port: { type: 'string' },
+    office: { type: 'boolean' },
+    'office-slot': { type: 'string', multiple: true },
+    theme: { type: 'string' },
   },
 
   async run(ctx, rawArgs) {
     const args = parseCliArgs(rawArgs, dashboardCommand.flags)
     const port = parsePort(args.values.port)
-    const target = typeof args.values.repo === 'string' ? args.values.repo : undefined
-    const repoRoot = target === undefined ? ctx.repoRoot : resolve(ctx.cwd, target)
-    if (repoRoot === null || repoRoot === '') {
-      throw new AnvilError(ErrorCode.NotAGitRepo, 'Not inside a git repository', {
-        hint: 'Run `anvil dashboard` inside a repository, or pass --repo <dir>.',
-      })
-    }
-    if (!existsSync(repoRoot) || !statSync(repoRoot).isDirectory()) {
-      throw new AnvilError(ErrorCode.NotAGitRepo, `No such repository directory: ${repoRoot}`, {
-        hint: 'Pass an existing repository root to --repo.',
-      })
+    const office = args.values.office === true
+    const hasOfficeSlot = args.values['office-slot'] !== undefined
+    const hasTheme = args.values.theme !== undefined
+
+    if (!office) {
+      if (hasOfficeSlot || hasTheme) {
+        throw new AnvilError(ErrorCode.Usage, '--office-slot and --theme require --office', {
+          hint: 'Add --office to start the portfolio Office board.',
+        })
+      }
+      return runSingleRepoDashboard(ctx, port, args.values.repo)
     }
 
-    // Resolve the bounded evidence store and sample the HEAD commit once with read-only Git
-    // flags. A page load or refresh never launches Git: a brief only reads the cached snapshot.
-    const store = evidenceStore(repoRoot)
-    // The revision is provenance, not a gate. A missing or broken Git (ToolMissing, a failed
-    // probe, a non-repository worktree) must not stop the read-only dashboard from listening:
-    // leave currentRevision null so the snapshot reports verification as explicitly unknown.
-    let currentRevision: string | null = null
-    try {
-      currentRevision = await headRevision(repoRoot, clearGitRepositoryOverrides())
-    } catch {
-      currentRevision = null
+    if (args.values.repo !== undefined) {
+      throw new AnvilError(ErrorCode.Usage, '--office cannot be combined with --repo', {
+        hint: 'Configure Office roots with --office-slot <slot>=<root> instead.',
+      })
     }
-    const { invoke, invokeAction } = dashboardInvokers()
-    const server = await createDashboardServer({
-      cwd: repoRoot,
+    const officeOptions = parseOfficeOptions(args)
+    const launched = await startOffice({
+      slots: officeOptions.slots,
+      themeId: officeOptions.themeId,
       port,
-      invoke,
-      invokeAction,
-      readStaged: () => stagedView(repoRoot),
-      currentRevision,
-      ...(store === null ? {} : { readVerification: () => readVerificationEvidence(store) }),
     })
 
+    const configuredSlots = launched.config.slots
+    const startupNotices = [...launched.configNotices, ...launched.theme.notices]
+    const note = 'Local; read-only. Open the URL once, then select Work for a repository from a card; stop with Ctrl+C.'
     ctx.out(
       {
         schemaVersion: 1,
-        url: server.url,
-        repository: repoRoot,
-        note: 'Local; read-only by default with three confirm-gated Work actions. Open the URL once; stop with Ctrl+C.',
+        url: launched.server.url,
+        office: true,
+        slots: { ...configuredSlots },
+        themeId: launched.theme.themeId,
+        themeSource: launched.theme.source,
+        configFileState: launched.configFileState,
+        notices: startupNotices,
+        note,
       },
       () =>
         [
-          `${ctx.style.green('dashboard')} ${server.url}`,
-          `  repository  ${repoRoot}`,
+          `${ctx.style.green('office')} ${launched.server.url}`,
+          `  mode    portfolio (${launched.configFileState === 'missing' ? 'flags only' : 'office.json'})`,
+          `  slots   ${renderOfficeSlots(configuredSlots)}`,
+          `  theme   ${launched.theme.themeId === null ? 'default' : launched.theme.themeId} (${launched.theme.source})`,
+          ...(startupNotices.length === 0 ? [] : ['  notices', ...startupNotices.map((notice) => `    ${notice}`)]),
           '',
-          '  Local; read-only by default. Open the URL once; stop with Ctrl+C.',
+          `  ${note}`,
         ].join('\n'),
     )
+
+    return await launched.wait()
   },
+}
+
+function renderOfficeSlots(slots: Partial<Record<string, string>>): string {
+  const entries = Object.entries(slots)
+  return entries.length === 0 ? 'none configured' : entries.map(([name, root]) => `${name}=${root}`).join(', ')
+}
+
+async function runSingleRepoDashboard(
+  ctx: Parameters<Command['run']>[0],
+  port: number,
+  repoValue: string | boolean | string[] | undefined,
+): Promise<number | void> {
+  const target = typeof repoValue === 'string' ? repoValue : undefined
+  const repoRoot = target === undefined ? ctx.repoRoot : resolve(ctx.cwd, target)
+  if (repoRoot === null || repoRoot === '') {
+    throw new AnvilError(ErrorCode.NotAGitRepo, 'Not inside a git repository', {
+      hint: 'Run `anvil dashboard` inside a repository, or pass --repo <dir>.',
+    })
+  }
+  if (!existsSync(repoRoot) || !statSync(repoRoot).isDirectory()) {
+    throw new AnvilError(ErrorCode.NotAGitRepo, `No such repository directory: ${repoRoot}`, {
+      hint: 'Pass an existing repository root to --repo.',
+    })
+  }
+
+  // Resolve the bounded evidence store and sample the HEAD commit once with read-only Git
+  // flags. A page load or refresh never launches Git: a brief only reads the cached snapshot.
+  const store = evidenceStore(repoRoot)
+  // The revision is provenance, not a gate. A missing or broken Git (ToolMissing, a failed
+  // probe, a non-repository worktree) must not stop the read-only dashboard from listening:
+  // leave currentRevision null so the snapshot reports verification as explicitly unknown.
+  let currentRevision: string | null = null
+  try {
+    currentRevision = await headRevision(repoRoot, clearGitRepositoryOverrides())
+  } catch {
+    currentRevision = null
+  }
+  const { invoke, invokeAction } = dashboardInvokers()
+  const server = await createDashboardServer({
+    cwd: repoRoot,
+    port,
+    invoke,
+    invokeAction,
+    readStaged: () => stagedView(repoRoot),
+    currentRevision,
+    ...(store === null ? {} : { readVerification: () => readVerificationEvidence(store) }),
+  })
+
+  ctx.out(
+    {
+      schemaVersion: 1,
+      url: server.url,
+      repository: repoRoot,
+      note: 'Local; read-only by default with three confirm-gated Work actions. Open the URL once; stop with Ctrl+C.',
+    },
+    () =>
+      [
+        `${ctx.style.green('dashboard')} ${server.url}`,
+        `  repository  ${repoRoot}`,
+        '',
+        '  Local; read-only by default. Open the URL once; stop with Ctrl+C.',
+      ].join('\n'),
+  )
 }
