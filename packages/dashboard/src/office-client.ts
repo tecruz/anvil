@@ -902,6 +902,111 @@ function officeArgv(parts: unknown): string {
   return officeArray(parts).map(officeText).join(' ')
 }
 
+export type OfficeHandoffPlatform = 'windows' | 'posix'
+export type OfficeHandoffShell = 'PowerShell' | 'cmd.exe' | 'POSIX shell'
+
+export interface OfficeHandoffCommand {
+  shell: OfficeHandoffShell
+  /** The complete command, or null when this root cannot be safely quoted for the shell. */
+  command: string | null
+  /** A clear reason and alternative when `command` is null. */
+  notice: string | null
+}
+
+/** True when a value contains a control character that no single-line card can render safely. */
+function officeHandoffUnsafe(value: string): boolean {
+  return /[\u0000-\u001f\u007f]/.test(value)
+}
+
+/** POSIX single-quote quoting: everything is literal, including $, backticks and quotes. */
+function officePosixQuote(value: string): string | null {
+  if (officeHandoffUnsafe(value)) return null
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+/** PowerShell single-quote quoting: a literal quote is doubled, $ and ` stay literal. */
+function officePowershellQuote(value: string): string | null {
+  if (officeHandoffUnsafe(value)) return null
+  return `'${value.replace(/'/g, "''")}'`
+}
+
+/**
+ * cmd.exe quoting.
+ *
+ * Double quotes protect spaces and the command metacharacters `&`, `^`, `|`, `<`, `>`,
+ * `(` and `)`. `%` and `!` are still expanded by cmd (including inside quotes), and a
+ * literal `"` cannot appear in a Windows filename. For those values a quoted command would
+ * be wrong, so the caller shows a notice instead. A trailing run of backslashes is doubled
+ * so the closing quote is not consumed by Windows command-line parsing.
+ */
+function officeCmdQuote(value: string): string | null {
+  if (officeHandoffUnsafe(value) || /["!%]/.test(value)) return null
+  return `"${value.replace(/(\\+)$/, (match) => `${match}${match}`)}"`
+}
+
+/**
+ * The shell commands for the Work hand-off at snapshot time.
+ *
+ * Windows cannot reliably know whether the operator will paste into PowerShell or cmd.exe,
+ * so both are rendered. macOS and Linux render a POSIX shell command.
+ */
+export function officeHandoffCommands(root: string, platform: OfficeHandoffPlatform): OfficeHandoffCommand[] {
+  const commands: OfficeHandoffCommand[] = []
+  if (platform === 'windows') {
+    const powershell = officePowershellQuote(root)
+    commands.push({
+      shell: 'PowerShell',
+      command: powershell === null ? null : `anvil dashboard --repo ${powershell}`,
+      notice:
+        powershell === null
+          ? 'This path contains control characters and cannot be shown as a safe PowerShell command.'
+          : null,
+    })
+    const cmd = officeCmdQuote(root)
+    commands.push({
+      shell: 'cmd.exe',
+      command: cmd === null ? null : `anvil dashboard --repo ${cmd}`,
+      notice:
+        cmd === null ? 'This path cannot be safely quoted for cmd.exe; use the PowerShell command instead.' : null,
+    })
+    return commands
+  }
+
+  const posix = officePosixQuote(root)
+  commands.push({
+    shell: 'POSIX shell',
+    command: posix === null ? null : `anvil dashboard --repo ${posix}`,
+    notice:
+      posix === null
+        ? 'This path contains control characters and cannot be shown as a safe POSIX shell command.'
+        : null,
+  })
+  return commands
+}
+
+/** The browser platform is only used to choose which shell instructions to display. */
+export function officeHandoffPlatform(): OfficeHandoffPlatform {
+  const label = typeof navigator === 'undefined' ? '' : `${navigator.userAgent ?? ''} ${navigator.platform ?? ''}`
+  return /windows|win32|win64/i.test(label) ? 'windows' : 'posix'
+}
+
+/**
+ * The canonical root and official single-repo command shown on a validated card.
+ *
+ * The root stays on its own line and the command is text only: ADR-0028 defers a clickable
+ * cross-listener link until a later change can bind it to a trusted root.
+ */
+export function officeHandoffLines(root: string | null, platform: OfficeHandoffPlatform): string[] {
+  if (root === null || root === '') return []
+  const lines = [`Canonical root (validated at snapshot time): ${root}`]
+  for (const entry of officeHandoffCommands(root, platform)) {
+    if (entry.command !== null) lines.push(`${entry.shell}: ${entry.command}`)
+    else lines.push(`${entry.shell}: ${entry.notice ?? 'This path cannot be shown as a safe command.'}`)
+  }
+  lines.push('Open the printed startup URL, then select Work.')
+  return lines
+}
+
 function officeItem(
   options: Partial<OfficeViewItem> & Pick<OfficeViewItem, 'kind' | 'title' | 'lines'>,
 ): OfficeViewItem {
@@ -953,7 +1058,10 @@ export function assignOfficeRooms(snapshot: OfficeSnapshot): OfficeRoomAssignmen
   return { presidency, dressingRoom, medical, youthAcademy }
 }
 
-function officePresidencyItems(snapshot: OfficeSnapshot): OfficeViewItem[] {
+function officePresidencyItems(
+  snapshot: OfficeSnapshot,
+  platform: OfficeHandoffPlatform = officeHandoffPlatform(),
+): OfficeViewItem[] {
   const items: OfficeViewItem[] = []
   for (const slot of officeOrderedSlots(snapshot)) {
     const degradedLines = officeDegradedLines(slot)
@@ -981,6 +1089,7 @@ function officePresidencyItems(snapshot: OfficeSnapshot): OfficeViewItem[] {
     }
 
     const source = slot.sources.plan
+    const handoff = officeHandoffLines(slot.canonicalRoot, platform)
     const snapshotAt = source.snapshotAt
     if (source.status !== 'ok') {
       items.push(
@@ -993,6 +1102,7 @@ function officePresidencyItems(snapshot: OfficeSnapshot): OfficeViewItem[] {
             `Reason: ${source.error ?? (source.status === 'not-run' ? 'The plan source was not run.' : 'The plan source failed without a reason.')}`,
             officeGradeLine(slot),
             ...degradedLines,
+            ...handoff,
           ],
           status: 'unavailable',
           sprites: ['presidencyTaskBoard'],
@@ -1016,6 +1126,7 @@ function officePresidencyItems(snapshot: OfficeSnapshot): OfficeViewItem[] {
             'Reason: the plan payload does not have the expected warnings and suggestions shape.',
             officeGradeLine(slot),
             ...degradedLines,
+            ...handoff,
           ],
           status: 'unavailable',
           sprites: ['presidencyTaskBoard'],
@@ -1043,6 +1154,7 @@ function officePresidencyItems(snapshot: OfficeSnapshot): OfficeViewItem[] {
             ...(partial ? [`Warnings: ${warnings.join('; ')}`] : []),
             officeGradeLine(slot),
             ...degradedLines,
+            ...handoff,
           ],
           status: partial ? 'partial' : 'complete',
           sprites: ['presidencyTaskBoard'],
@@ -1074,6 +1186,7 @@ function officePresidencyItems(snapshot: OfficeSnapshot): OfficeViewItem[] {
             'Context: the office clears Git repository-selection overrides and applies its read restrictions.',
             officeGradeLine(slot),
             ...degradedLines,
+            ...handoff,
           ],
           status: 'recommendation',
           sprites: ['presidencyTaskBoard'],
@@ -1301,9 +1414,10 @@ export function buildOfficeViewModel(
   snapshot: OfficeSnapshot,
   presentation: OfficePresentation | null = null,
   applyThemeLabels = false,
+  platform: OfficeHandoffPlatform = officeHandoffPlatform(),
 ): OfficeViewModel {
   const itemsByRoom: Record<OfficeRoomKey, OfficeViewItem[]> = {
-    presidency: officePresidencyItems(snapshot),
+    presidency: officePresidencyItems(snapshot, platform),
     dressingRoom: officeDressingItems(snapshot),
     medical: officeMedicalItems(snapshot),
     youthAcademy: officeYouthItems(snapshot),
@@ -1443,6 +1557,13 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officeSlotStatusText,
   officePlanPayload,
   officeArgv,
+  officeHandoffUnsafe,
+  officePosixQuote,
+  officePowershellQuote,
+  officeCmdQuote,
+  officeHandoffCommands,
+  officeHandoffPlatform,
+  officeHandoffLines,
   officeItem,
   officeOrderedSlots,
   assignOfficeRooms,

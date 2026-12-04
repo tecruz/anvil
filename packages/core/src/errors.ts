@@ -49,6 +49,7 @@ export const ErrorCode = {
   UnsupportedHost: 'UNSUPPORTED_HOST',
   ThresholdNotMet: 'THRESHOLD_NOT_MET',
   StaleStaging: 'STALE_STAGING',
+  DashboardBindFailed: 'DASHBOARD_BIND_FAILED',
   Internal: 'INTERNAL',
 } as const
 
@@ -66,6 +67,7 @@ const CODE_TO_EXIT: Record<ErrorCodeValue, ExitCodeValue> = {
   [ErrorCode.UnsupportedHost]: ExitCode.Auth,
   [ErrorCode.ThresholdNotMet]: ExitCode.Threshold,
   [ErrorCode.StaleStaging]: ExitCode.StaleStaging,
+  [ErrorCode.DashboardBindFailed]: ExitCode.Failure,
   [ErrorCode.Internal]: ExitCode.Internal,
 }
 

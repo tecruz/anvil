@@ -744,7 +744,7 @@ accepts. This table is the summary; the help text is the contract.
 | `anvil config` | `show`, `path`, `init` — inspect or scaffold configuration. |
 | `anvil playbook` | `list`, `show`, `check`, `add`, `discover` — the guidance registry. |
 | `anvil mcp` | Serve `doctor`, `plan` and `crew status` to MCP clients over stdio. Read-only. |
-| `anvil dashboard` | Loopback-only overview of a task brief, readiness, context and work. `--repo <dir>`, `--port <n>`. |
+| `anvil dashboard` | Loopback-only overview of a task brief, readiness, context and work. `--repo <dir>`, `--port <n>`. Add `--office` for the three-slot portfolio board with `--office-slot <slot>=<root>` and `--theme <id>`. |
 | `anvil version` | The anvil version and the JSON schema version. |
 
 ### The local dashboard
@@ -832,6 +832,70 @@ and runs the same CLI command, so provider resolution, ship verification and app
 are unchanged. A refusal is shown as an error beside the snapshot, never as a green result.
 See [ADR-0025](adr/0025-local-dashboard.md) for the read-only boundary and threat model, and
 [ADR-0026](adr/0026-dashboard-gated-actions.md) for this exception and its limits.
+
+### The Office portfolio
+
+`anvil dashboard --office` starts a second, isolated loopback listener that opens on the
+Presidency board: the next actions across up to three explicitly named checkouts, in the fixed
+order `anvil`, `CountryTracker` and `cannon-clash`. It does not scan siblings, enumerate
+GitHub, clone a repository or query the directory you launched it from. A missing checkout is
+shown as unavailable and does not stop the board from starting.
+
+Configure each slot with a repeatable flag:
+
+```bash
+anvil dashboard --office \
+  --office-slot anvil=/repos/anvil \
+  --office-slot CountryTracker="/repos/Country Tracker" \
+  --office-slot cannon-clash=/repos/cannon-clash
+```
+
+Roots must be absolute; `~` and relative paths are refused as usage errors. The value is one
+argv token, split at the first `=` so a root may contain `=`. You can also put the roots and
+Youth academy marks in the user-global
+`${ANVIL_CONFIG_HOME:-~/.anvil}/office.json`, outside every checkout:
+
+```json
+{
+  "version": 1,
+  "slots": {
+    "anvil": "/repos/anvil",
+    "CountryTracker": "/repos/CountryTracker"
+  },
+  "youthAcademy": ["CountryTracker"],
+  "theme": "harbour"
+}
+```
+
+A per-slot flag overrides that slot's file entry; the other file slots and all Youth marks
+survive. The file is read once at startup. A missing file is a normal flags-only launch; an
+unsafe, unreadable or invalid document is rejected with a visible notice and empty settings,
+not a fatal command error. `--office` cannot be combined with `--repo`, and
+`--office-slot`/`--theme` require `--office`.
+
+The theme is selected by `--theme <id>`, otherwise by the file's `theme` value. It is one
+local PNG skin under `${ANVIL_CONFIG_HOME:-~/.anvil}/themes/<id>/{theme.json,office.png}`.
+Themes change art and room labels only. A missing, malformed or hostile theme falls back to
+the bundled default with a visible notice, keeping every valid slot and Youth mark. There is
+no theme directory scan, repo-local theme setting or request-driven file read.
+
+The listener binds to `127.0.0.1` and prints one tokenized URL; the token then stays in an
+HttpOnly cookie. `--port <n>` works as it does for the single-repo dashboard (`0`, the
+default, asks the OS for a free port). The board is a snapshot, not live state: use the
+page's refresh to revalidate the pinned roots and re-read the three read-only sources
+(`doctor`, `plan --offline` and `crew status`). A source failure stays beside the others.
+Stop it with Ctrl+C. It never opens a browser for you.
+
+Each validated card shows its canonical root separately, labelled **validated at snapshot
+time**, and the official `anvil dashboard --repo <root>` command with the root kept as one
+argument. Windows shows both a PowerShell and a cmd.exe form because the operator's shell is
+not known; macOS and Linux show a POSIX shell form. A path that cannot be quoted safely for
+cmd.exe is shown with a clear notice instead of a command that would run against the wrong
+path. The command is text, not a cross-listener link: run it, open the URL that command
+prints, and select Work. The Office listener never embeds or forwards the single-repo
+listener's token or cookie. See
+[ADR-0028](adr/0028-portfolio-presidency.md) and
+[ADR-0029](adr/0029-presentation-only-png-themes.md).
 
 `anvil profile` reports how complete the scan was in `diagnostics`: `truncated`, the
 `fileLimit` that was in force, any `failedDetectors`, and `unanalysedDeps` — modules whose
