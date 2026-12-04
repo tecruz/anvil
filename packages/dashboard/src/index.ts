@@ -17,6 +17,50 @@ export {
 } from './actions.ts'
 export { CSS, HTML, JS } from './assets.ts'
 export {
+  OFFICE_CSS,
+  OFFICE_HTML,
+  OFFICE_HTML_TEMPLATE,
+  OFFICE_JS,
+  OFFICE_PALETTE,
+} from './office-assets.ts'
+export {
+  assignOfficeRooms,
+  buildOfficeView,
+  buildOfficeViewModel,
+  initialOfficeImageState,
+  OFFICE_CLIENT_SCRIPT,
+  OFFICE_FALLBACK_NOTICE,
+  OFFICE_HOSTED_CI_LABEL,
+  OFFICE_ROOM_KEYS,
+  OFFICE_ROOM_LABELS,
+  type OfficeClaimView,
+  type OfficeImageState,
+  type OfficeImageStatus,
+  type OfficeListEntry,
+  type OfficeLiveness,
+  type OfficePresentation,
+  type OfficeRoomAssignment,
+  type OfficeRoomKey,
+  type OfficeRoomView,
+  type OfficeViewItem,
+  type OfficeViewModel,
+  officeCardsForRoom,
+  officeCardsForSlot,
+  officeFallbackState,
+  officeImageStateAfter,
+  officeLiveness,
+  officeLivenessSprite,
+  officeLivenessText,
+  officeSpriteClass,
+} from './office-client.ts'
+export {
+  createOfficeServer,
+  OFFICE_CSP,
+  type OfficeServerHandle,
+  type OfficeServerOptions,
+  type OfficeServerTheme,
+} from './office-server.ts'
+export {
   type LoadOfficeSnapshotOptions,
   loadOfficeSnapshot,
   OFFICE_SLOT_NAMES,
