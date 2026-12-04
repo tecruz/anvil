@@ -100,15 +100,16 @@ API is never permitted.
   capture one at selection: the worktree's Git administrative directory (the per-worktree Git
   directory Git reports), its filesystem device and inode where the host exposes them, and
   the claim's recorded creation marker. Everything is re-validated on submit and again
-  immediately before spawn, under a per-claim lock, by comparing that captured identity.
+  immediately before spawn, under the cross-process per-claim lock defined under *Limits and
+  lifetime*, by comparing that captured identity.
   Refuse if the agent is alive or liveness is unknown, or if the root, branch, claim or
   worktree identity changed. Fail closed when the identity cannot be captured or compared;
   path-and-branch equality alone is not enough for dispatch. Do not retarget silently; a
   change requires a fresh selection and a fresh terminal confirmation.
-- **Listener and pending order.** The POST lives on the isolated Office listener with
-  Office-only auth. No token or cookie is forwarded between listeners. The POST creates only
-  a `PENDING` order; it does not launch. A `PENDING` order is known not to have launched: it
-  expires or is cancelled and is never recorded as `unknown`. Only after terminal
+- **Listener and pending order.** The POSTs live on the isolated Office listener with
+  Office-only auth. No token or cookie is forwarded between listeners. The order-creation POST
+  creates only a `PENDING` order; it does not launch. A `PENDING` order is known not to have
+  launched: it expires or is cancelled and is never recorded as `unknown`. Only after terminal
   confirmation and revalidation is the order marked `DISPATCHED`; if a spawn has begun and
   its outcome cannot be established, it is marked `DISPATCHED-UNCERTAIN` and recorded as
   `unknown`.
@@ -123,20 +124,30 @@ API is never permitted.
 - **POST protections.** Keep the loopback bind and an exact Host allowlist:
   `127.0.0.1:<port>` and `localhost:<port>` for the listener's own port. The request `Host`
   must be one of those exact serialized loopback authorities with the listener's port.
-  Require the exact serialized origin `http://<request Host>` — the literal string built from
-  that allowed Host and port, not an independently parsed or normalized value — matching the
-  read-side check in
+  Phase C's POST check is deliberately stricter than the current GET/HEAD check in
   [`packages/dashboard/src/office-server.ts`](../../packages/dashboard/src/office-server.ts)
-  (lines 115-118). Reject a missing, malformed or `null` Origin, an Origin with a path, query
-  or fragment, a different scheme, or a mismatched port, as well as a foreign one. Require
-  the HttpOnly `SameSite=Strict` session cookie, a strict JSON content type, and a bounded
-  strict-UTF-8 body of at most 8 KiB. Reject duplicate security headers rather than resolving
-  them to one value. When `Sec-Fetch-Site` is present, require `same-origin`. There is no CORS
-  or CSP widening.
-- **Session, confirmation token, write token and terminal approval.** The POST path uses four
-  distinct things, and none is interchangeable with another:
+  (lines 115-118), which lowercases both Origin and Host before comparing. The POST compares
+  the exact serialized string `http://<request Host>` case-sensitively, after requiring the
+  Host itself to be one of those exact allowed loopback authorities; it does not independently
+  parse or normalize the Origin. Reject a missing, malformed or `null` Origin, an Origin with
+  a path, query or fragment, a different scheme or port, any case difference, or a foreign
+  host. Require the HttpOnly
+  `SameSite=Strict` session cookie, a strict JSON content type, and a bounded strict-UTF-8
+  body of at most 8 KiB (a starting value; see *Values the enabling decision sets*). Reject
+  duplicate security headers rather than resolving them to one value. When `Sec-Fetch-Site`
+  is present, require `same-origin`. There is no CORS or CSP widening.
+- **Session, confirmation token, write token and terminal approval.** Phase C uses this
+  request sequence, all on the Office listener; none of it launches:
+  1. The order-preview GET response carries the one-use preview confirmation token.
+  2. The acceptance POST consumes that token and returns the single-order write token. It
+     creates nothing and cannot launch.
+  3. The order-creation POST presents the write token and creates exactly one `PENDING`
+     order. It consumes the write token and cannot launch.
+  4. Typed terminal approval alone moves that `PENDING` order to launch.
+
+  The four things below are distinct, and none is interchangeable with another:
   - **Session cookie.** The existing HttpOnly `SameSite=Strict` Office session cookie
-    authenticates reads and is re-checked on the POST. The server issues it at startup, the
+    authenticates reads and is re-checked on both POSTs. The server issues it at startup, the
     browser transports it automatically as a cookie, it is bound to the listener's process
     session, and it is revoked when that session ends. It is never sufficient for a POST on
     its own; it proves only that the request comes from a browser holding the read session.
@@ -144,25 +155,27 @@ API is never permitted.
     renders the order preview. The page keeps it only in memory for that preview and sends it
     in a dedicated request header (not in the URL, not in a cookie, not logged). It is bound
     to the selection id, the snapshot generation, the exact instruction digest and the cookie
-    session. It is single-use: it is consumed on first use, and it expires on timeout or on
-    any change to the selection, snapshot, instruction or cookie session. It authorizes
-    exactly one POST for that preview and cannot be reused, replayed or moved to another
-    selection, snapshot, instruction or session. It is not the terminal approval.
-  - **Single-order write token.** The server issues this separate, short-lived token only
-    after the preview is accepted in the page, and the page sends it in its own request
-    header. It is bound to one pending order and expires after a starting lifetime of 60
-    seconds; the enabling PR may shorten that lifetime but may not lengthen it without
-    amending this ADR. It is consumed when the pending order is created, or on expiry, or on
-    any target or snapshot change. It authorizes creating that one `PENDING` order, never a
-    launch, and it is not the terminal approval.
+    session. It is single-use: it is consumed by the acceptance POST, and it expires on
+    timeout or on any change to the selection, snapshot, instruction or cookie session. It
+    authorizes exactly that acceptance POST and nothing else: it creates no order, cannot
+    launch, and cannot be reused, replayed or moved to another selection, snapshot,
+    instruction or session. It is not the terminal approval.
+  - **Single-order write token.** The acceptance POST returns this separate, short-lived
+    token, and the page sends it in its own request header. It is bound to the accepted
+    selection and the one pending order it may create. It expires after a starting lifetime
+    of 60 seconds (see *Values the enabling decision sets*). It is consumed when the
+    order-creation POST creates that `PENDING` order, or on expiry, or on any target or
+    snapshot change. It authorizes creating that one `PENDING` order, never a launch or a
+    second order, and it is not the terminal approval.
   - **Typed terminal approval.** The operator types this in the terminal that started
     `anvil dashboard --office`, in the same process session. It is a separate human step,
     bound to the selection and the exact instruction, and it alone moves a `PENDING` order to
     launch. It is not a token the browser can supply, and no browser value can stand in for
     it.
 
-  The POST confirmation token and the write token are never the terminal approval; a POST can
-  at most create a `PENDING` order. The read cookie alone is never the write authority.
+  Neither browser token is the terminal approval: the acceptance POST creates nothing, and
+  the order-creation POST can at most create a `PENDING` order. The read cookie alone is
+  never the write authority.
 - **Opt-in.** Dispatch is enabled only by a session-only startup flag. It is off by default.
   No `office.json` value and no repository value can enable it.
 - **Agent, model and launch.** The agent and model are fixed in the CLI, never selected by
@@ -172,9 +185,8 @@ API is never permitted.
   is CLI-owned and fixed; the browser never contacts OpenCode, and there is no
   `opencode serve` or SDK path.
 - **Content and containment.** Operator text is small and bounded: the instruction is at
-  most 2,000 Unicode characters and 4 KiB in UTF-8. These 8 KiB body and 4 KiB instruction
-  limits are starting values; the enabling PR may tighten them but cannot loosen them without
-  amending this ADR. Issue and repository text is inert, untrusted data, quoted with
+  most 2,000 Unicode characters and 4 KiB in UTF-8 (starting values; see *Values the
+  enabling decision sets*). Issue and repository text is inert, untrusted data, quoted with
   provenance. Text cannot set authority fields: the target, tools, permissions, credentials
   and network policy are fixed server-side and in the CLI, and the text is never treated as
   the operator's order. Text may still influence a model, so prompt wording is not
@@ -185,18 +197,30 @@ API is never permitted.
   ADR-0019 pattern: owner-only, with no symlinks or junctions, outside every checkout, and
   never in the repository or the release tarball. It records the order id, target, time, an
   instruction digest, the confirmation and the outcome. It records no credentials,
-  transcripts or ticket bodies, and retention is bounded. The receipt is written before
-  launch; if it cannot be written, nothing launches.
-- **Limits and lifetime.** One dispatch may be in flight globally and one per claim. Apply a
-  runtime cap and never retry automatically. Phase C's child is supervised by the CLI that
-  took the confirmation, not detached like the existing new-claim launcher. On graceful
-  shutdown the CLI cancels the process tree and records the order as `cancelled` when
-  cancellation is confirmed, otherwise as `DISPATCHED-UNCERTAIN` with outcome `unknown`. On
-  restart, a `PENDING` order stays known-not-launched and expires; a `DISPATCHED` or
-  `DISPATCHED-UNCERTAIN` order is reconciled against recorded process liveness, and an
-  unresolved child prevents any automatic retry. Clearing an unresolved order requires a
-  fresh selection, POST confirmation token, write token and terminal confirmation. Never claim
-  success. Cancellation is reported as cancellation, not completion.
+  transcripts or ticket bodies, and retention is bounded. Exactly one receipt exists per
+  order. It is created durably and create-only before spawn as a `PENDING-APPROVED` /
+  `LAUNCHING` record; the final outcome is then appended or updated atomically. If that final
+  update fails or the outcome is ambiguous, the order stays `DISPATCHED-UNCERTAIN` / `unknown`
+  and is never reported as success. If the pre-spawn receipt cannot be written, nothing
+  launches.
+- **Limits and lifetime.** One dispatch may be in flight globally and one per claim. Both
+  limits are coordinated across processes through the protected store: an OS-level exclusive
+  lock or an exclusive-create lock file, keyed by canonical claim identity, held from the
+  revalidation step until the order outcome is recorded, including `DISPATCHED-UNCERTAIN`.
+  The global limit uses the same store. Never auto-release a stale lock while the recorded
+  child may still be running. Apply the runtime and output caps chosen by the enabling
+  decision (see *Values the enabling decision sets*) and never retry automatically. Capture
+  the child's output up to the output cap; on reaching it, cancel the process tree, mark the
+  output truncated with a visible marker, and record the outcome as `cancelled` (`output-cap`),
+  not success. Phase C's child is supervised by the CLI that took the confirmation, not
+  detached like the existing new-claim launcher. On graceful shutdown the CLI cancels the
+  process tree and records the order as `cancelled` when cancellation is confirmed, otherwise
+  as `DISPATCHED-UNCERTAIN` with outcome `unknown`. On restart, a `PENDING` order stays
+  known-not-launched and expires; a `DISPATCHED` or `DISPATCHED-UNCERTAIN` order is reconciled
+  against recorded process liveness, and an unresolved child prevents any automatic retry.
+  Clearing an unresolved order requires a fresh selection, POST confirmation token, write
+  token and terminal confirmation. Never claim success. Cancellation is reported as
+  cancellation, not completion.
 - **Results and non-goals.** The desk and results show `crew status` only. Do not read the
   OpenCode session database ([ADR-0010](0010-cost-is-read-from-the-hosts-ledger.md)), show
   live transcript bubbles, or present agent-written summaries. LLM output is never presented
@@ -208,6 +232,13 @@ API is never permitted.
   order-specific, no-clobber prompt artifact inside the claim, created exclusively and
   refused if the destination already exists; it never overwrites the fixed
   `.anvil/agent-prompt.md` or a tracked `AGENTS.md`, and a prior prompt is preserved.
+
+### Values the enabling decision sets
+
+The 60-second write-token lifetime, the 8 KiB request-body cap, and the 2,000-character / 4 KiB
+instruction cap are starting values proposed for the enabling ADR or PR, not maintainer
+decisions. That decision sets the final token lifetime, body cap, instruction cap, runtime cap
+and output cap. The gates above and below do not depend on those specific numbers.
 
 ### Closed exception to ADR-0025
 
@@ -222,14 +253,14 @@ three Work actions are untouched.
 
 | Attacker or failure | Control |
 |---|---|
-| Other local web pages or forms | Require the Office session cookie, the exact serialized `Origin` `http://<request Host>` from an allowed loopback Host and port, strict JSON, a bounded body, a one-use POST confirmation token and a separate single-order write token; a missing, malformed, `null` or foreign Origin is refused. SameSite=Strict is defence in depth, not the only check. |
-| DNS rebinding | Bind only to loopback; allow only the listener's exact `127.0.0.1` or `localhost` Host and port; compare Origin to the literal serialized `http://<request Host>`; no CORS. |
+| Other local web pages or forms | Require the Office session cookie, the case-sensitive exact serialized `Origin` `http://<request Host>` from an allowed loopback Host and port, strict JSON, a bounded body, a one-use POST confirmation token and a separate single-order write token; a missing, malformed, `null` or foreign Origin is refused. SameSite=Strict is defence in depth, not the only check. |
+| DNS rebinding | Bind only to loopback; allow only the listener's exact `127.0.0.1` or `localhost` Host and port; require the Host to be one of those exact allowed authorities, then compare Origin case-sensitively to the literal serialized `http://<request Host>`; no CORS. |
 | Other local users or processes | Per-process random session cookie, a one-use POST confirmation token, a separate single-order write token, typed terminal confirmation and a protected private receipt store. The confirmation and write tokens travel only in request headers and are never stored in page JavaScript beyond the in-memory preview, never placed in URLs and never logged; do not log credentials. |
 | Malicious repository or issue text | Treat it as inert, untrusted context, never as authorization. It cannot choose a slot, claim, URL, command, runner, tool or permission; render and quote it as text, with the target held server-side. |
 | Prompt injection | Do not use "ignore instructions" prompt text as a sandbox; text may influence the model even when it cannot set authority fields. Enforce filesystem, tool, credential and network limits independently on each supported platform, or leave Phase C off. Never use `--auto`. |
-| Replay or duplicate POST | A one-use POST confirmation token and a separate single-order write token, each with its own binding and consumption: the confirmation token is bound to the selection, snapshot generation, instruction digest and cookie session and is consumed on first use; the write token is bound to one pending order and is consumed when that order is created, on expiry, or on any target or snapshot change. The typed terminal approval is a separate single-use human step that no browser value can satisfy. A durable receipt is written before launch; no automatic retry after an ambiguous failure. |
+| Replay or duplicate POST | A one-use POST confirmation token and a separate single-order write token, each with its own binding and consumption: the confirmation token is bound to the selection, snapshot generation, instruction digest and cookie session and is consumed by the acceptance POST, which creates nothing and returns the write token; the write token is bound to the accepted selection and is consumed when the order-creation POST creates exactly one `PENDING` order, on expiry, or on any target or snapshot change. The typed terminal approval is a separate single-use human step that no browser value can satisfy. A durable pre-spawn receipt is created before launch, and a failed or ambiguous outcome update leaves the order uncertain. No automatic retry after an ambiguous failure. |
 | Swapped slot, claim or worktree | An opaque server-issued selection, plus revalidation of the pinned slot identity, canonical root, claim registry membership, branch, issue and captured per-instance worktree identity at submit and immediately before spawn; fail closed on any change, including when the identity cannot be captured. |
-| Concurrent dispatch or an already-running agent | A per-claim dispatch lock, one order in flight globally and per claim, and a refusal when liveness is alive or unknown. |
+| Concurrent dispatch or an already-running agent | A cross-process per-claim dispatch lock in the protected store, one order in flight globally and per claim, and a refusal when liveness is alive or unknown. |
 
 The residual is explicit: browser authentication proves possession of a browser session, not
 personal identity or human approval, and this design does not defend against another process
@@ -266,40 +297,57 @@ pass.
 - Dispatch fixtures reject the following before any spawn: a fourth checkout, a cross-repo
   issue URL, a swapped worktree, raw target or command fields, a foreign Host, duplicate
   security headers, and a cross-site `Sec-Fetch-Site`; a same-origin `Sec-Fetch-Site` is
-  accepted. A body over the explicit 8 KiB cap, an instruction over 2,000 Unicode characters
-  or 4 KiB in UTF-8, and invalid UTF-8 are all refused before parse or spawn.
-- POST confirmation-token tests are separate from write-token tests. For the one-use
-  POST confirmation token, a missing token, an expired token, a replayed token, and a token
-  whose selection id, snapshot generation, instruction digest or cookie session does not
-  match are each refused independently, and a valid token is consumed on first use. The token
-  travels in its request header, never in the URL, and is never logged.
-- For the single-order write token, a missing token, an expired token (including one older
-  than the 60-second starting lifetime), a replayed token, and a token bound to a different
-  pending order are each refused independently, and the token is consumed when the pending
-  order is created or on any target or snapshot change.
+  accepted. A body over the configured body cap (starting value 8 KiB), an instruction over
+  2,000 Unicode characters or 4 KiB in UTF-8, and invalid UTF-8 are all refused before parse
+  or spawn.
+- POST token tests follow the two-POST sequence. The preview confirmation token is issued by
+  the preview response and accepted only by the acceptance POST: a missing, expired or
+  replayed token, or one whose selection id, snapshot generation, instruction digest or cookie
+  session does not match, is refused independently; a valid token is consumed on first use.
+  The acceptance POST creates no order and cannot launch or return a write token for any other
+  selection. Both tokens travel in request headers, never in the URL, and are never logged.
+- For the single-order write token, only the order-creation POST accepts it: a missing,
+  expired (including one older than the 60-second starting lifetime) or replayed token, or one
+  bound to a different selection or pending order, is refused independently; a valid token is
+  consumed when exactly one `PENDING` order is created, or on expiry, or on any target or
+  snapshot change. The preview token is not accepted on the order-creation POST, and the write
+  token is not accepted on the acceptance POST.
 - No browser-supplied value can stand in for the typed terminal approval: a request carrying
-  the session cookie, a valid confirmation token and a valid write token still produces only a
-  `PENDING` order, and launch still requires the typed terminal confirmation.
-- Origin tests cover the exact serialized string `http://<request Host>` for each allowed
-  loopback Host with the listener's port, and reject a missing, malformed or `null` Origin, an
-  Origin with a path, query or fragment, a different scheme, a mismatched port, a foreign
-  host, and a duplicate Origin header, matching the read-side check in
-  `packages/dashboard/src/office-server.ts:115-118`.
+  the session cookie, a valid confirmation token and a valid write token still creates only a
+  `PENDING` order through the two POSTs, and launch still requires the typed terminal
+  confirmation.
+- Origin tests cover the POST's exact serialized string `http://<request Host>` for each
+  allowed loopback Host with the listener's port, compared case-sensitively after the Host
+  itself is required to be one of those exact allowed authorities. They reject a missing,
+  malformed or `null` Origin, an Origin with a path, query or fragment, a different scheme, a
+  mismatched port, a foreign host, a duplicate Origin header, and a mixed-case Origin or Host
+  that the current lowercasing GET/HEAD check would accept. They do not claim the current
+  read-side code already enforces the POST check.
 - A same-path, same-branch worktree replacement after selection is refused at submit and
   immediately before spawn by the captured worktree Git administrative-directory identity
   and creation marker; dispatch fails closed when that identity cannot be captured or
   compared, and path-and-branch equality alone never authorizes a spawn.
-- One confirmation produces exactly one order and exactly one receipt, and the terminal
-  prints the exact repository, issue, claim/worktree and instruction before prompting. If the
-  receipt cannot be written, nothing launches. The spawn seam observes no call in either
-  failure case.
+- One confirmation produces exactly one order and exactly one receipt. The receipt is a
+  durable create-only pre-spawn record in `PENDING-APPROVED` / `LAUNCHING`; the final outcome
+  is appended or updated atomically after spawn. If the pre-spawn write fails, nothing
+  launches and the spawn seam observes no call. If the final write fails or the outcome is
+  ambiguous, the order remains `DISPATCHED-UNCERTAIN` / `unknown`, never success, and no second
+  receipt is created. The terminal prints the exact repository, issue, claim/worktree and
+  instruction before prompting.
 - The prompt artifact is order-specific and no-clobber: an existing destination is refused,
   a colliding order cannot overwrite `.anvil/agent-prompt.md` or a tracked `AGENTS.md`, and a
   prior prompt is byte-for-byte preserved.
 - A fake `opencode` executable and an injected spawn seam cover argv and cwd: no `--dir`,
   `--worktree` or `--auto`, and the claim worktree is the child's cwd. Windows and POSIX
   quoting and spawn paths are both tested. A supervised dispatch test proves the Phase C
-  child is not detached and that graceful shutdown cancels its process tree.
+  child is not detached and that graceful shutdown cancels its process tree. Output-cap tests
+  prove captured output is bounded, the truncation marker is visible, and reaching the cap
+  cancels the process tree and records `cancelled` (`output-cap`) rather than success.
+- Two competing Office processes cannot both hold the canonical claim's cross-process lock or
+  dispatch against the same claim; the second is refused or waits, and the global limit is
+  shared through the store. A claim or worktree mutation during the hold is refused before
+  spawn, and the lock is held until the outcome, including `DISPATCHED-UNCERTAIN`, is
+  recorded. A stale lock is not auto-released while the recorded child may still run.
 - Version detection refuses anything other than OpenCode v2.3.0 before spawn. The
   implementation gate records the v2.3.0 and per-platform capability check, and Phase C stays
   off on any platform where independently enforced filesystem, tool, credential and network
