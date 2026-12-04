@@ -23,7 +23,8 @@ import {
   OFFICE_ROOM_KEYS,
   OFFICE_ROOM_LABELS,
   OFFICE_ROOM_PROP_SLOTS,
-  type OFFICE_SLOT_NAMES,
+  OFFICE_SLOT_NAMES,
+  type OfficePresentation,
   type OfficeSnapshot,
   type OfficeSnapshotSlot,
   type OfficeSourceResult,
@@ -137,6 +138,23 @@ function fixture(): OfficeSnapshot {
   )
 }
 
+function themedSnapshot(): OfficeSnapshot & { presentation: OfficePresentation } {
+  return {
+    ...fixture(),
+    presentation: {
+      themeId: 'harbour',
+      name: 'Harbour Lantern FC',
+      labels: {
+        presidency: 'The board',
+        dressingRoom: 'The changing room',
+        medical: 'Treatment room',
+        youthAcademy: 'The academy',
+      },
+      notices: ['theme notice'],
+    },
+  }
+}
+
 function itemsText(items: Array<{ title: string; lines: string[] }>): string {
   return items.map((item) => `${item.title}\n${item.lines.join('\n')}`).join('\n\n')
 }
@@ -195,10 +213,17 @@ class OfficeDomElement {
   }
 }
 
+type OfficeImageBehavior = 'load' | 'error' | 'decode-reject'
+
 class OfficeDomImage {
   onerror: (() => void) | null = null
   onload: (() => void) | null = null
   source = ''
+  behavior: OfficeImageBehavior
+
+  constructor(behavior: OfficeImageBehavior = 'load') {
+    this.behavior = behavior
+  }
 
   get src(): string {
     return this.source
@@ -206,11 +231,21 @@ class OfficeDomImage {
 
   set src(value: string) {
     this.source = value
-    this.onload?.()
+    if (this.behavior === 'error') this.onerror?.()
+    else this.onload?.()
   }
 
   decode(): Promise<void> {
-    return Promise.resolve()
+    return this.behavior === 'decode-reject' ? Promise.reject(new Error('image decode failed')) : Promise.resolve()
+  }
+}
+
+/** `new Image()` needs a zero-argument constructor; the behavior is fixed per test. */
+function officeDomImageFor(behavior: OfficeImageBehavior): new () => OfficeDomImage {
+  return class extends OfficeDomImage {
+    constructor() {
+      super(behavior)
+    }
   }
 }
 
@@ -286,6 +321,14 @@ function roomSection(dom: OfficeDom, key: string): OfficeDomElement {
   return found
 }
 
+function listRoomSection(dom: OfficeDom, key: string): OfficeDomElement {
+  const list = dom.registry.get('office-list-body')
+  assert.ok(list, 'office-list-body must exist')
+  const found = collect(list).find((element) => element.id === `list-room-${key}`)
+  assert.ok(found, `list room ${key} must be rendered`)
+  return found
+}
+
 async function waitFor(condition: () => boolean, message: string): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (condition()) return
@@ -294,12 +337,17 @@ async function waitFor(condition: () => boolean, message: string): Promise<void>
   assert.fail(message)
 }
 
-async function renderOfficeClient(options: { imageOk: boolean; snapshot?: OfficeSnapshot }): Promise<OfficeDom> {
+async function renderOfficeClient(options: {
+  imageOk: boolean
+  imageBehavior?: OfficeImageBehavior
+  snapshot?: OfficeSnapshot & { presentation?: OfficePresentation }
+}): Promise<OfficeDom> {
+  const behavior = options.imageBehavior ?? 'load'
   const dom = createOfficeDom()
   const context = createContext({
     console,
     document: dom.document,
-    Image: OfficeDomImage,
+    Image: officeDomImageFor(behavior),
     fetch: async (input: string): Promise<{ ok: boolean; status: number; json(): Promise<unknown> }> => {
       if (input === '/assets/office.png') {
         return { ok: options.imageOk, status: options.imageOk ? 200 : 403, json: async () => null }
@@ -312,6 +360,7 @@ async function renderOfficeClient(options: { imageOk: boolean; snapshot?: Office
   })
   runInContext(OFFICE_CLIENT_SCRIPT, context)
 
+  const sceneVisible = options.imageOk && behavior === 'load'
   const scene = dom.registry.get('office-scene')
   const fallback = dom.registry.get('office-fallback')
   const list = dom.registry.get('office-list-body')
@@ -319,11 +368,59 @@ async function renderOfficeClient(options: { imageOk: boolean; snapshot?: Office
     () => {
       if (scene === undefined || fallback === undefined || list === undefined) return false
       if (list.children.length === 0) return false
-      return options.imageOk ? scene.hidden === false : scene.hidden === true && fallback.hidden === false
+      return sceneVisible ? scene.hidden === false : scene.hidden === true && fallback.hidden === false
     },
-    `the office client did not finish rendering in ${options.imageOk ? 'normal' : 'fallback'} mode`,
+    `the office client did not finish rendering in ${sceneVisible ? 'normal' : 'fallback'} mode`,
   )
   return dom
+}
+
+/**
+ * The image-failure contract: art hidden, fallback notice visible, and the canonical text
+ * list still complete. Theme labels stay out of both the list and the room headings.
+ */
+function assertCanonicalFallback(
+  dom: OfficeDom,
+  snapshot: OfficeSnapshot & { presentation: OfficePresentation },
+): void {
+  const scene = dom.registry.get('office-scene')
+  const fallback = dom.registry.get('office-fallback')
+  const list = dom.registry.get('office-list-body')
+  assert.ok(scene, 'office-scene must exist')
+  assert.ok(fallback, 'office-fallback must exist')
+  assert.ok(list, 'office-list-body must exist')
+
+  assert.equal(scene.hidden, true, 'the scene must stay hidden')
+  assert.equal(fallback.hidden, false, 'the fallback notice must be visible')
+  assert.equal(fallback.textContent, OFFICE_FALLBACK_NOTICE)
+  assert.equal(scene.contains(list), false)
+
+  const expected = buildOfficeViewModel(snapshot, snapshot.presentation, false)
+  for (const key of OFFICE_ROOM_KEYS) {
+    const room = expected.rooms.find((candidate) => candidate.key === key)
+    assert.ok(room, `expected a ${key} room`)
+    assert.equal(room.visualLabel, OFFICE_ROOM_LABELS[key])
+    const section = listRoomSection(dom, key)
+    const heading = collect(section).find((element) => element.id === `list-room-${key}-heading`)
+    assert.ok(heading, `${key} list heading must exist`)
+    assert.equal(heading.textContent, OFFICE_ROOM_LABELS[key], `${key} must keep its canonical name`)
+    assert.deepEqual(
+      withClass(section, 'office-list-item-heading').map((element) => element.textContent),
+      room.items.map((item) => item.title),
+      `${key} must keep every item in the semantic list`,
+    )
+  }
+
+  const listText = list.text()
+  for (const name of OFFICE_SLOT_NAMES) {
+    assert.ok(listText.includes(name), `the semantic list must keep the ${name} slot`)
+  }
+  for (const claim of ['alive-claim', 'gone-claim', 'unknown-claim']) {
+    assert.ok(listText.includes(claim), `the semantic list must keep the ${claim} claim`)
+  }
+  for (const label of Object.values(snapshot.presentation.labels ?? {})) {
+    assert.equal(listText.includes(label), false, `theme label ${label} must not reach the list`)
+  }
 }
 
 describe('Office assets', () => {
@@ -826,4 +923,17 @@ describe('Office fallback state machine', () => {
     const view = buildOfficeViewModel(fixture())
     assert.deepEqual(buildOfficeView(fixture()), view)
   })
+})
+
+describe('Office image failure fallback', () => {
+  for (const mode of [
+    { name: 'the image element fires onerror', imageBehavior: 'error' as const },
+    { name: 'img.decode() rejects after onload', imageBehavior: 'decode-reject' as const },
+  ]) {
+    test(`hides the scene and keeps the canonical list when ${mode.name}`, async () => {
+      const data = themedSnapshot()
+      const dom = await renderOfficeClient({ imageOk: true, imageBehavior: mode.imageBehavior, snapshot: data })
+      assertCanonicalFallback(dom, data)
+    })
+  }
 })
