@@ -25,6 +25,36 @@ export const OFFICE_ROOM_LABELS: Readonly<Record<OfficeRoomKey, string>> = Objec
   youthAcademy: 'Youth academy',
 })
 
+/**
+ * The fixed isometric floor field shared by every room. The CSS generator in
+ * `office-assets.ts` and the browser client both read these constants, so the number of
+ * tiles and their position classes can never drift.
+ */
+export const OFFICE_FLOOR_COLUMNS = 6
+export const OFFICE_FLOOR_ROWS = 5
+
+/**
+ * How many agents get an explicit, hand-placed CSS position. Agents after this count use
+ * the CSS-grid flow fallback, which keeps the staggered look for any number of agents.
+ */
+export const OFFICE_AGENT_POSITION_COUNT = 20
+
+/** The floor sprite each room uses; the first four floor slots in `OFFICE_ATLAS_SLOTS`. */
+export const OFFICE_ROOM_FLOOR_SLOTS = {
+  presidency: 'floorPresidency',
+  dressingRoom: 'floorDressingRoom',
+  medical: 'floorMedical',
+  youthAcademy: 'floorYouthAcademy',
+} as const satisfies Record<OfficeRoomKey, string>
+
+/** The fixed props standing in each room. The desk and chair are shared by every room. */
+export const OFFICE_ROOM_PROP_SLOTS = {
+  presidency: ['presidencyTaskBoard', 'sharedDesk', 'sharedChair'],
+  dressingRoom: ['dressingRoomLockers', 'sharedDesk', 'sharedChair'],
+  medical: ['medicalCot', 'sharedDesk', 'sharedChair'],
+  youthAcademy: ['youthAcademyCones', 'sharedDesk', 'sharedChair'],
+} as const satisfies Record<OfficeRoomKey, readonly string[]>
+
 export const OFFICE_HOSTED_CI_LABEL = 'Hosted CI not checked'
 
 export const OFFICE_FALLBACK_NOTICE =
@@ -145,9 +175,30 @@ export function officeLivenessSprite(liveness: OfficeLiveness): string {
   return 'agentUnknown'
 }
 
+export function officeKebab(name: string): string {
+  return name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)
+}
+
 export function officeSpriteClass(slotName: string): string {
-  const kebab = slotName.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)
-  return `sprite-${kebab}`
+  return `sprite-${officeKebab(slotName)}`
+}
+
+/** The generated crop for a room's 64 by 32 floor-diamond tile. */
+export function officeTileClass(room: OfficeRoomKey): string {
+  return `office-tile-${officeKebab(OFFICE_ROOM_FLOOR_SLOTS[room])}`
+}
+
+/** The generated isometric placement for one fixed prop in one room. */
+export function officePropClass(room: OfficeRoomKey, slotName: string): string {
+  return `office-prop-${officeKebab(room)}-${officeKebab(slotName)}`
+}
+
+/**
+ * Explicit placement for the first N agents; every later agent flows through the staggered
+ * CSS-grid fallback instead of being removed or capped.
+ */
+export function officeAgentPositionClass(index: number): string {
+  return index < OFFICE_AGENT_POSITION_COUNT ? `office-agent-pos-${index}` : 'office-agent-flow'
 }
 
 function officeGrade(slot: OfficeSnapshotSlot): string | null {
@@ -469,9 +520,18 @@ function officeDressingItems(snapshot: OfficeSnapshot): OfficeViewItem[] {
       continue
     }
 
+    const claims: Record<string, unknown>[] = []
+    let invalid = 0
     for (const value of crew) {
       const claim = officeRecord(value)
-      if (claim === null) continue
+      if (claim === null) {
+        invalid += 1
+        continue
+      }
+      claims.push(claim)
+    }
+
+    for (const claim of claims) {
       const liveness = officeLiveness(claim.agentAlive)
       const orphaned = claim.orphaned === true
       const key = officeText(claim.key) || officeText(claim.branch) || 'claim'
@@ -505,6 +565,27 @@ function officeDressingItems(snapshot: OfficeSnapshot): OfficeViewItem[] {
           slot: slot.name,
           liveness,
           orphaned,
+        }),
+      )
+    }
+
+    // A malformed entry is unavailable data, not an absent claim. Keep every readable
+    // claim above and show one counted card for the rest; never call the result empty.
+    if (invalid > 0) {
+      items.push(
+        officeItem({
+          kind: 'status',
+          title: `${slot.name}: claim data invalid`,
+          lines: [
+            `Repository: ${slot.name}`,
+            `Snapshot: ${source.snapshotAt}`,
+            `Invalid claim entries: ${invalid} of ${crew.length}`,
+            'Reason: one or more crew entries were not readable claim objects.',
+            'This is not a verified empty claim list.',
+          ],
+          status: 'unavailable',
+          sprites: ['agentUnknown'],
+          slot: slot.name,
         }),
       )
     }
@@ -705,7 +786,11 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officeLiveness,
   officeLivenessText,
   officeLivenessSprite,
+  officeKebab,
   officeSpriteClass,
+  officeTileClass,
+  officePropClass,
+  officeAgentPositionClass,
   officeGrade,
   officeDegraded,
   officeGradeLine,
@@ -784,17 +869,57 @@ function startOfficeClient(): void {
       heading.id = headingId
       section.appendChild(heading)
 
-      const floor = make(
-        'span',
-        `office-floor ${officeSpriteClass(`floor${room.key.charAt(0).toUpperCase()}${room.key.slice(1)}`)}`,
-      )
-      floor.setAttribute('aria-hidden', 'true')
-      section.appendChild(floor)
-
       const scroll = make('div', 'office-room-scroll')
       scroll.setAttribute('tabindex', '-1')
+
+      // The floor is a field of the room's 64 by 32 isometric tiles. Every position and
+      // atlas crop is a generated CSS class; the DOM carries no coordinates itself.
+      const plane = make('div', 'office-scene-plane')
+      const floor = make('div', 'office-floor-plane')
+      floor.setAttribute('aria-hidden', 'true')
+      for (let row = 0; row < OFFICE_FLOOR_ROWS; row += 1) {
+        for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
+          const tile = make('span', `office-tile office-tile-r${row}-c${col} ${officeTileClass(room.key)}`)
+          tile.setAttribute('aria-hidden', 'true')
+          floor.appendChild(tile)
+        }
+      }
+      for (const prop of OFFICE_ROOM_PROP_SLOTS[room.key]) {
+        const propNode = make('span', `office-prop ${officePropClass(room.key, prop)} ${officeSpriteClass(prop)}`)
+        propNode.setAttribute('aria-hidden', 'true')
+        floor.appendChild(propNode)
+      }
+
+      let agentIndex = 0
+      let overflowCount = 0
+      const overflow = make('div', 'office-agent-overflow')
+      overflow.setAttribute('aria-hidden', 'true')
+      for (const item of room.items) {
+        if (item.liveness === null) continue
+        const sprite = officeLivenessSprite(item.liveness)
+        const agent = make('span', `office-agent ${officeAgentPositionClass(agentIndex)} ${officeSpriteClass(sprite)}`)
+        agent.setAttribute('aria-hidden', 'true')
+        // The orphan marker is an independent overlay stacked on the same agent, never a
+        // replacement sprite and never a separate tab stop.
+        if (item.orphaned) {
+          const overlay = make('span', `office-agent-overlay ${officeSpriteClass('agentOrphanOverlay')}`)
+          overlay.setAttribute('aria-hidden', 'true')
+          agent.appendChild(overlay)
+        }
+        if (agentIndex < OFFICE_AGENT_POSITION_COUNT) floor.appendChild(agent)
+        else {
+          overflow.appendChild(agent)
+          overflowCount += 1
+        }
+        agentIndex += 1
+      }
+      plane.appendChild(floor)
+      if (overflowCount > 0) plane.appendChild(overflow)
+      scroll.appendChild(plane)
+
+      const plaques = make('div', 'office-plaques')
       if (room.items.length === 0) {
-        scroll.appendChild(make('p', 'office-empty', room.emptyText ?? 'No item is available.'))
+        plaques.appendChild(make('p', 'office-empty', room.emptyText ?? 'No item is available.'))
       }
       for (const item of room.items) {
         const card = make('article', 'office-card')
@@ -803,18 +928,9 @@ function startOfficeClient(): void {
         const cardHeading = make('h3', 'office-card-heading', item.title)
         card.appendChild(cardHeading)
         for (const line of item.lines) card.appendChild(make('p', 'office-card-line', line))
-        if (item.sprites.length > 0) {
-          const sprites = make('div', 'office-sprites')
-          sprites.setAttribute('aria-hidden', 'true')
-          for (const sprite of item.sprites) {
-            const spriteNode = make('span', `office-sprite ${officeSpriteClass(sprite)}`)
-            spriteNode.setAttribute('aria-hidden', 'true')
-            sprites.appendChild(spriteNode)
-          }
-          card.appendChild(sprites)
-        }
-        scroll.appendChild(card)
+        plaques.appendChild(card)
       }
+      scroll.appendChild(plaques)
       section.appendChild(scroll)
       target.appendChild(section)
     }
@@ -944,6 +1060,11 @@ const OFFICE_CLIENT_CONSTANTS = [
   `const OFFICE_SLOT_NAMES = ${JSON.stringify(OFFICE_SLOT_NAMES)};`,
   `const OFFICE_ROOM_KEYS = ${JSON.stringify(OFFICE_ROOM_KEYS)};`,
   `const OFFICE_ROOM_LABELS = ${JSON.stringify(OFFICE_ROOM_LABELS)};`,
+  `const OFFICE_ROOM_FLOOR_SLOTS = ${JSON.stringify(OFFICE_ROOM_FLOOR_SLOTS)};`,
+  `const OFFICE_ROOM_PROP_SLOTS = ${JSON.stringify(OFFICE_ROOM_PROP_SLOTS)};`,
+  `const OFFICE_FLOOR_COLUMNS = ${JSON.stringify(OFFICE_FLOOR_COLUMNS)};`,
+  `const OFFICE_FLOOR_ROWS = ${JSON.stringify(OFFICE_FLOOR_ROWS)};`,
+  `const OFFICE_AGENT_POSITION_COUNT = ${JSON.stringify(OFFICE_AGENT_POSITION_COUNT)};`,
   `const OFFICE_HOSTED_CI_LABEL = ${JSON.stringify(OFFICE_HOSTED_CI_LABEL)};`,
   `const OFFICE_FALLBACK_NOTICE = ${JSON.stringify(OFFICE_FALLBACK_NOTICE)};`,
 ]

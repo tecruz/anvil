@@ -7,8 +7,27 @@
  * the coordinates the art uses. All dynamic text is inserted with `textContent`.
  */
 
-import { OFFICE_CLIENT_SCRIPT, officeSpriteClass } from './office-client.ts'
-import { OFFICE_ATLAS_CELL_SIZE, OFFICE_ATLAS_COLUMNS, OFFICE_ATLAS_ROWS, OFFICE_ATLAS_SLOTS } from './theme.ts'
+import {
+  OFFICE_AGENT_POSITION_COUNT,
+  OFFICE_CLIENT_SCRIPT,
+  OFFICE_FLOOR_COLUMNS,
+  OFFICE_FLOOR_ROWS,
+  OFFICE_ROOM_FLOOR_SLOTS,
+  OFFICE_ROOM_KEYS,
+  OFFICE_ROOM_PROP_SLOTS,
+  type OfficeRoomKey,
+  officePropClass,
+  officeSpriteClass,
+  officeTileClass,
+} from './office-client.ts'
+import {
+  OFFICE_ATLAS_CELL_SIZE,
+  OFFICE_ATLAS_COLUMNS,
+  OFFICE_ATLAS_ROWS,
+  OFFICE_ATLAS_SLOTS,
+  OFFICE_ATLAS_TILE_HEIGHT,
+  OFFICE_ATLAS_TILE_WIDTH,
+} from './theme.ts'
 
 /**
  * The opaque UI palette. Text and focus colours are tested against these pairs with the
@@ -36,6 +55,69 @@ function spriteRules(): string {
       return `.${officeSpriteClass(name)} { background-position: -${String(x)}px -${String(y)}px; }`
     })
     .join('\n')
+}
+
+/** The room floor starts below the back row of props. All numbers are CSS-only geometry. */
+const FLOOR_OFFSET_X = 24
+const FLOOR_OFFSET_Y = 96
+const AGENT_COLUMNS = 5
+const AGENT_ROW_STEP = 32
+const AGENT_SPRITE_LIFT = 4
+
+/** Fixed isometric prop positions, shared by every room that contains the prop. */
+const PROP_POSITIONS: Readonly<Record<string, { left: number; top: number }>> = {
+  presidencyTaskBoard: { left: 24, top: 64 },
+  dressingRoomLockers: { left: 24, top: 64 },
+  medicalCot: { left: 24, top: 64 },
+  youthAcademyCones: { left: 24, top: 64 },
+  sharedDesk: { left: 176, top: 56 },
+  sharedChair: { left: 256, top: 64 },
+}
+
+function floorTileRules(): string {
+  const rules: string[] = []
+  for (let row = 0; row < OFFICE_FLOOR_ROWS; row += 1) {
+    for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
+      const left = FLOOR_OFFSET_X + col * OFFICE_ATLAS_TILE_WIDTH + (row % 2) * (OFFICE_ATLAS_TILE_WIDTH / 2)
+      const top = FLOOR_OFFSET_Y + Math.round((row * OFFICE_ATLAS_TILE_HEIGHT) / 2)
+      rules.push(`.office-tile-r${row}-c${col} { left: ${String(left)}px; top: ${String(top)}px; }`)
+    }
+  }
+  return rules.join('\n')
+}
+
+function floorTileSpriteRules(): string {
+  return OFFICE_ROOM_KEYS.map((room: OfficeRoomKey) => {
+    const slot = OFFICE_ATLAS_SLOTS[OFFICE_ROOM_FLOOR_SLOTS[room]]
+    const x = slot.col * OFFICE_ATLAS_CELL_SIZE
+    const y = slot.row * OFFICE_ATLAS_CELL_SIZE + Math.round((OFFICE_ATLAS_CELL_SIZE - OFFICE_ATLAS_TILE_HEIGHT) / 2)
+    return `.${officeTileClass(room)} { background-position: -${String(x)}px -${String(y)}px; }`
+  }).join('\n')
+}
+
+function propRules(): string {
+  const rules: string[] = []
+  for (const room of OFFICE_ROOM_KEYS) {
+    for (const prop of OFFICE_ROOM_PROP_SLOTS[room]) {
+      const position = PROP_POSITIONS[prop] ?? { left: 0, top: 0 }
+      rules.push(
+        `.${officePropClass(room, prop)} { left: ${String(position.left)}px; top: ${String(position.top)}px; }`,
+      )
+    }
+  }
+  return rules.join('\n')
+}
+
+function agentPositionRules(): string {
+  const rules: string[] = []
+  for (let index = 0; index < OFFICE_AGENT_POSITION_COUNT; index += 1) {
+    const row = Math.floor(index / AGENT_COLUMNS)
+    const col = index % AGENT_COLUMNS
+    const left = FLOOR_OFFSET_X + col * OFFICE_ATLAS_TILE_WIDTH + (row % 2) * (OFFICE_ATLAS_TILE_WIDTH / 2)
+    const top = FLOOR_OFFSET_Y + row * AGENT_ROW_STEP - AGENT_SPRITE_LIFT
+    rules.push(`.office-agent-pos-${index} { position: absolute; left: ${String(left)}px; top: ${String(top)}px; }`)
+  }
+  return rules.join('\n')
 }
 
 const atlasWidth = OFFICE_ATLAS_COLUMNS * OFFICE_ATLAS_CELL_SIZE
@@ -98,6 +180,8 @@ export const OFFICE_CSS = `:root {
   --office-unknown: ${OFFICE_PALETTE.unknown};
   --office-border: ${OFFICE_PALETTE.border};
   --office-cell: ${String(OFFICE_ATLAS_CELL_SIZE)}px;
+  --office-tile-width: ${String(OFFICE_ATLAS_TILE_WIDTH)}px;
+  --office-tile-height: ${String(OFFICE_ATLAS_TILE_HEIGHT)}px;
   --office-atlas-width: ${String(atlasWidth)}px;
   --office-atlas-height: ${String(atlasHeight)}px;
   font-family: system-ui, sans-serif;
@@ -195,22 +279,69 @@ main { max-width: 70rem; margin: 0 auto; }
 .office-card:focus, .office-card:focus-visible { outline: 3px solid var(--office-focus); outline-offset: 2px; }
 .office-card-heading { margin: 0 0 0.25rem; font-size: 0.95rem; }
 .office-card-line, .office-list-line { margin: 0.2rem 0; }
-.office-sprites { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.35rem; }
-.office-sprite, .office-floor {
+.office-scene-plane {
+  position: relative;
+  min-width: 28rem;
+  padding-bottom: 0.5rem;
+}
+.office-floor-plane {
+  position: relative;
+  width: 28rem;
+  height: 17rem;
+}
+.office-tile,
+.office-prop,
+.office-agent,
+.office-agent-overlay,
+.office-sprite {
   display: block;
-  width: var(--office-cell);
-  height: var(--office-cell);
   background-image: url("/assets/office.png");
   background-repeat: no-repeat;
   background-size: var(--office-atlas-width) var(--office-atlas-height);
   image-rendering: pixelated;
 }
-.office-floor {
+.office-tile {
   position: absolute;
-  top: 0.5rem;
-  right: 0.5rem;
-  opacity: 0.35;
+  width: var(--office-tile-width);
+  height: var(--office-tile-height);
+  z-index: 0;
   pointer-events: none;
+}
+.office-prop {
+  position: absolute;
+  width: var(--office-cell);
+  height: var(--office-cell);
+  z-index: 2;
+  pointer-events: none;
+}
+.office-agent {
+  position: relative;
+  width: var(--office-cell);
+  height: var(--office-cell);
+  z-index: 3;
+  pointer-events: none;
+}
+.office-agent-overlay {
+  position: absolute;
+  inset: 0;
+  width: var(--office-cell);
+  height: var(--office-cell);
+}
+.office-agent-overflow {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, var(--office-cell));
+  grid-auto-flow: row dense;
+  gap: 0.5rem 0.75rem;
+  justify-content: center;
+  margin-top: 0.5rem;
+}
+.office-agent-flow:nth-child(2n) { transform: translateY(0.9rem); }
+.office-agent-flow:nth-child(3n) { transform: translateX(0.75rem); }
+.office-plaques {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+  margin-top: 0.75rem;
 }
 .office-list { margin-top: 1rem; min-width: 0; }
 .office-list-room { background: var(--office-panel); border: 1px solid var(--office-border); border-radius: 0.5rem; padding: 0.75rem; margin: 0.75rem 0; min-width: 0; overflow-wrap: anywhere; }
@@ -219,6 +350,10 @@ main { max-width: 70rem; margin: 0 auto; }
 .office-list-item:first-of-type { border-top: 0; }
 .office-list-item-heading { margin: 0 0 0.25rem; font-size: 0.95rem; }
 .office-ci-label { background: var(--office-panel); border-left: 4px solid var(--office-unknown); padding: 0.5rem 0.75rem; }
+${floorTileRules()}
+${floorTileSpriteRules()}
+${propRules()}
+${agentPositionRules()}
 ${spriteRules()}
 @media (max-width: 48rem) {
   .office-rooms { grid-template-columns: minmax(0, 1fr); }

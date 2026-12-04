@@ -11,13 +11,18 @@ import {
   buildOfficeView,
   buildOfficeViewModel,
   initialOfficeImageState,
+  OFFICE_AGENT_POSITION_COUNT,
   OFFICE_CLIENT_SCRIPT,
   OFFICE_CSS,
   OFFICE_FALLBACK_NOTICE,
+  OFFICE_FLOOR_COLUMNS,
+  OFFICE_FLOOR_ROWS,
   OFFICE_HOSTED_CI_LABEL,
   OFFICE_HTML,
+  OFFICE_ROOM_FLOOR_SLOTS,
   OFFICE_ROOM_KEYS,
   OFFICE_ROOM_LABELS,
+  OFFICE_ROOM_PROP_SLOTS,
   type OFFICE_SLOT_NAMES,
   type OfficeSnapshot,
   type OfficeSnapshotSlot,
@@ -30,6 +35,8 @@ import {
   officeLiveness,
   officeLivenessSprite,
   officeLivenessText,
+  officePropClass,
+  officeTileClass,
 } from '@anvil/dashboard'
 
 const AT = '2026-12-03T10:00:00.000Z'
@@ -257,6 +264,28 @@ function createOfficeDom(): OfficeDom {
   return { document, registry, links }
 }
 
+function collect(element: OfficeDomElement): OfficeDomElement[] {
+  const found: OfficeDomElement[] = [element]
+  for (const child of element.children) found.push(...collect(child))
+  return found
+}
+
+function hasClass(element: OfficeDomElement, className: string): boolean {
+  return element.className.split(/\s+/).includes(className)
+}
+
+function withClass(root: OfficeDomElement, className: string): OfficeDomElement[] {
+  return collect(root).filter((element) => hasClass(element, className))
+}
+
+function roomSection(dom: OfficeDom, key: string): OfficeDomElement {
+  const rooms = dom.registry.get('office-rooms')
+  assert.ok(rooms, 'office-rooms must exist')
+  const found = collect(rooms).find((element) => hasClass(element, `office-room-${key}`))
+  assert.ok(found, `room ${key} must be rendered`)
+  return found
+}
+
 async function waitFor(condition: () => boolean, message: string): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (condition()) return
@@ -265,7 +294,7 @@ async function waitFor(condition: () => boolean, message: string): Promise<void>
   assert.fail(message)
 }
 
-async function renderOfficeClient(options: { imageOk: boolean }): Promise<OfficeDom> {
+async function renderOfficeClient(options: { imageOk: boolean; snapshot?: OfficeSnapshot }): Promise<OfficeDom> {
   const dom = createOfficeDom()
   const context = createContext({
     console,
@@ -275,7 +304,9 @@ async function renderOfficeClient(options: { imageOk: boolean }): Promise<Office
       if (input === '/assets/office.png') {
         return { ok: options.imageOk, status: options.imageOk ? 200 : 403, json: async () => null }
       }
-      if (input.startsWith('/api/snapshot')) return { ok: true, status: 200, json: async () => fixture() }
+      if (input.startsWith('/api/snapshot')) {
+        return { ok: true, status: 200, json: async () => options.snapshot ?? fixture() }
+      }
       return { ok: false, status: 404, json: async () => null }
     },
   })
@@ -330,6 +361,40 @@ describe('Office assets', () => {
     assert.match(OFFICE_CSS, /\.sprite-agent-orphan-overlay \{ background-position: -192px -128px; \}/)
     assert.match(OFFICE_CSS, /url\("\/assets\/office\.png"\)/)
   })
+
+  test('CSS generates the isometric floor, every room prop and the agent stagger fallback', () => {
+    for (let row = 0; row < OFFICE_FLOOR_ROWS; row += 1) {
+      for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
+        assert.match(OFFICE_CSS, new RegExp(`\\.office-tile-r${row}-c${col} \\{ left: \\d+px; top: \\d+px; \\}`))
+      }
+    }
+    for (const key of OFFICE_ROOM_KEYS) {
+      const floorSlot = OFFICE_ROOM_FLOOR_SLOTS[key]
+      assert.ok(floorSlot)
+      assert.match(OFFICE_CSS, new RegExp(`\\.${officeTileClass(key)} \\{ background-position: -\\d+px -\\d+px; \\}`))
+      for (const prop of OFFICE_ROOM_PROP_SLOTS[key]) {
+        assert.match(OFFICE_CSS, new RegExp(`\\.${officePropClass(key, prop)} \\{ left: \\d+px; top: \\d+px; \\}`))
+      }
+    }
+    for (let index = 0; index < OFFICE_AGENT_POSITION_COUNT; index += 1) {
+      assert.match(
+        OFFICE_CSS,
+        new RegExp(`\\.office-agent-pos-${index} \\{ position: absolute; left: \\d+px; top: \\d+px; \\}`),
+      )
+    }
+    assert.match(OFFICE_CSS, /\.office-agent-overflow\s*{[^}]*grid-template-columns:\s*repeat\(auto-fill/s)
+    assert.match(OFFICE_CSS, /\.office-agent-flow:nth-child\(2n\)\s*{[^}]*transform:/s)
+    assert.match(OFFICE_CSS, /\.office-agent-flow:nth-child\(3n\)\s*{[^}]*transform:/s)
+    assert.match(OFFICE_CSS, /\.office-scene-plane\s*{[^}]*min-width:\s*28rem/s)
+    assert.match(OFFICE_CSS, /\.office-floor-plane\s*{[^}]*height:\s*17rem/s)
+  })
+
+  test('the stylesheet uses only the single fixed Office image', () => {
+    const urls = [...OFFICE_CSS.matchAll(/url\(([^)]+)\)/g)].map((match) => match[1]?.trim())
+    assert.ok(urls.length > 0)
+    for (const url of urls) assert.equal(url, '"/assets/office.png"')
+    assert.doesNotMatch(OFFICE_CSS, /data:/i)
+  })
 })
 
 describe('Office room navigation', () => {
@@ -352,6 +417,103 @@ describe('Office room navigation', () => {
       }
     })
   }
+})
+
+describe('Office isometric scene', () => {
+  test('every room renders floor tiles, its fixed props and one sprite per claim', async () => {
+    const view = buildOfficeViewModel(fixture())
+    const dom = await renderOfficeClient({ imageOk: true })
+    for (const room of view.rooms) {
+      const section = roomSection(dom, room.key)
+      const tiles = withClass(section, 'office-tile')
+      assert.equal(tiles.length, OFFICE_FLOOR_COLUMNS * OFFICE_FLOOR_ROWS, room.key)
+      assert.ok(hasClass(tiles[0]!, 'office-tile-r0-c0'), room.key)
+      assert.ok(
+        hasClass(tiles[tiles.length - 1]!, `office-tile-r${OFFICE_FLOOR_ROWS - 1}-c${OFFICE_FLOOR_COLUMNS - 1}`),
+        room.key,
+      )
+      for (const tile of tiles) {
+        assert.ok(hasClass(tile, officeTileClass(room.key)), room.key)
+        assert.equal(tile.attributes.get('aria-hidden'), 'true', room.key)
+      }
+
+      const props = withClass(section, 'office-prop')
+      assert.equal(props.length, OFFICE_ROOM_PROP_SLOTS[room.key].length, room.key)
+      for (const prop of OFFICE_ROOM_PROP_SLOTS[room.key]) {
+        assert.ok(
+          props.some((element) => hasClass(element, officePropClass(room.key, prop))),
+          `${room.key} must place ${prop}`,
+        )
+      }
+      for (const prop of props) assert.equal(prop.attributes.get('aria-hidden'), 'true', room.key)
+
+      const claims = room.items.filter((item) => item.liveness !== null)
+      assert.equal(withClass(section, 'office-agent').length, claims.length, room.key)
+      assert.equal(withClass(section, 'office-card').length, room.items.length, room.key)
+    }
+
+    const dressing = roomSection(dom, 'dressingRoom')
+    const overlays = withClass(dressing, 'office-agent-overlay')
+    assert.equal(overlays.length, 1)
+    assert.ok(hasClass(overlays[0]!, 'sprite-agent-orphan-overlay'))
+
+    const list = dom.registry.get('office-list-body')
+    assert.ok(list)
+    for (const room of view.rooms) {
+      const listRoom: OfficeDomElement | undefined = collect(list).find(
+        (element) => element.id === `list-room-${room.key}`,
+      )
+      assert.ok(listRoom, room.key)
+      assert.equal(withClass(listRoom, 'office-list-item').length, room.items.length, room.key)
+    }
+
+    for (const root of [dom.registry.get('office-rooms'), dom.registry.get('office-list-body')]) {
+      assert.ok(root)
+      for (const element of collect(root)) {
+        assert.equal(element.attributes.has('style'), false, `inline style on ${element.tag}`)
+      }
+    }
+    assert.doesNotMatch(OFFICE_HTML, /\sstyle=/i)
+    assert.doesNotMatch(JSON.stringify(view), /\+?\d+\s+more/i)
+  })
+
+  test('40 claims render 40 sprites, 40 cards and 40 list items with a scrollable stagger fallback', async () => {
+    const crew = Array.from({ length: 40 }, (_, index) => ({
+      key: `claim-${String(index).padStart(2, '0')}`,
+      branch: `feat/${String(index)}`,
+      worktree: `/w/${String(index)}`,
+      state: 'active',
+      agentAlive: index % 3 === 0 ? true : index % 3 === 1 ? false : null,
+      orphaned: index === 39,
+    }))
+    const data = snapshot([
+      slot('anvil', {
+        crewStatus: result({ crew }),
+      }),
+    ])
+    const dom = await renderOfficeClient({ imageOk: true, snapshot: data })
+    const dressing = roomSection(dom, 'dressingRoom')
+    const agents = withClass(dressing, 'office-agent')
+    assert.equal(agents.length, 40)
+    assert.equal(withClass(dressing, 'office-card').length, 40)
+    assert.equal(withClass(dressing, 'office-agent-overlay').length, 1)
+
+    const flowing = withClass(dressing, 'office-agent-flow')
+    assert.equal(flowing.length, 40 - OFFICE_AGENT_POSITION_COUNT)
+    assert.equal(withClass(dressing, 'office-agent-overflow').length, 1)
+    for (let index = 0; index < OFFICE_AGENT_POSITION_COUNT; index += 1) {
+      assert.equal(withClass(dressing, `office-agent-pos-${index}`).length, 1, `position ${index}`)
+    }
+
+    const list = dom.registry.get('office-list-body')
+    assert.ok(list)
+    const listRoom: OfficeDomElement | undefined = collect(list).find(
+      (element) => element.id === 'list-room-dressingRoom',
+    )
+    assert.ok(listRoom)
+    assert.equal(withClass(listRoom, 'office-list-item').length, 40)
+    assert.doesNotMatch(JSON.stringify(collect(dressing).map((element) => element.textContent)), /\+?\d+\s+more/i)
+  })
 })
 
 describe('Office view model', () => {
@@ -491,6 +653,66 @@ describe('Office view model', () => {
     assert.match(text, /Agent: not running/)
     assert.match(text, /Agent: liveness unknown/)
     assert.match(text, /Orphaned: yes/)
+  })
+
+  test('malformed crew entries are counted as unavailable, not silently dropped or called empty', () => {
+    const invalidEntries = [null, 42, 'not-a-claim', ['nested']]
+    const allInvalid = buildOfficeViewModel(
+      snapshot([
+        slot('anvil', {
+          crewStatus: result({ crew: invalidEntries }),
+        }),
+      ]),
+    )
+    const invalidDressing = officeCardsForRoom(allInvalid, 'dressingRoom')
+    assert.equal(invalidDressing.filter((item) => item.kind === 'claim').length, 0)
+    const invalidCard = invalidDressing.find((item) => /claim data invalid/.test(item.title))
+    assert.ok(invalidCard)
+    assert.equal(invalidCard.status, 'unavailable')
+    assert.match(itemsText([invalidCard]), /Invalid claim entries: 4 of 4/)
+    assert.doesNotMatch(itemsText(invalidDressing), /No claims are registered|No claim is registered/)
+    assert.equal(
+      allInvalid.list.filter((entry) => entry.room === 'dressingRoom' && /claim data invalid/.test(entry.title)).length,
+      1,
+    )
+
+    const mixed = buildOfficeViewModel(
+      snapshot([
+        slot('anvil', {
+          crewStatus: result({
+            crew: [
+              { key: 'valid-a', branch: 'feat/a', worktree: '/w/a', state: 'active', agentAlive: true },
+              null,
+              { key: 'valid-b', branch: 'feat/b', worktree: '/w/b', state: 'active', agentAlive: false },
+              'invalid',
+            ],
+          }),
+        }),
+      ]),
+    )
+    const mixedDressing = officeCardsForRoom(mixed, 'dressingRoom')
+    const mixedClaims = mixedDressing.filter((item) => item.kind === 'claim')
+    assert.deepEqual(
+      mixedClaims.map((item) => item.title),
+      ['valid-a', 'valid-b'],
+    )
+    const mixedInvalid = mixedDressing.find((item) => /claim data invalid/.test(item.title))
+    assert.ok(mixedInvalid)
+    assert.match(itemsText([mixedInvalid]), /Invalid claim entries: 2 of 4/)
+    assert.doesNotMatch(itemsText(mixedDressing), /No claims are registered|No claim is registered/)
+
+    const validEmpty = buildOfficeViewModel(
+      snapshot([
+        slot('anvil', {
+          crewStatus: result({ crew: [] }),
+        }),
+      ]),
+    )
+    const emptyItems = officeCardsForRoom(validEmpty, 'dressingRoom')
+    assert.equal(emptyItems.length, 1)
+    assert.equal(emptyItems[0]?.status, 'verified-empty')
+    assert.doesNotMatch(itemsText(emptyItems), /claim data invalid/)
+    assert.match(itemsText(emptyItems), /No claims are registered\./)
   })
 
   test('Presidency keeps the fixed board order even if the snapshot lists slots differently', () => {

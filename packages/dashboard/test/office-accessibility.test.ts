@@ -143,6 +143,14 @@ describe('Office scrolling and reflow', () => {
     assert.match(OFFICE_CSS, /\.office-room\s*{[^}]*scroll-margin-top:\s*[^;]+;/s)
   })
 
+  test('the isometric floor scales inside the room instead of widening the page', () => {
+    assert.match(OFFICE_CSS, /\.office-scene-plane\s*{[^}]*min-width:\s*28rem;/s)
+    assert.match(OFFICE_CSS, /\.office-floor-plane\s*{[^}]*width:\s*28rem;/s)
+    assert.match(OFFICE_CSS, /\.office-floor-plane\s*{[^}]*height:\s*17rem;/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-scene-plane\s*{[^}]*overflow:\s*hidden;/s)
+    assert.doesNotMatch(OFFICE_CSS, /(?:html|body)\s*{[^}]*width:\s*\d+px/s)
+  })
+
   test('focus is visible, motion is optional, and no fact depends on hover', () => {
     assert.match(OFFICE_CSS, /\.office-card:focus[^}]*{[^}]*outline:\s*3px solid var\(--office-focus\)/s)
     assert.match(OFFICE_CSS, /a:focus[^}]*{[^}]*outline:\s*3px solid var\(--office-focus\)/s)
