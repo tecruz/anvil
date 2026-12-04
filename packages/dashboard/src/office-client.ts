@@ -37,14 +37,30 @@ export const OFFICE_FLOOR_ROWS = 10
 /** The CSS-only display scale. The atlas itself stays at its native 64px cell size. */
 export const OFFICE_DISPLAY_SCALE = 1.25
 export const OFFICE_FLOOR_GUTTER = 16
-export const OFFICE_MIN_FLOOR_WIDTH = 1200
+/** The small page inset so the base floor fits a 1280px-wide window at 100%. */
+export const OFFICE_PAGE_GUTTER = 8
+export const OFFICE_MIN_FLOOR_WIDTH = 1150
+
+/**
+ * Compact label panel constants. The rendered pill and the reserved collision box are both
+ * computed from these values, so the model cannot be smaller or larger than the visible box.
+ * The bounded width wraps theme labels over up to two 17px lines.
+ */
+const OFFICE_LABEL_LINES = 2
+const OFFICE_LABEL_LINE_HEIGHT = 20
+const OFFICE_LABEL_PADDING_X = 12
+const OFFICE_LABEL_PADDING_Y = 6
+const OFFICE_LABEL_BORDER_WIDTH = 1
+const OFFICE_LABEL_BORDER_LEFT_WIDTH = 4
+const OFFICE_LABEL_HEIGHT =
+  OFFICE_LABEL_LINES * OFFICE_LABEL_LINE_HEIGHT + OFFICE_LABEL_PADDING_Y * 2 + OFFICE_LABEL_BORDER_WIDTH * 2
 
 /**
  * Shared isometric geometry constants, in displayed CSS pixels.
  *
  * The atlas cell is 64x64 and a floor diamond is 64x32. The 1.25x display scale makes a
- * tile 80x40 and a sprite cell 80x80 without changing the PNG. Labels reserve a fixed
- * panel so the maximum theme label (40 code points) can wrap without covering a sprite.
+ * tile 80x40 and a sprite cell 80x80 without changing the PNG. Labels reserve the exact
+ * compact pill that CSS draws so a theme label can wrap without covering a sprite.
  */
 export const OFFICE_GEOMETRY = Object.freeze({
   scale: OFFICE_DISPLAY_SCALE,
@@ -57,8 +73,16 @@ export const OFFICE_GEOMETRY = Object.freeze({
   rowStep: 20,
   stagger: 40,
   gutter: OFFICE_FLOOR_GUTTER,
+  pageGutter: OFFICE_PAGE_GUTTER,
   minFloorWidth: OFFICE_MIN_FLOOR_WIDTH,
-  labelHeight: 64,
+  labelHeight: OFFICE_LABEL_HEIGHT,
+  labelFontSize: 17,
+  labelLineHeight: OFFICE_LABEL_LINE_HEIGHT,
+  labelLines: OFFICE_LABEL_LINES,
+  labelPaddingX: OFFICE_LABEL_PADDING_X,
+  labelPaddingY: OFFICE_LABEL_PADDING_Y,
+  labelBorderWidth: OFFICE_LABEL_BORDER_WIDTH,
+  labelBorderLeftWidth: OFFICE_LABEL_BORDER_LEFT_WIDTH,
   labelWidths: {
     presidency: 240,
     dressingRoom: 208,
@@ -113,23 +137,25 @@ export interface OfficePropPlacement {
 /** One fixed floor cell for each prop on the shared plane. */
 export const OFFICE_PROP_PLACEMENTS: Readonly<Record<string, OfficePropPlacement>> = Object.freeze({
   presidencyTaskBoard: { room: 'presidency', row: 1, col: 5 },
-  sharedDesk: { room: 'presidency', row: 3, col: 6 },
-  sharedChair: { room: 'presidency', row: 4, col: 7 },
+  // The shared desk and chair stand four row steps apart, so their 80x80 sprite boxes
+  // touch but never overlap. Both stay inside Presidency and clear of the task board.
+  sharedDesk: { room: 'presidency', row: 1, col: 7 },
+  sharedChair: { room: 'presidency', row: 5, col: 7 },
   dressingRoomLockers: { room: 'dressingRoom', row: 4, col: 1 },
   medicalCot: { room: 'medical', row: 4, col: 11 },
-  youthAcademyCones: { room: 'youthAcademy', row: 8, col: 6 },
+  youthAcademyCones: { room: 'youthAcademy', row: 9, col: 4 },
 })
 
 /**
  * The cell where a zone's always-visible floor label sits. These mirror the anchors that
  * `officeFloorGeometry` chooses: away from the Presidency board and Academy cones, with the
- * Academy on its front strip.
+ * Academy on its front strip. The panel is clamped inside the zone, then sprites keep clear.
  */
 export const OFFICE_ZONE_LABEL_CELLS = Object.freeze({
-  presidency: { row: 0, col: 9 },
-  dressingRoom: { row: 3, col: 3 },
-  medical: { row: 3, col: 13 },
-  youthAcademy: { row: 9, col: 4 },
+  presidency: { row: 4, col: 4 },
+  dressingRoom: { row: 7, col: 0 },
+  medical: { row: 7, col: 13 },
+  youthAcademy: { row: 9, col: 6 },
 }) satisfies Record<OfficeRoomKey, { row: number; col: number }>
 
 export const OFFICE_HOSTED_CI_LABEL = 'Hosted CI not checked'
@@ -480,12 +506,42 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
     width: geometry.spriteSize,
     height: geometry.spriteSize,
   })
-  const labelBox = (room: OfficeRoomKey, row: number, col: number): OfficeGeometryBox => ({
-    x: tileLeft(row, col) + (geometry.tileWidth - geometry.labelWidths[room]) / 2,
-    y: tileTop(row) + geometry.tileHeight / 2,
-    width: geometry.labelWidths[room],
-    height: geometry.labelHeight,
-  })
+  const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max)
+  // The full rendered extent of a zone's own tiles, including the odd-row stagger.
+  const zoneBox = (room: OfficeRoomKey): OfficeGeometryBox => {
+    const bounds = OFFICE_ZONE_BOUNDS[room]
+    let minX = Number.POSITIVE_INFINITY
+    let maxX = Number.NEGATIVE_INFINITY
+    for (let row = bounds.rowStart; row <= bounds.rowEnd; row += 1) {
+      for (let col = bounds.colStart; col <= bounds.colEnd; col += 1) {
+        const x = tileLeft(row, col)
+        minX = Math.min(minX, x)
+        maxX = Math.max(maxX, x + geometry.tileWidth)
+      }
+    }
+    const y = tileTop(bounds.rowStart)
+    return {
+      x: minX,
+      y,
+      width: maxX - minX,
+      height: tileTop(bounds.rowEnd) + geometry.tileHeight - y,
+    }
+  }
+  // Labels are centred on their anchor tile but clamped inside their own zone's tile
+  // extent, so every reserved/render box is wholly inside its zone and inside the plane.
+  const labelBox = (room: OfficeRoomKey, row: number, col: number): OfficeGeometryBox => {
+    const width = geometry.labelWidths[room]
+    const height = geometry.labelHeight
+    const zone = zoneBox(room)
+    const centerX = tileLeft(row, col) + geometry.tileWidth / 2
+    const centerY = tileTop(row) + geometry.tileHeight / 2
+    return {
+      x: clamp(centerX - width / 2, zone.x, zone.x + zone.width - width),
+      y: clamp(centerY - height / 2, zone.y, zone.y + zone.height - height),
+      width,
+      height,
+    }
+  }
   const intersects = (left: OfficeGeometryBox, right: OfficeGeometryBox): boolean =>
     left.x < right.x + right.width &&
     left.x + left.width > right.x &&
@@ -523,9 +579,16 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
     } else {
       for (let row = bounds.rowStart; row <= bounds.rowEnd; row += 1) rows.push(row)
     }
+    const cols: number[] = []
+    if (room === 'medical') {
+      // Medical hugs the east edge so its panel never runs past the plane on the right.
+      for (let col = bounds.colEnd; col >= bounds.colStart; col -= 1) cols.push(col)
+    } else {
+      for (let col = bounds.colStart; col <= bounds.colEnd; col += 1) cols.push(col)
+    }
     let chosen: { row: number; col: number; box: OfficeGeometryBox } | null = null
     for (const row of rows) {
-      for (let col = bounds.colStart; col <= bounds.colEnd; col += 1) {
+      for (const col of cols) {
         const box = labelBox(room, row, col)
         // Keep the plane origin non-negative so the generated left padding is the gutter.
         if (box.x < 0) continue

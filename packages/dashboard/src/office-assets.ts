@@ -64,10 +64,6 @@ function spriteRules(): string {
     .join('\n')
 }
 
-function rowLocalLeft(row: number, x: number): number {
-  return x - Math.abs(row % 2) * OFFICE_GEOMETRY.stagger
-}
-
 function rowLocalTop(row: number, y: number): number {
   return y - row * OFFICE_GEOMETRY.rowStep
 }
@@ -91,13 +87,28 @@ function columnRules(): string {
   return rules.join('\n')
 }
 
-/** Explicit cells for the base footprint; rows after it flow without new cell classes. */
+/**
+ * Odd rows are staggered in the model. The offset lives on the cells instead of a row
+ * transform, so rows never create a stacking context that could hide a zone label.
+ */
+function oddColumnRules(): string {
+  const rules: string[] = []
+  for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
+    rules.push(
+      `.office-floor-row-odd .office-col-${col} { left: ${String(col * OFFICE_GEOMETRY.tileWidth + OFFICE_GEOMETRY.stagger)}px; }`,
+    )
+  }
+  return rules.join('\n')
+}
+
+/** Explicit cells for the base footprint; rows after it reuse the parity column rules. */
 function cellRules(): string {
   const rules: string[] = []
   for (let row = 0; row < OFFICE_FLOOR_ROWS; row += 1) {
     for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
       if (officeZoneOfTile(row, col) === null) continue
-      rules.push(`.office-cell-r${row}-c${col} { left: ${String(col * OFFICE_GEOMETRY.tileWidth)}px; }`)
+      const left = col * OFFICE_GEOMETRY.tileWidth + (Math.abs(row % 2) === 1 ? OFFICE_GEOMETRY.stagger : 0)
+      rules.push(`.office-cell-r${row}-c${col} { left: ${String(left)}px; }`)
     }
   }
   return rules.join('\n')
@@ -106,9 +117,8 @@ function cellRules(): string {
 function propRules(): string {
   return CSS_GEOMETRY.props
     .map((prop) => {
-      const left = rowLocalLeft(prop.anchor.row, prop.x)
       const top = rowLocalTop(prop.anchor.row, prop.y)
-      return `.${officePropClass(prop.room, prop.slot)} { left: ${String(left)}px; top: ${String(top)}px; }`
+      return `.${officePropClass(prop.room, prop.slot)} { left: ${String(prop.x)}px; top: ${String(top)}px; }`
     })
     .join('\n')
 }
@@ -116,9 +126,8 @@ function propRules(): string {
 function zoneLabelRules(): string {
   return CSS_GEOMETRY.labels
     .map((label) => {
-      const left = rowLocalLeft(label.anchor.row, label.x)
       const top = rowLocalTop(label.anchor.row, label.y)
-      return `.office-zone-label-${officeKebab(label.room)} { left: ${String(left)}px; top: ${String(top)}px; width: ${String(label.width)}px; min-height: ${String(label.height)}px; }`
+      return `.office-zone-label-${officeKebab(label.room)} { left: ${String(label.x)}px; top: ${String(top)}px; width: ${String(label.width)}px; height: ${String(label.height)}px; }`
     })
     .join('\n')
 }
@@ -198,6 +207,7 @@ export const OFFICE_CSS = `:root {
   --office-row-step: ${String(OFFICE_GEOMETRY.rowStep)}px;
   --office-stagger: ${String(OFFICE_GEOMETRY.stagger)}px;
   --office-gutter: ${String(OFFICE_GEOMETRY.gutter)}px;
+  --office-page-gutter: ${String(OFFICE_GEOMETRY.pageGutter)}px;
   --office-floor-pad-top: ${String(floorPadTop)}px;
   --office-floor-pad-bottom: ${String(floorPadBottom)}px;
   --office-atlas-width: ${String(atlasWidth)}px;
@@ -209,7 +219,7 @@ export const OFFICE_CSS = `:root {
 html { background: var(--office-bg); }
 body {
   margin: 0;
-  padding: 0 1rem 3rem;
+  padding: 0 var(--office-page-gutter) 3rem;
   background: var(--office-bg);
   color: var(--office-text);
   line-height: 1.45;
@@ -260,8 +270,8 @@ a:focus, a:focus-visible, button:focus, button:focus-visible {
 .office-notices { background: var(--office-panel); border: 1px solid var(--office-border); border-radius: 0.5rem; padding: 0.5rem 0.75rem; margin: 0.75rem 0; }
 .office-notices-heading { margin: 0 0 0.25rem; font-size: 1rem; }
 .office-notice-list { margin: 0; padding-left: 1.25rem; color: var(--office-muted); }
-main { max-width: 70rem; margin: 0 auto; min-width: 0; }
-.office-scene { margin: 1rem 0 2rem; min-width: 0; }
+main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
+.office-scene { margin: 1rem 0 1.5rem; min-width: 0; }
 .office-scene-note, .office-canonical-note, .office-meta, .office-empty { color: var(--office-muted); font-size: 0.875rem; }
 .office-map { min-width: 0; }
 .office-floor-viewport {
@@ -269,23 +279,25 @@ main { max-width: 70rem; margin: 0 auto; min-width: 0; }
   max-height: 32rem;
   overflow: auto;
   overscroll-behavior: contain;
-  background: var(--office-panel);
+  background: linear-gradient(180deg, #fbfcfe 0%, #eef1f6 100%);
   border: 2px solid var(--office-border);
   border-radius: 0.65rem;
-  box-shadow: 0 12px 28px rgba(28, 28, 28, 0.16), 0 2px 6px rgba(28, 28, 28, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
   padding: 0;
 }
 .office-floor-plane {
   position: relative;
   width: var(--office-floor-width);
+  margin: 0 auto;
   padding: var(--office-floor-pad-top) var(--office-gutter) var(--office-floor-pad-bottom);
+  border-radius: 0.55rem;
+  box-shadow: 0 10px 24px rgba(28, 28, 28, 0.18), 0 2px 5px rgba(28, 28, 28, 0.1);
 }
+/* Static rows flow back-to-front without a transform, so they never create a stacking
+   context that could paint a later row over an always-visible zone label. */
 .office-floor-row {
   position: relative;
   height: var(--office-row-step);
-}
-.office-floor-row-odd {
-  transform: translateX(var(--office-stagger));
 }
 .office-tile,
 .office-prop,
@@ -300,8 +312,8 @@ main { max-width: 70rem; margin: 0 auto; min-width: 0; }
 }
 .office-tile {
   position: absolute;
-  top: 0;
-  left: 0;
+  top: 0px;
+  left: 0px;
   width: var(--office-tile-width);
   height: var(--office-tile-height);
   z-index: 0;
@@ -316,7 +328,7 @@ main { max-width: 70rem; margin: 0 auto; min-width: 0; }
 }
 .office-agent {
   position: absolute;
-  top: calc(var(--office-sprite-size) / -2);
+  top: ${String(OFFICE_GEOMETRY.spriteSize / -2)}px;
   width: var(--office-sprite-size);
   height: var(--office-sprite-size);
   z-index: 3;
@@ -335,21 +347,22 @@ main { max-width: 70rem; margin: 0 auto; min-width: 0; }
   align-items: center;
   background: var(--office-panel);
   color: var(--office-text);
-  border: 1px solid var(--office-border);
-  border-left-width: 4px;
+  border: ${String(OFFICE_GEOMETRY.labelBorderWidth)}px solid var(--office-border);
+  border-left-width: ${String(OFFICE_GEOMETRY.labelBorderLeftWidth)}px;
   border-radius: 0.45rem;
-  padding: 0.25rem 0.45rem;
-  font-size: 0.8rem;
-  font-weight: 600;
-  line-height: 1.25;
+  padding: ${String(OFFICE_GEOMETRY.labelPaddingY)}px ${String(OFFICE_GEOMETRY.labelPaddingX)}px;
+  font-size: ${String(OFFICE_GEOMETRY.labelFontSize)}px;
+  font-weight: 700;
+  line-height: ${String(OFFICE_GEOMETRY.labelLineHeight)}px;
   white-space: normal;
+  overflow: hidden;
   overflow-wrap: anywhere;
-  box-shadow: 0 2px 6px rgba(28, 28, 28, 0.14);
+  box-shadow: 0 2px 6px rgba(28, 28, 28, 0.16);
 }
-.office-zone-label-presidency { border-left-color: var(--office-accent); }
-.office-zone-label-dressing-room { border-left-color: var(--office-warning); }
-.office-zone-label-medical { border-left-color: var(--office-danger); }
-.office-zone-label-youth-academy { border-left-color: var(--office-success); }
+.office-zone-label-presidency { border-left-color: var(--office-accent); background: #f6f8ff; }
+.office-zone-label-dressing-room { border-left-color: var(--office-warning); background: #fffaf1; }
+.office-zone-label-medical { border-left-color: var(--office-danger); background: #fff6f7; }
+.office-zone-label-youth-academy { border-left-color: var(--office-success); background: #f4fbf5; }
 .office-floor-highlight {
   outline: 3px dashed var(--office-focus);
   outline-offset: 3px;
@@ -358,7 +371,7 @@ main { max-width: 70rem; margin: 0 auto; min-width: 0; }
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.75rem;
-  margin-top: 0.75rem;
+  margin-top: 1rem;
 }
 .office-details {
   background: var(--office-panel);
@@ -398,6 +411,7 @@ main { max-width: 70rem; margin: 0 auto; min-width: 0; }
 .office-ci-label { background: var(--office-panel); border-left: 4px solid var(--office-unknown); padding: 0.5rem 0.75rem; }
 ${columnRules()}
 ${cellRules()}
+${oddColumnRules()}
 ${floorTileSpriteRules()}
 ${zoneLabelRules()}
 ${propRules()}

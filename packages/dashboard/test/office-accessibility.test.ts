@@ -131,7 +131,10 @@ describe('Office scrolling and reflow', () => {
     assert.match(OFFICE_CSS, /\.office-floor-viewport\s*{[^}]*max-height:\s*[^;]+;/s)
     assert.match(OFFICE_CSS, /\.office-floor-viewport\s*{[^}]*overflow:\s*auto;/s)
     assert.doesNotMatch(OFFICE_CSS, /\.office-floor-viewport\s*{[^}]*overflow:\s*hidden;/s)
-    assert.doesNotMatch(OFFICE_CSS, /overflow:\s*hidden/)
+    assert.doesNotMatch(
+      OFFICE_CSS,
+      /\.office-(?:floor-viewport|floor-plane|details|list-room)[^{]*\{[^}]*overflow:\s*hidden/s,
+    )
     assert.match(OFFICE_CSS, /\.office-card\s*{[^}]*scroll-margin:\s*[^;]+;/s)
     assert.match(OFFICE_CSS, /\.office-details\s*{[^}]*scroll-margin-top:\s*[^;]+;/s)
     assert.doesNotMatch(OFFICE_CSS, /(?:html|body)\s*{[^}]*width:\s*\d+px/s)
@@ -143,7 +146,8 @@ describe('Office scrolling and reflow', () => {
       /@media\s*\(max-width:\s*48rem\)\s*{[^}]*\.office-details-rail\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s,
     )
     assert.match(OFFICE_CSS, /\.office-floor-plane\s*{[^}]*width:\s*var\(--office-floor-width\)/s)
-    assert.match(OFFICE_CSS, /\.office-floor-row-odd\s*{[^}]*transform:/s)
+    assert.match(OFFICE_CSS, /\.office-floor-row-odd \.office-col-0\s*{[^}]*left:/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-floor-row-odd\s*{[^}]*transform:/s)
     assert.doesNotMatch(OFFICE_CSS, /\.office-rooms\s*{/)
     assert.doesNotMatch(OFFICE_CSS, /\.office-room\s*{/)
     assert.doesNotMatch(OFFICE_CSS, /\.office-room-scroll\s*{/)

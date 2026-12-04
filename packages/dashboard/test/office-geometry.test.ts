@@ -9,6 +9,7 @@ import { describe, test } from 'node:test'
 import {
   OFFICE_CSS,
   OFFICE_FLOOR_GUTTER,
+  OFFICE_FLOOR_ROWS,
   OFFICE_GEOMETRY,
   OFFICE_MIN_FLOOR_WIDTH,
   OFFICE_ROOM_KEYS,
@@ -17,6 +18,8 @@ import {
   type OfficeFloorGeometry,
   type OfficeGeometryBox,
   officeFloorGeometry,
+  officeKebab,
+  officePropClass,
   officeZoneOfTile,
 } from '@anvil/dashboard'
 
@@ -31,6 +34,40 @@ function intersects(left: OfficeGeometryBox, right: OfficeGeometryBox): boolean 
 
 function boxes(geometry: OfficeFloorGeometry): OfficeGeometryBox[] {
   return [...geometry.tiles, ...geometry.props, ...geometry.agents, ...geometry.labels]
+}
+
+function cssRule(selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const matches = [...OFFICE_CSS.matchAll(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`, 'g'))]
+  assert.ok(matches.length > 0, `missing generated CSS rule for ${selector}`)
+  // Later declarations win in the cascade, so read the final rule for this selector.
+  return matches[matches.length - 1]![1]!
+}
+
+function cssPx(rule: string, property: string): number {
+  const match = new RegExp(`${property}:\\s*(-?\\d+(?:\\.\\d+)?)px`).exec(rule)
+  assert.ok(match, `missing ${property} in CSS rule`)
+  return Number(match[1])
+}
+
+function zoneExtent(room: keyof typeof OFFICE_ZONE_BOUNDS): OfficeGeometryBox {
+  const bounds = OFFICE_ZONE_BOUNDS[room]
+  let minX = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  for (let row = bounds.rowStart; row <= bounds.rowEnd; row += 1) {
+    for (let col = bounds.colStart; col <= bounds.colEnd; col += 1) {
+      const x = col * OFFICE_GEOMETRY.tileWidth + (Math.abs(row % 2) === 1 ? OFFICE_GEOMETRY.stagger : 0)
+      minX = Math.min(minX, x)
+      maxX = Math.max(maxX, x + OFFICE_GEOMETRY.tileWidth)
+    }
+  }
+  const y = bounds.rowStart * OFFICE_GEOMETRY.rowStep
+  return {
+    x: minX,
+    y,
+    width: maxX - minX,
+    height: bounds.rowEnd * OFFICE_GEOMETRY.rowStep + OFFICE_GEOMETRY.tileHeight - y,
+  }
 }
 
 function assertNoIntersection(
@@ -93,6 +130,13 @@ function assertGeometry(geometry: OfficeFloorGeometry, title: string): void {
   for (const agent of geometry.agents) {
     for (const prop of geometry.props) {
       assertNoIntersection(agent, prop, agent, prop, `${title}: agent vs prop`)
+    }
+  }
+  for (let left = 0; left < geometry.props.length; left += 1) {
+    for (let right = left + 1; right < geometry.props.length; right += 1) {
+      const a = geometry.props[left]!
+      const b = geometry.props[right]!
+      assertNoIntersection(a, b, a, b, `${title}: prop vs prop`)
     }
   }
   for (let left = 0; left < geometry.agents.length; left += 1) {
@@ -184,7 +228,7 @@ describe('Office floor geometry', () => {
     assert.equal(intersects(presidency, board), false, 'the Presidency label must not cover the task board')
   })
 
-  test('the 100%-scale floor is at least 1200 CSS px and the stylesheet uses the scaled geometry', () => {
+  test('the 100%-scale base floor is at least 1150 CSS px and fits a 1280px window', () => {
     assert.ok(OFFICE_GEOMETRY.scale === 1.25)
     assert.equal(OFFICE_GEOMETRY.tileWidth, 80)
     assert.equal(OFFICE_GEOMETRY.tileHeight, 40)
@@ -197,8 +241,14 @@ describe('Office floor geometry', () => {
     ]) {
       const geometry = officeFloorGeometry(counts)
       assert.ok(geometry.width >= OFFICE_MIN_FLOOR_WIDTH, `width ${geometry.width}`)
-      assert.ok(geometry.width >= 1200)
     }
+    const base = officeFloorGeometry()
+    const contentWidth = base.width - OFFICE_GEOMETRY.gutter * 2
+    assert.ok(contentWidth >= 1150, `base floor content width ${contentWidth} must be at least 1150`)
+    assert.ok(
+      base.width + OFFICE_GEOMETRY.pageGutter * 2 + 4 <= 1280,
+      `base floor ${base.width} plus page padding and viewport border must fit 1280`,
+    )
     assert.match(OFFICE_CSS, /--office-scale: 1\.25/)
     assert.match(OFFICE_CSS, /--office-tile-width: 80px/)
     assert.match(OFFICE_CSS, /--office-tile-height: 40px/)
@@ -233,5 +283,113 @@ describe('Office floor geometry', () => {
       medical: 0,
       youthAcademy: 0,
     })
+  })
+
+  test('generated CSS places every tile, prop, agent and label at the geometry box', () => {
+    const base = officeFloorGeometry({ dressingRoom: 8 })
+    const crowded = officeFloorGeometry({
+      presidency: 100,
+      dressingRoom: 100,
+      medical: 100,
+      youthAcademy: 100,
+    })
+    const { tileWidth, rowStep, stagger, spriteSize } = OFFICE_GEOMETRY
+    const extraRowSelector = (row: number, col: number): string =>
+      Math.abs(row % 2) === 1 ? `.office-floor-row-odd .office-col-${col}` : `.office-col-${col}`
+
+    for (const tile of [...base.tiles, ...crowded.tiles]) {
+      const selector =
+        tile.row >= 0 && tile.row < OFFICE_FLOOR_ROWS
+          ? `.office-cell-r${tile.row}-c${tile.col}`
+          : extraRowSelector(tile.row, tile.col)
+      assert.equal(cssPx(cssRule(selector), 'left'), tile.x, `tile ${tile.row}:${tile.col}`)
+    }
+    const tileRule = cssRule('.office-tile')
+    assert.equal(cssPx(tileRule, 'top'), 0)
+
+    for (const prop of base.props) {
+      const rule = cssRule(`.${officePropClass(prop.room, prop.slot)}`)
+      assert.equal(cssPx(rule, 'left'), prop.x, prop.slot)
+      assert.equal(cssPx(rule, 'top'), prop.y - prop.anchor.row * rowStep, prop.slot)
+    }
+
+    for (const label of base.labels) {
+      const rule = cssRule(`.office-zone-label-${officeKebab(label.room)}`)
+      assert.equal(cssPx(rule, 'left'), label.x, label.room)
+      assert.equal(cssPx(rule, 'top'), label.y - label.anchor.row * rowStep, label.room)
+      assert.equal(cssPx(rule, 'width'), label.width, label.room)
+      assert.equal(cssPx(rule, 'height'), label.height, label.room)
+    }
+
+    const agentRule = cssRule('.office-agent')
+    assert.equal(cssPx(agentRule, 'top'), -spriteSize / 2)
+    for (const agent of [...base.agents, ...crowded.agents]) {
+      const expected = agent.cell.col * tileWidth + (Math.abs(agent.cell.row % 2) === 1 ? stagger : 0)
+      assert.equal(cssPx(cssRule(extraRowSelector(agent.cell.row, agent.cell.col)), 'left'), expected)
+      assert.equal(agent.y - agent.cell.row * rowStep, -spriteSize / 2)
+    }
+  })
+
+  test('label boxes stay inside the plane and their own zone at every supported count', () => {
+    for (const counts of [
+      {},
+      { dressingRoom: 8 },
+      { dressingRoom: 40 },
+      { dressingRoom: 100 },
+      { presidency: 100, dressingRoom: 100, medical: 100, youthAcademy: 100 },
+    ]) {
+      const geometry = officeFloorGeometry(counts)
+      for (const label of geometry.labels) {
+        const zone = zoneExtent(label.room)
+        assert.ok(label.x >= zone.x, `${label.room} label left inside zone`)
+        assert.ok(label.y >= zone.y, `${label.room} label top inside zone`)
+        assert.ok(label.x + label.width <= zone.x + zone.width, `${label.room} label right inside zone`)
+        assert.ok(label.y + label.height <= zone.y + zone.height, `${label.room} label bottom inside zone`)
+        assert.ok(label.x >= geometry.bounds.x, `${label.room} label inside plane left`)
+        assert.ok(label.y >= geometry.bounds.y, `${label.room} label inside plane top`)
+        assert.ok(
+          label.x + label.width <= geometry.bounds.x + geometry.bounds.width,
+          `${label.room} label inside plane right`,
+        )
+        assert.ok(
+          label.y + label.height <= geometry.bounds.y + geometry.bounds.height,
+          `${label.room} label inside plane bottom`,
+        )
+      }
+    }
+  })
+
+  test('the shared desk and chair do not overlap, stay in Presidency, and keep clear of the board and labels', () => {
+    for (const counts of [
+      {},
+      { dressingRoom: 100 },
+      { presidency: 100, dressingRoom: 100, medical: 100, youthAcademy: 100 },
+    ]) {
+      const geometry = officeFloorGeometry(counts)
+      const desk = geometry.props.find((prop) => prop.slot === 'sharedDesk')
+      const chair = geometry.props.find((prop) => prop.slot === 'sharedChair')
+      const board = geometry.props.find((prop) => prop.slot === 'presidencyTaskBoard')
+      assert.ok(desk && chair && board)
+      assert.equal(intersects(desk, chair), false, 'desk and chair must not overlap')
+      for (const prop of [desk, chair]) {
+        assert.equal(officeZoneOfTile(prop.anchor.row, prop.anchor.col), 'presidency')
+        assert.equal(intersects(prop, board), false, `${prop.slot} must not cover the task board`)
+        for (const label of geometry.labels) {
+          assert.equal(intersects(prop, label), false, `${prop.slot} must not cover the ${label.room} label`)
+        }
+      }
+    }
+  })
+
+  test('rows never create a stacking context, so labels paint above every row', () => {
+    for (const match of OFFICE_CSS.matchAll(/\.office-floor-row[^,{]*\{([^}]*)\}/g)) {
+      assert.doesNotMatch(match[1]!, /transform|filter|opacity|perspective|will-change|z-index/, match[0])
+    }
+    assert.match(OFFICE_CSS, /\.office-zone-label\s*\{[^}]*z-index:\s*4;/s)
+    const propLabels = OFFICE_ROOM_KEYS.map((room) => cssRule(`.office-zone-label-${officeKebab(room)}`))
+    for (const rule of propLabels) {
+      assert.match(rule, /height:\s*\d+px/)
+      assert.doesNotMatch(rule, /min-height/)
+    }
   })
 })

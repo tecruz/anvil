@@ -517,14 +517,18 @@ describe('Office assets', () => {
       assert.match(
         OFFICE_CSS,
         new RegExp(
-          `\\.office-zone-label-${officeKebab(key)} \\{ left: -?\\d+px; top: -?\\d+px; width: \\d+px; min-height: \\d+px; \\}`,
+          `\\.office-zone-label-${officeKebab(key)} \\{ left: -?\\d+px; top: -?\\d+px; width: \\d+px; height: \\d+px; \\}`,
         ),
       )
     }
     const floorWidth = Number(/--office-floor-width: (\d+)px/.exec(OFFICE_CSS)?.[1])
-    assert.ok(floorWidth >= OFFICE_MIN_FLOOR_WIDTH, `floor width ${floorWidth} must be at least 1200`)
+    assert.ok(floorWidth >= OFFICE_MIN_FLOOR_WIDTH, `floor width ${floorWidth} must be at least 1150`)
     assert.ok(OFFICE_GEOMETRY.tileWidth === 80 && OFFICE_GEOMETRY.tileHeight === 40)
-    assert.match(OFFICE_CSS, /\.office-floor-row-odd\s*{[^}]*transform:/s)
+    // Odd rows are staggered on the cells, not with a row transform that would create a
+    // stacking context over the labels.
+    assert.doesNotMatch(OFFICE_CSS, /\.office-floor-row\s*\{[^}]*transform:/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-floor-row-odd\s*\{[^}]*transform:/s)
+    assert.match(OFFICE_CSS, /\.office-floor-row-odd \.office-col-0 \{ left: 40px; \}/)
     assert.doesNotMatch(OFFICE_CSS, /office-agent-pos-|office-agent-flow|office-agent-overflow/)
   })
 
