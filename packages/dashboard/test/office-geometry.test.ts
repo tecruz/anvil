@@ -1,28 +1,33 @@
 /**
  * The shared Office floor geometry. These tests drive the same pure function the scene
- * renderer and the generated stylesheet use, so a collision or a clipped box fails here
- * before it can reach the 100%/200% browser view.
+ * renderer and the generated stylesheet use, so a collision, a gap or a clipped box fails
+ * here before it can reach the 100%/200% browser view.
  */
 
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import {
+  OFFICE_ATLAS_CELL_SIZE,
+  OFFICE_ATLAS_SLOTS,
+  OFFICE_ATLAS_TILE_HEIGHT,
+  OFFICE_ATLAS_TILE_WIDTH,
   OFFICE_CSS,
-  OFFICE_FLOOR_GUTTER,
+  OFFICE_FLOOR_COLUMNS,
   OFFICE_FLOOR_ROWS,
   OFFICE_GEOMETRY,
   OFFICE_MIN_FLOOR_WIDTH,
+  OFFICE_ROOM_FLOOR_SLOTS,
   OFFICE_ROOM_KEYS,
   OFFICE_ZONE_BOUNDS,
-  OFFICE_ZONE_LABEL_CELLS,
   type OfficeFloorGeometry,
   type OfficeGeometryBox,
-  type OfficeGeometryLabel,
   type OfficeGeometryProp,
   type OfficeGeometryTile,
   officeFloorGeometry,
+  officeFloorSurface,
   officeKebab,
   officePropClass,
+  officeTileClass,
   officeZoneOfTile,
 } from '@anvil/dashboard'
 
@@ -36,7 +41,7 @@ function intersects(left: OfficeGeometryBox, right: OfficeGeometryBox): boolean 
 }
 
 function boxes(geometry: OfficeFloorGeometry): OfficeGeometryBox[] {
-  return [...geometry.tiles, ...geometry.props, ...geometry.agents, ...geometry.labels]
+  return [...geometry.tiles, ...geometry.props, ...geometry.agents]
 }
 
 /** The browser check's isometric diamond hit test: |dx| / halfWidth + |dy| / halfHeight <= 1. */
@@ -44,17 +49,6 @@ function tileContainsPoint(tile: OfficeGeometryTile, x: number, y: number): bool
   const centerX = tile.x + tile.width / 2
   const centerY = tile.y + tile.height / 2
   return Math.abs(x - centerX) / (tile.width / 2) + Math.abs(y - centerY) / (tile.height / 2) <= 1
-}
-
-/** The same 5 by 3 sample grid the browser checker uses under a label box. */
-function labelSamples(label: OfficeGeometryLabel): Array<[number, number]> {
-  const samples: Array<[number, number]> = []
-  for (let column = 0; column < 5; column += 1) {
-    for (let row = 0; row < 3; row += 1) {
-      samples.push([label.x + label.width * (0.1 + 0.2 * column), label.y + label.height * (0.17 + 0.33 * row)])
-    }
-  }
-  return samples
 }
 
 /** The single composed furniture group whose transparent sprite boxes may touch. */
@@ -79,29 +73,26 @@ function cssPx(rule: string, property: string): number {
   return Number(match[1])
 }
 
-function zoneExtent(room: keyof typeof OFFICE_ZONE_BOUNDS): OfficeGeometryBox {
-  const bounds = OFFICE_ZONE_BOUNDS[room]
-  let minX = Number.POSITIVE_INFINITY
-  let maxX = Number.NEGATIVE_INFINITY
-  for (let row = bounds.rowStart; row <= bounds.rowEnd; row += 1) {
-    for (let col = bounds.colStart; col <= bounds.colEnd; col += 1) {
-      const x = col * OFFICE_GEOMETRY.tileWidth + (Math.abs(row % 2) === 1 ? OFFICE_GEOMETRY.stagger : 0)
-      minX = Math.min(minX, x)
-      maxX = Math.max(maxX, x + OFFICE_GEOMETRY.tileWidth)
+/**
+ * The same sampling rule as the dev-only browser checker: walk the plane in 8px steps and
+ * count sample points whose isometric diamond test lands on any floor tile.
+ */
+function floorFillPct(geometry: OfficeFloorGeometry): number {
+  const { bounds } = geometry
+  let samples = 0
+  let floorHits = 0
+  for (let y = bounds.y + 4; y < bounds.y + Math.min(bounds.height, 1400); y += 8) {
+    for (let x = bounds.x + 4; x < bounds.x + bounds.width; x += 8) {
+      samples += 1
+      if (geometry.tiles.some((tile) => tileContainsPoint(tile, x, y))) floorHits += 1
     }
   }
-  const y = bounds.rowStart * OFFICE_GEOMETRY.rowStep
-  return {
-    x: minX,
-    y,
-    width: maxX - minX,
-    height: bounds.rowEnd * OFFICE_GEOMETRY.rowStep + OFFICE_GEOMETRY.tileHeight - y,
-  }
+  return (100 * floorHits) / samples
 }
 
 function assertNoIntersection(
-  left: { room?: string; index?: number; cell?: { row: number; col: number }; slot?: string },
-  right: { room?: string; index?: number; cell?: { row: number; col: number }; slot?: string },
+  left: { room?: string | null; index?: number; cell?: { row: number; col: number }; slot?: string },
+  right: { room?: string | null; index?: number; cell?: { row: number; col: number }; slot?: string },
   leftBox: OfficeGeometryBox,
   rightBox: OfficeGeometryBox,
   label: string,
@@ -113,49 +104,36 @@ function assertNoIntersection(
   }
 }
 
+function assertFullRows(geometry: OfficeFloorGeometry, title: string): void {
+  assert.equal(geometry.firstRow, 0, `${title}: growth starts at the base rectangle`)
+  for (let row = geometry.firstRow; row <= geometry.lastRow; row += 1) {
+    const rowTiles = geometry.tiles.filter((tile) => tile.row === row)
+    assert.equal(rowTiles.length, OFFICE_FLOOR_COLUMNS, `${title}: row ${String(row)} is full width`)
+    assert.deepEqual(
+      rowTiles.map((tile) => tile.col).sort((left, right) => left - right),
+      Array.from({ length: OFFICE_FLOOR_COLUMNS }, (_, col) => col),
+      `${title}: row ${String(row)} covers every column exactly once`,
+    )
+  }
+  assert.equal(geometry.tiles.length, OFFICE_FLOOR_COLUMNS * geometry.rows, `${title}: full rectangle`)
+}
+
 function assertGeometry(geometry: OfficeFloorGeometry, title: string): void {
   assert.equal(
     geometry.agents.length,
     Object.values(geometry.counts).reduce((total, count) => total + count, 0),
     title,
   )
+  assertFullRows(geometry, title)
 
   for (const box of boxes(geometry)) {
     assert.ok(box.width > 0 && box.height > 0, `${title}: empty box`)
-    assert.ok(box.x >= geometry.bounds.x, `${title}: box clips the left/top gutter`)
-    assert.ok(box.y >= geometry.bounds.y, `${title}: box clips the top gutter`)
+    assert.ok(box.x >= geometry.bounds.x, `${title}: box clips the left gutter`)
+    assert.ok(box.y >= geometry.bounds.y, `${title}: box clips the top edge`)
     assert.ok(box.x + box.width <= geometry.bounds.x + geometry.bounds.width, `${title}: box clips the right edge`)
     assert.ok(box.y + box.height <= geometry.bounds.y + geometry.bounds.height, `${title}: box clips the bottom edge`)
   }
 
-  for (const label of geometry.labels) {
-    assert.equal(
-      officeZoneOfTile(label.anchor.row, label.anchor.col),
-      label.room,
-      `${title}: ${label.room} label anchor must be inside its own R1 zone`,
-    )
-    const zone = OFFICE_ZONE_BOUNDS[label.room]
-    assert.ok(label.anchor.row >= zone.rowStart && label.anchor.row <= zone.rowEnd, `${title}: label row in zone`)
-    assert.ok(label.anchor.col >= zone.colStart && label.anchor.col <= zone.colEnd, `${title}: label column in zone`)
-    assert.ok(label.width > 0 && label.height > 0, `${title}: label reserves space`)
-  }
-  assert.equal(
-    geometry.labels.find((label) => label.room === 'youthAcademy')?.anchor.row,
-    OFFICE_ZONE_BOUNDS.youthAcademy.rowEnd,
-    `${title}: the Academy label sits on its front strip`,
-  )
-
-  for (const label of geometry.labels) {
-    for (const prop of geometry.props) {
-      assertNoIntersection(label, prop, label, prop, `${title}: label vs prop`)
-    }
-    for (const agent of geometry.agents) {
-      assertNoIntersection(label, agent, label, agent, `${title}: label vs agent`)
-    }
-    for (const other of geometry.labels) {
-      if (label !== other) assertNoIntersection(label, other, label, other, `${title}: label vs label`)
-    }
-  }
   for (const agent of geometry.agents) {
     for (const prop of geometry.props) {
       assertNoIntersection(agent, prop, agent, prop, `${title}: agent vs prop`)
@@ -181,19 +159,89 @@ function assertGeometry(geometry: OfficeFloorGeometry, title: string): void {
 }
 
 describe('Office floor geometry', () => {
-  test('Dressing-room labels stay clear of every sprite and prop at 1, 10, 40 and 100 claims', () => {
-    for (const count of [1, 10, 40, 100]) {
+  test('the base is a full twelve-column by ten-row rectangle with R1 zone ownership', () => {
+    const geometry = officeFloorGeometry()
+    assert.equal(OFFICE_FLOOR_COLUMNS, 12)
+    assert.equal(OFFICE_FLOOR_ROWS, 10)
+    assert.deepEqual(OFFICE_ZONE_BOUNDS, {
+      presidency: { rowStart: 0, rowEnd: 6, colStart: 3, colEnd: 8 },
+      dressingRoom: { rowStart: 0, rowEnd: 9, colStart: 0, colEnd: 2 },
+      medical: { rowStart: 0, rowEnd: 9, colStart: 9, colEnd: 11 },
+      youthAcademy: { rowStart: 7, rowEnd: 9, colStart: 3, colEnd: 8 },
+    })
+    const occupied = new Set<string>()
+    const counts: Record<string, number> = {}
+    for (let row = 0; row < OFFICE_FLOOR_ROWS; row += 1) {
+      for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
+        const zone = officeZoneOfTile(row, col)
+        assert.notEqual(zone, null, `${row}:${col} must be tiled`)
+        assert.equal(occupied.has(`${row}:${col}`), false, `two zones claim ${row}:${col}`)
+        occupied.add(`${row}:${col}`)
+        if (zone !== null) counts[zone] = (counts[zone] ?? 0) + 1
+      }
+    }
+    assert.equal(occupied.size, 120)
+    assert.deepEqual(counts, {
+      presidency: 42,
+      dressingRoom: 30,
+      medical: 30,
+      youthAcademy: 18,
+    })
+    assert.equal(geometry.tiles.length, 120)
+    assert.equal(geometry.tiles.filter((tile) => tile.surface === 'walkway').length, 0)
+    assertGeometry(geometry, 'base')
+  })
+
+  test('0, 8, 13, 40 and 100 claims stay rectangular with complete rows', () => {
+    for (const count of [0, 8, 13, 40, 100]) {
       const geometry = officeFloorGeometry({ dressingRoom: count })
-      assertGeometry(geometry, `Dressing room ${count}`)
-      assert.equal(geometry.agents.length, count)
+      assertGeometry(geometry, `Dressing room ${String(count)}`)
       assert.equal(geometry.counts.dressingRoom, count)
+      assert.equal(geometry.agents.length, count)
+      assert.equal(geometry.firstRow, 0)
+      assert.equal(geometry.lastRow, OFFICE_FLOOR_ROWS - 1 + geometry.extraRows.dressingRoom)
     }
   })
 
-  test('a crowded zone places every sprite past the old 640-extra-row cutoff', () => {
+  test('floor fill meets the browser-check thresholds', () => {
+    const base = officeFloorGeometry()
+    assert.ok(floorFillPct(base) >= 68, `base fill ${floorFillPct(base).toFixed(1)}% must be at least 68%`)
+    const eight = officeFloorGeometry({ dressingRoom: 8 })
+    assert.ok(floorFillPct(eight) >= 68, `8 claims fill ${floorFillPct(eight).toFixed(1)}% must be at least 68%`)
+    const thirteen = officeFloorGeometry({ dressingRoom: 13 })
+    assert.ok(floorFillPct(thirteen) >= 75, `13 claims fill ${floorFillPct(thirteen).toFixed(1)}% must be at least 75%`)
+    const forty = officeFloorGeometry({ dressingRoom: 40 })
+    assert.ok(floorFillPct(forty) >= 80, `40 claims fill ${floorFillPct(forty).toFixed(1)}% must be at least 80%`)
+    const hundred = officeFloorGeometry({ dressingRoom: 100 })
+    assert.ok(floorFillPct(hundred) >= 85, `100 claims fill ${floorFillPct(hundred).toFixed(1)}% must be at least 85%`)
+  })
+
+  test('growth rows keep Dressing in its west band and fill the rest with the CSS walkway', () => {
+    for (const count of [40, 100]) {
+      const geometry = officeFloorGeometry({ dressingRoom: count })
+      assert.ok(geometry.extraRows.dressingRoom > 0, `${count} claims grow the floor`)
+      for (let extraIndex = 0; extraIndex < geometry.extraRows.dressingRoom; extraIndex += 1) {
+        const row = OFFICE_FLOOR_ROWS + extraIndex
+        for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
+          const surface = officeFloorSurface(row, col, geometry.extraRows)
+          if (col <= 2) {
+            assert.equal(surface, 'dressingRoom', `${count} claims: Dressing band at ${row}:${col}`)
+          } else {
+            assert.equal(surface, 'walkway', `${count} claims: walkway at ${row}:${col}`)
+          }
+        }
+      }
+      assert.equal(
+        geometry.tiles.filter((tile) => tile.surface === 'walkway').length,
+        9 * geometry.extraRows.dressingRoom,
+      )
+    }
+  })
+
+  test('a crowded zone places every sprite past any fixed cutoff', () => {
     const count = 1000
     const geometry = officeFloorGeometry({ dressingRoom: count })
-    assertGeometry(geometry, `Dressing room ${count}`)
+    assertGeometry(geometry, `Dressing room ${String(count)}`)
     assert.equal(geometry.counts.dressingRoom, count)
     assert.equal(geometry.agents.length, count)
     assert.equal(geometry.agents.filter((agent) => agent.room === 'dressingRoom').length, count)
@@ -217,103 +265,66 @@ describe('Office floor geometry', () => {
     assert.equal(crowded.agents.length, 400)
   })
 
-  test('floor bounds contain every box, include the gutter, and normalize rear/top overhang', () => {
+  test('the base floor fits the 1260px floor viewport at 1280 and CSS uses the shared geometry', () => {
     const base = officeFloorGeometry()
-    const all = boxes(base)
-    const minX = Math.min(...all.map((box) => box.x))
-    const minY = Math.min(...all.map((box) => box.y))
-    const maxX = Math.max(...all.map((box) => box.x + box.width))
-    const maxY = Math.max(...all.map((box) => box.y + box.height))
-    assert.equal(base.bounds.x, minX - OFFICE_FLOOR_GUTTER)
-    assert.equal(base.bounds.y, minY - OFFICE_FLOOR_GUTTER)
-    assert.ok(base.bounds.x + base.bounds.width >= maxX + OFFICE_FLOOR_GUTTER)
-    assert.ok(base.bounds.y + base.bounds.height >= maxY + OFFICE_FLOOR_GUTTER)
-    assert.ok(base.bounds.y < 0, 'row-zero sprite heads overhang above the tile origin')
-
-    const rear = officeFloorGeometry({ presidency: 100 })
-    assert.ok(rear.firstRow < 0, 'crowded Presidency grows toward the rear')
-    assert.ok(
-      rear.tiles.some((tile) => tile.row < 0),
-      'rear rows carry tiles',
-    )
-    assertGeometry(rear, 'rear rows')
-
-    for (const room of ['dressingRoom', 'medical', 'youthAcademy'] as const) {
-      const front = officeFloorGeometry({ [room]: 100 })
-      assert.ok(front.lastRow > 9, `${room} grows toward the viewer`)
-      assert.ok(
-        front.tiles.some((tile) => tile.row > 9),
-        `${room} front rows carry tiles`,
-      )
-      assertGeometry(front, `${room} front rows`)
-    }
-  })
-
-  test('labels are anchored inside their own R1 ranges and the Academy uses its front strip', () => {
-    const geometry = officeFloorGeometry()
-    assert.deepEqual(
-      geometry.labels.map((label) => label.room),
-      [...OFFICE_ROOM_KEYS],
-    )
-    for (const label of geometry.labels) {
-      const bounds = OFFICE_ZONE_BOUNDS[label.room]
-      assert.ok(label.anchor.row >= bounds.rowStart && label.anchor.row <= bounds.rowEnd)
-      assert.ok(label.anchor.col >= bounds.colStart && label.anchor.col <= bounds.colEnd)
-      assert.equal(officeZoneOfTile(label.anchor.row, label.anchor.col), label.room)
-    }
-    for (const label of geometry.labels) {
-      assert.deepEqual(label.anchor, OFFICE_ZONE_LABEL_CELLS[label.room], `${label.room} exported anchor`)
-    }
-    assert.equal(geometry.labels.find((label) => label.room === 'youthAcademy')?.anchor.row, 9)
-    const presidency = geometry.labels.find((label) => label.room === 'presidency')
-    const board = geometry.props.find((prop) => prop.slot === 'presidencyTaskBoard')
-    assert.ok(presidency && board)
-    assert.equal(intersects(presidency, board), false, 'the Presidency label must not cover the task board')
-  })
-
-  test('the 100%-scale base floor is at least 1150 CSS px and fits a 1280px window', () => {
-    assert.ok(OFFICE_GEOMETRY.scale === 1.25)
-    assert.equal(OFFICE_GEOMETRY.tileWidth, 80)
-    assert.equal(OFFICE_GEOMETRY.tileHeight, 40)
-    assert.equal(OFFICE_GEOMETRY.spriteSize, 80)
-    for (const counts of [
-      {},
-      { dressingRoom: 1 },
-      { dressingRoom: 100 },
-      { presidency: 100, dressingRoom: 100, medical: 100, youthAcademy: 100 },
-    ]) {
-      const geometry = officeFloorGeometry(counts)
-      assert.ok(geometry.width >= OFFICE_MIN_FLOOR_WIDTH, `width ${geometry.width}`)
-    }
-    const base = officeFloorGeometry()
-    const contentWidth = base.width - OFFICE_GEOMETRY.gutter * 2
-    assert.ok(contentWidth >= 1150, `base floor content width ${contentWidth} must be at least 1150`)
+    assert.equal(OFFICE_GEOMETRY.scale, 1.5)
+    assert.equal(OFFICE_GEOMETRY.tileWidth, 96)
+    assert.equal(OFFICE_GEOMETRY.tileHeight, 48)
+    assert.equal(OFFICE_GEOMETRY.spriteSize, 96)
+    assert.ok(base.width >= OFFICE_MIN_FLOOR_WIDTH, `width ${String(base.width)}`)
+    assert.ok(base.width <= 1260, `base floor ${String(base.width)} must fit the 1260px floor viewport`)
     assert.ok(
       base.width + OFFICE_GEOMETRY.pageGutter * 2 + 4 <= 1280,
-      `base floor ${base.width} plus page padding and viewport border must fit 1280`,
+      `base floor ${String(base.width)} plus page padding and viewport border must fit 1280`,
     )
-    assert.match(OFFICE_CSS, /--office-scale: 1\.25/)
-    assert.match(OFFICE_CSS, /--office-tile-width: 80px/)
-    assert.match(OFFICE_CSS, /--office-tile-height: 40px/)
-    assert.match(OFFICE_CSS, /--office-sprite-size: 80px/)
+    for (const count of [0, 8]) {
+      const geometry = officeFloorGeometry({ dressingRoom: count })
+      assert.ok(geometry.width <= 1260, `${count} claims floor width ${String(geometry.width)}`)
+    }
+    assert.match(OFFICE_CSS, /--office-scale: 1\.5/)
+    assert.match(OFFICE_CSS, /--office-tile-width: 96px/)
+    assert.match(OFFICE_CSS, /--office-tile-height: 48px/)
+    assert.match(OFFICE_CSS, /--office-sprite-size: 96px/)
     assert.match(OFFICE_CSS, /image-rendering: pixelated/)
     const cssWidth = Number(/--office-floor-width: (\d+)px/.exec(OFFICE_CSS)?.[1])
-    assert.ok(cssWidth >= OFFICE_MIN_FLOOR_WIDTH)
+    assert.equal(cssWidth, base.width)
     assert.match(OFFICE_CSS, /background-size: var\(--office-atlas-width\) var\(--office-atlas-height\)/)
   })
 
-  test('tiles are emitted back-to-front and CSS keeps tiles behind props, sprites and labels', () => {
+  test('the walkway is CSS-only and has no atlas slot, data URL or inline style', () => {
+    const rule = cssRule('.office-walkway')
+    assert.match(rule, /background-image:\s*none/)
+    assert.match(rule, /background-color:\s*#b7afa1/)
+    assert.doesNotMatch(rule, /url\(|data:/)
+    const grout = cssRule('.office-walkway::before')
+    assert.match(grout, /position:\s*absolute/)
+    assert.match(grout, /inset:\s*1px/)
+    assert.match(grout, /background:\s*linear-gradient\(/)
+    assert.match(grout, /clip-path:\s*polygon\(50% 0%,\s*100% 50%,\s*50% 100%,\s*0% 50%\)/)
+    assert.doesNotMatch(grout, /url\(|data:/)
+    assert.deepEqual(
+      [
+        ...new Set(
+          officeFloorGeometry({ dressingRoom: 100 })
+            .tiles.filter((tile) => tile.row >= OFFICE_FLOOR_ROWS)
+            .map((tile) => tile.surface),
+        ),
+      ].sort(),
+      ['dressingRoom', 'walkway'],
+    )
+  })
+
+  test('tiles are emitted back-to-front and CSS keeps tiles behind props and sprites', () => {
     const geometry = officeFloorGeometry({ presidency: 100, dressingRoom: 100, medical: 100, youthAcademy: 100 })
     for (let index = 1; index < geometry.tiles.length; index += 1) {
       assert.ok(
         geometry.tiles[index - 1]!.row <= geometry.tiles[index]!.row,
-        `tile ${index} must not move behind an earlier row`,
+        `tile ${String(index)} must not move behind an earlier row`,
       )
     }
     assert.match(OFFICE_CSS, /\.office-tile\s*{[^}]*z-index:\s*0;/s)
     assert.match(OFFICE_CSS, /\.office-prop\s*{[^}]*z-index:\s*2;/s)
     assert.match(OFFICE_CSS, /\.office-agent\s*{[^}]*z-index:\s*3;/s)
-    assert.match(OFFICE_CSS, /\.office-zone-label\s*{[^}]*z-index:\s*4;/s)
   })
 
   test('counts are sanitized and placement is deterministic', () => {
@@ -328,7 +339,7 @@ describe('Office floor geometry', () => {
     })
   })
 
-  test('generated CSS places every tile, prop, agent and label at the geometry box', () => {
+  test('generated CSS places every tile and prop at the geometry box', () => {
     const base = officeFloorGeometry({ dressingRoom: 8 })
     const crowded = officeFloorGeometry({
       presidency: 100,
@@ -336,7 +347,7 @@ describe('Office floor geometry', () => {
       medical: 100,
       youthAcademy: 100,
     })
-    const { tileWidth, rowStep, stagger, spriteSize } = OFFICE_GEOMETRY
+    const { rowStep } = OFFICE_GEOMETRY
     const extraRowSelector = (row: number, col: number): string =>
       Math.abs(row % 2) === 1 ? `.office-floor-row-odd .office-col-${col}` : `.office-col-${col}`
 
@@ -356,24 +367,17 @@ describe('Office floor geometry', () => {
       assert.equal(cssPx(rule, 'top'), prop.y - prop.anchor.row * rowStep, prop.slot)
     }
 
-    for (const label of base.labels) {
-      const rule = cssRule(`.office-zone-label-${officeKebab(label.room)}`)
-      assert.equal(cssPx(rule, 'left'), label.x, label.room)
-      assert.equal(cssPx(rule, 'top'), label.y - label.anchor.row * rowStep, label.room)
-      assert.equal(cssPx(rule, 'width'), label.width, label.room)
-      assert.equal(cssPx(rule, 'height'), label.height, label.room)
-    }
-
     const agentRule = cssRule('.office-agent')
-    assert.equal(cssPx(agentRule, 'top'), -spriteSize / 2)
+    assert.equal(cssPx(agentRule, 'top'), -OFFICE_GEOMETRY.spriteSize / 2)
     for (const agent of [...base.agents, ...crowded.agents]) {
-      const expected = agent.cell.col * tileWidth + (Math.abs(agent.cell.row % 2) === 1 ? stagger : 0)
+      const expected =
+        agent.cell.col * OFFICE_GEOMETRY.tileWidth + (Math.abs(agent.cell.row % 2) === 1 ? OFFICE_GEOMETRY.stagger : 0)
       assert.equal(cssPx(cssRule(extraRowSelector(agent.cell.row, agent.cell.col)), 'left'), expected)
-      assert.equal(agent.y - agent.cell.row * rowStep, -spriteSize / 2)
+      assert.equal(agent.y - agent.cell.row * rowStep, -OFFICE_GEOMETRY.spriteSize / 2)
     }
   })
 
-  test('label boxes stay inside the plane and their own zone at every supported count', () => {
+  test('every box stays inside the plane and every row has full-width cells', () => {
     for (const counts of [
       {},
       { dressingRoom: 8 },
@@ -382,56 +386,22 @@ describe('Office floor geometry', () => {
       { presidency: 100, dressingRoom: 100, medical: 100, youthAcademy: 100 },
     ]) {
       const geometry = officeFloorGeometry(counts)
-      for (const label of geometry.labels) {
-        const zone = zoneExtent(label.room)
-        assert.ok(label.x >= zone.x, `${label.room} label left inside zone`)
-        assert.ok(label.y >= zone.y, `${label.room} label top inside zone`)
-        assert.ok(label.x + label.width <= zone.x + zone.width, `${label.room} label right inside zone`)
-        assert.ok(label.y + label.height <= zone.y + zone.height, `${label.room} label bottom inside zone`)
-        assert.ok(label.x >= geometry.bounds.x, `${label.room} label inside plane left`)
-        assert.ok(label.y >= geometry.bounds.y, `${label.room} label inside plane top`)
+      for (const box of boxes(geometry)) {
+        assert.ok(box.x >= geometry.bounds.x, `${JSON.stringify(counts)} box inside plane left`)
+        assert.ok(box.y >= geometry.bounds.y, `${JSON.stringify(counts)} box inside plane top`)
         assert.ok(
-          label.x + label.width <= geometry.bounds.x + geometry.bounds.width,
-          `${label.room} label inside plane right`,
+          box.x + box.width <= geometry.bounds.x + geometry.bounds.width,
+          `${JSON.stringify(counts)} box inside plane right`,
         )
         assert.ok(
-          label.y + label.height <= geometry.bounds.y + geometry.bounds.height,
-          `${label.room} label inside plane bottom`,
+          box.y + box.height <= geometry.bounds.y + geometry.bounds.height,
+          `${JSON.stringify(counts)} box inside plane bottom`,
         )
       }
     }
   })
 
-  test('every label sample lands on its own zone or empty floor edge at 0, 8, 40, 100 and crowded zones', () => {
-    for (const counts of [
-      {},
-      { dressingRoom: 8 },
-      { dressingRoom: 40 },
-      { dressingRoom: 100 },
-      { presidency: 100 },
-      { medical: 100 },
-      { youthAcademy: 100 },
-      { presidency: 100, dressingRoom: 100, medical: 100, youthAcademy: 100 },
-    ]) {
-      const geometry = officeFloorGeometry(counts)
-      const title = JSON.stringify(counts)
-      for (const label of geometry.labels) {
-        for (const [x, y] of labelSamples(label)) {
-          const under = geometry.tiles.filter((tile) => tileContainsPoint(tile, x, y))
-          if (under.length === 0) continue
-          assert.ok(
-            under.every((tile) => tile.room === label.room),
-            `${title}: ${label.room} label sample ${x},${y} lies over ${under
-              .filter((tile) => tile.room !== label.room)
-              .map((tile) => `${tile.room} ${tile.row}:${tile.col}`)
-              .join(', ')}`,
-          )
-        }
-      }
-    }
-  })
-
-  test('the shared desk and chair form one allowed pair, stay in Presidency, and keep clear of the board and labels', () => {
+  test('the shared desk and chair form one allowed pair, stay in Presidency, and keep clear of the board', () => {
     for (const counts of [
       {},
       { dressingRoom: 100 },
@@ -458,22 +428,47 @@ describe('Office floor geometry', () => {
       for (const prop of [desk, chair]) {
         assert.equal(officeZoneOfTile(prop.anchor.row, prop.anchor.col), 'presidency')
         assert.equal(intersects(prop, board), false, `${prop.slot} must not cover the task board`)
-        for (const label of geometry.labels) {
-          assert.equal(intersects(prop, label), false, `${prop.slot} must not cover the ${label.room} label`)
-        }
       }
     }
   })
 
-  test('rows never create a stacking context, so labels paint above every row', () => {
+  test('rows never create a stacking context, so props and agents paint above every tile', () => {
     for (const match of OFFICE_CSS.matchAll(/\.office-floor-row[^,{]*\{([^}]*)\}/g)) {
       assert.doesNotMatch(match[1]!, /transform|filter|opacity|perspective|will-change|z-index/, match[0])
     }
-    assert.match(OFFICE_CSS, /\.office-zone-label\s*\{[^}]*z-index:\s*4;/s)
-    const propLabels = OFFICE_ROOM_KEYS.map((room) => cssRule(`.office-zone-label-${officeKebab(room)}`))
-    for (const rule of propLabels) {
-      assert.match(rule, /height:\s*\d+px/)
-      assert.doesNotMatch(rule, /min-height/)
+    assert.match(OFFICE_CSS, /\.office-tile\s*{[^}]*z-index:\s*0;/s)
+    assert.match(OFFICE_CSS, /\.office-prop\s*{[^}]*z-index:\s*2;/s)
+    assert.match(OFFICE_CSS, /\.office-agent\s*{[^}]*z-index:\s*3;/s)
+  })
+
+  test('zone keys stay canonical and every generated floor surface has a crop', () => {
+    for (const room of OFFICE_ROOM_KEYS) {
+      const rule = cssRule(`.office-tile-floor-${officeKebab(room)}`)
+      assert.match(rule, /background-position/)
+    }
+  })
+
+  test('each legend swatch crops the same floor slot as its zone tile', () => {
+    const swatchRule = cssRule('.office-legend-swatch')
+    assert.match(swatchRule, /width:\s*12px/)
+    assert.match(swatchRule, /height:\s*12px/)
+    assert.match(swatchRule, /background-image:\s*url\("\/assets\/office\.png"\)/)
+    assert.match(swatchRule, /background-size:\s*var\(--office-atlas-width\) var\(--office-atlas-height\)/)
+    assert.match(swatchRule, /image-rendering:\s*pixelated/)
+    const tileOffset = Math.round((OFFICE_ATLAS_CELL_SIZE - OFFICE_ATLAS_TILE_HEIGHT) / 2)
+    for (const room of OFFICE_ROOM_KEYS) {
+      const slot = OFFICE_ATLAS_SLOTS[OFFICE_ROOM_FLOOR_SLOTS[room]]
+      const expectedX =
+        slot.col * OFFICE_ATLAS_CELL_SIZE * OFFICE_GEOMETRY.scale +
+        Math.round((OFFICE_ATLAS_TILE_WIDTH * OFFICE_GEOMETRY.scale - 12) / 2)
+      const expectedY =
+        (slot.row * OFFICE_ATLAS_CELL_SIZE + tileOffset) * OFFICE_GEOMETRY.scale +
+        Math.round((OFFICE_ATLAS_TILE_HEIGHT * OFFICE_GEOMETRY.scale - 12) / 2)
+      const rule = cssRule(`.office-legend-swatch.${officeTileClass(room)}`)
+      const match = /background-position:\s*-(\d+)px\s+-(\d+)px/.exec(rule)
+      assert.ok(match, `${room} swatch must have a two-axis crop position`)
+      assert.equal(Number(match[1]), expectedX, `${room} swatch x crops its floor slot`)
+      assert.equal(Number(match[2]), expectedY, `${room} swatch y crops its floor slot`)
     }
   })
 })

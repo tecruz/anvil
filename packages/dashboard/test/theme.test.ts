@@ -478,6 +478,32 @@ describe('Office PNG header', () => {
   })
 })
 
+describe('v1 private-theme compatibility', () => {
+  test('a synthetic 512x512 v1 atlas still loads and crops from the unchanged slot table', () => {
+    assert.equal(OFFICE_THEME_MIN_ATLAS_SIDE, 512)
+    assert.equal(OFFICE_ATLAS_COLUMNS * 64, 512)
+    assert.equal(OFFICE_ATLAS_ROWS * 64, 512)
+    const synthetic = pngHeader(512, 512)
+    assert.deepEqual(parseOfficePngHeader(synthetic), { width: 512, height: 512 })
+    assert.deepEqual(OFFICE_ATLAS_SLOTS, {
+      floorPresidency: { col: 0, row: 0 },
+      floorDressingRoom: { col: 1, row: 0 },
+      floorMedical: { col: 2, row: 0 },
+      floorYouthAcademy: { col: 3, row: 0 },
+      presidencyTaskBoard: { col: 0, row: 1 },
+      dressingRoomLockers: { col: 1, row: 1 },
+      medicalCot: { col: 2, row: 1 },
+      youthAcademyCones: { col: 3, row: 1 },
+      sharedDesk: { col: 4, row: 1 },
+      sharedChair: { col: 5, row: 1 },
+      agentAlive: { col: 0, row: 2 },
+      agentNotRunning: { col: 1, row: 2 },
+      agentUnknown: { col: 2, row: 2 },
+      agentOrphanOverlay: { col: 3, row: 2 },
+    })
+  })
+})
+
 describe('bundled default atlas', () => {
   test('matches the committed PNG and stays inside the 48 KiB budget', () => {
     const committed = readFileSync(committedAtlas)

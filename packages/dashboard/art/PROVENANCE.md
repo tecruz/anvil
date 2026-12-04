@@ -26,12 +26,16 @@ themes must be at least 512 by 512 pixels and use the same fixed slot table; ext
 are ignored. Coordinates live in
 [`packages/dashboard/src/theme.ts`](../src/theme.ts), never in `theme.json`.
 
+The four floor cells use broad, low-contrast surfaces rather than repeated motifs: a navy
+Presidency, teal Dressing room, cream Medical department and maroon Youth academy. The
+palettes stay distinct, while the room's prop and the legend carry the identity.
+
 | Slot | Column | Row | Content |
 | --- | ---: | ---: | --- |
-| `floorPresidency` | 0 | 0 | Navy/gold floor tile with task notes |
-| `floorDressingRoom` | 1 | 0 | Teal floor tile with locker-door marks |
-| `floorMedical` | 2 | 0 | Cream floor tile with a red cross |
-| `floorYouthAcademy` | 3 | 0 | Maroon/gold floor tile with cone marks |
+| `floorPresidency` | 0 | 0 | Navy floor tile with a soft blue inset |
+| `floorDressingRoom` | 1 | 0 | Teal floor tile with a soft sea-green inset |
+| `floorMedical` | 2 | 0 | Cream floor tile with a soft stone inset |
+| `floorYouthAcademy` | 3 | 0 | Maroon floor tile with a soft rose inset |
 | `presidencyTaskBoard` | 0 | 1 | Presidency task board covered in notes |
 | `dressingRoomLockers` | 1 | 1 | Dressing room lockers |
 | `medicalCot` | 2 | 1 | Medical cot with a red cross |

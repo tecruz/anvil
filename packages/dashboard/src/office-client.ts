@@ -26,89 +26,53 @@ export const OFFICE_ROOM_LABELS: Readonly<Record<OfficeRoomKey, string>> = Objec
 })
 
 /**
- * The shared office floor footprint. It is one isometric plane, not four room cells:
- * Presidency is the central/rear spine, the Dressing room is the west wing, Medical is
- * the east wing, and the Youth academy is the front. Cells outside every zone are
- * omitted, so the footprint is intentionally irregular and still connected.
+ * The shared office floor footprint. It is one open-plan isometric plane over a full
+ * twelve-column rectangle: the Dressing room is the west band (columns 0-2, all ten
+ * rows), Presidency is central/rear (columns 3-8, rows 0-6), Medical is the east band
+ * (columns 9-11, all ten rows), and the Youth academy is the front strip (columns 3-8,
+ * rows 7-9). Crowded zones extend the floor with complete rows; the non-Dressing cells
+ * of those rows are a neutral CSS walkway rather than another room's floor.
  */
-export const OFFICE_FLOOR_COLUMNS = 14
+export const OFFICE_FLOOR_COLUMNS = 12
 export const OFFICE_FLOOR_ROWS = 10
 
 /** The CSS-only display scale. The atlas itself stays at its native 64px cell size. */
-export const OFFICE_DISPLAY_SCALE = 1.25
+export const OFFICE_DISPLAY_SCALE = 1.5
 export const OFFICE_FLOOR_GUTTER = 16
 /** The small page inset so the base floor fits a 1280px-wide window at 100%. */
 export const OFFICE_PAGE_GUTTER = 8
 export const OFFICE_MIN_FLOOR_WIDTH = 1150
 
 /**
- * Compact label panel constants. The rendered pill and the reserved collision box are both
- * computed from these values, so the model cannot be smaller or larger than the visible box.
- * The bounded width wraps normal theme labels over up to two 17px lines; labels longer than
- * the normal threshold use the smaller compact class, which fits all 40 valid code points in
- * three lines inside the same reserved box.
+ * The top padding is one row step: the rear row is floor-only, and the first sprite row
+ * sits one step below it, so a sprite's head still has room inside the plane.
  */
-const OFFICE_LABEL_LINES = 2
-const OFFICE_LABEL_LINE_HEIGHT = 20
-const OFFICE_LABEL_PADDING_X = 12
-const OFFICE_LABEL_PADDING_Y = 6
-const OFFICE_LABEL_BORDER_WIDTH = 1
-const OFFICE_LABEL_BORDER_LEFT_WIDTH = 4
-const OFFICE_LABEL_HEIGHT =
-  OFFICE_LABEL_LINES * OFFICE_LABEL_LINE_HEIGHT + OFFICE_LABEL_PADDING_Y * 2 + OFFICE_LABEL_BORDER_WIDTH * 2
-
-/**
- * Labels up to this many code points use the normal 17px size. Longer labels use the
- * compact class; at 11px even a 40-code-point wide CJK label fits in three lines inside the
- * narrowest label box.
- */
-export const OFFICE_LABEL_NORMAL_CODE_POINTS = 20
-const OFFICE_LABEL_COMPACT_LINES = 3
-const OFFICE_LABEL_COMPACT_FONT_SIZE = 11
-const OFFICE_LABEL_COMPACT_LINE_HEIGHT = 13
-
-/** The CSP-safe size class for a floor label, chosen from its Unicode code-point count. */
-export function officeZoneLabelSizeClass(text: string): string {
-  return Array.from(text).length > OFFICE_LABEL_NORMAL_CODE_POINTS ? 'office-zone-label-compact' : ''
-}
+export const OFFICE_FLOOR_TOP_PAD = 24
+/** The bottom padding is half a diamond: room for the last row's front edge. */
+export const OFFICE_FLOOR_BOTTOM_PAD = 24
 
 /**
  * Shared isometric geometry constants, in displayed CSS pixels.
  *
- * The atlas cell is 64x64 and a floor diamond is 64x32. The 1.25x display scale makes a
- * tile 80x40 and a sprite cell 80x80 without changing the PNG. Labels reserve the exact
- * compact pill that CSS draws so a theme label can wrap without covering a sprite.
+ * The atlas cell is 64x64 and a floor diamond is 64x32. The 1.5x display scale makes a
+ * tile 96x48 and a sprite cell 96x96 without changing the PNG. Zone names are not part of
+ * the floor: they live in a legend strip above the viewport.
  */
 export const OFFICE_GEOMETRY = Object.freeze({
   scale: OFFICE_DISPLAY_SCALE,
   baseTileWidth: 64,
   baseTileHeight: 32,
   baseSpriteSize: 64,
-  tileWidth: 80,
-  tileHeight: 40,
-  spriteSize: 80,
-  rowStep: 20,
-  stagger: 40,
+  tileWidth: 96,
+  tileHeight: 48,
+  spriteSize: 96,
+  rowStep: 24,
+  stagger: 48,
   gutter: OFFICE_FLOOR_GUTTER,
   pageGutter: OFFICE_PAGE_GUTTER,
   minFloorWidth: OFFICE_MIN_FLOOR_WIDTH,
-  labelHeight: OFFICE_LABEL_HEIGHT,
-  labelFontSize: 17,
-  labelLineHeight: OFFICE_LABEL_LINE_HEIGHT,
-  labelLines: OFFICE_LABEL_LINES,
-  labelCompactFontSize: OFFICE_LABEL_COMPACT_FONT_SIZE,
-  labelCompactLineHeight: OFFICE_LABEL_COMPACT_LINE_HEIGHT,
-  labelCompactLines: OFFICE_LABEL_COMPACT_LINES,
-  labelPaddingX: OFFICE_LABEL_PADDING_X,
-  labelPaddingY: OFFICE_LABEL_PADDING_Y,
-  labelBorderWidth: OFFICE_LABEL_BORDER_WIDTH,
-  labelBorderLeftWidth: OFFICE_LABEL_BORDER_LEFT_WIDTH,
-  labelWidths: {
-    presidency: 240,
-    dressingRoom: 208,
-    medical: 208,
-    youthAcademy: 240,
-  } satisfies Record<OfficeRoomKey, number>,
+  topPad: OFFICE_FLOOR_TOP_PAD,
+  bottomPad: OFFICE_FLOOR_BOTTOM_PAD,
 })
 
 export interface OfficeZoneBounds {
@@ -118,12 +82,12 @@ export interface OfficeZoneBounds {
   readonly colEnd: number
 }
 
-/** The non-overlapping base rectangles that make up the one connected floor. */
+/** The non-overlapping base rectangles that tile the full twelve-column floor. */
 export const OFFICE_ZONE_BOUNDS = Object.freeze({
-  presidency: { rowStart: 0, rowEnd: 6, colStart: 4, colEnd: 9 },
-  dressingRoom: { rowStart: 3, rowEnd: 9, colStart: 0, colEnd: 3 },
-  medical: { rowStart: 3, rowEnd: 9, colStart: 10, colEnd: 13 },
-  youthAcademy: { rowStart: 7, rowEnd: 9, colStart: 4, colEnd: 9 },
+  presidency: { rowStart: 0, rowEnd: 6, colStart: 3, colEnd: 8 },
+  dressingRoom: { rowStart: 0, rowEnd: 9, colStart: 0, colEnd: 2 },
+  medical: { rowStart: 0, rowEnd: 9, colStart: 9, colEnd: 11 },
+  youthAcademy: { rowStart: 7, rowEnd: 9, colStart: 3, colEnd: 8 },
 }) satisfies Record<OfficeRoomKey, OfficeZoneBounds>
 
 /** The floor sprite each zone uses; the first four floor slots in `OFFICE_ATLAS_SLOTS`. */
@@ -159,25 +123,23 @@ export const OFFICE_PROP_PLACEMENTS: Readonly<Record<string, OfficePropPlacement
   presidencyTaskBoard: { room: 'presidency', row: 1, col: 5 },
   // The shared desk and chair form one furniture group: the chair sits one isometric step
   // in front of and to the right of the desk. Both stay inside Presidency and clear of the
-  // task board and every label; only this pair may overlap as a composed group.
+  // task board and every sprite; only this pair may overlap as a composed group.
   sharedDesk: { room: 'presidency', row: 1, col: 7 },
   sharedChair: { room: 'presidency', row: 2, col: 8 },
   dressingRoomLockers: { room: 'dressingRoom', row: 4, col: 1 },
-  medicalCot: { room: 'medical', row: 4, col: 11 },
+  medicalCot: { room: 'medical', row: 4, col: 10 },
   youthAcademyCones: { room: 'youthAcademy', row: 9, col: 4 },
 })
 
 /**
- * The cell where a zone's always-visible floor label sits. These mirror the anchors that
- * `officeFloorGeometry` chooses: away from the Presidency board and Academy cones, with the
- * Academy on its front strip. The panel is clamped inside the zone, then sprites keep clear.
- * Each anchor also keeps the panel off the neighbouring zones' staggered tiles.
+ * A representative floor cell for a zone. Cards whose old focus target was a floor label
+ * now focus this cell (or, when the zone has one, its distinctive prop).
  */
-export const OFFICE_ZONE_LABEL_CELLS = Object.freeze({
-  presidency: { row: 4, col: 6 },
-  dressingRoom: { row: 7, col: 0 },
-  medical: { row: 7, col: 13 },
-  youthAcademy: { row: 9, col: 6 },
+export const OFFICE_ZONE_FOCUS_CELLS = Object.freeze({
+  presidency: { row: 1, col: 5 },
+  dressingRoom: { row: 4, col: 1 },
+  medical: { row: 4, col: 10 },
+  youthAcademy: { row: 9, col: 4 },
 }) satisfies Record<OfficeRoomKey, { row: number; col: number }>
 
 export const OFFICE_HOSTED_CI_LABEL = 'Hosted CI not checked'
@@ -323,8 +285,13 @@ export interface OfficeCell {
   readonly col: number
 }
 
-/** The base zone that owns one floor cell, or null where the irregular footprint is omitted. */
+/** A rendered floor surface: one room's tiles or the neutral CSS-only walkway. */
+export type OfficeFloorSurface = OfficeRoomKey | 'walkway'
+
+/** The base zone that owns one floor cell. The base is a full rectangle, so this is null
+ * only outside the ten-column by twelve-row footprint. */
 export function officeZoneOfTile(row: number, col: number): OfficeRoomKey | null {
+  if (row < 0 || row >= OFFICE_FLOOR_ROWS || col < 0 || col >= OFFICE_FLOOR_COLUMNS) return null
   for (const key of OFFICE_ROOM_KEYS) {
     const bounds = OFFICE_ZONE_BOUNDS[key]
     if (row >= bounds.rowStart && row <= bounds.rowEnd && col >= bounds.colStart && col <= bounds.colEnd) {
@@ -362,26 +329,31 @@ export function officeZoneBaseCells(zone: OfficeRoomKey): OfficeCell[] {
   return cells
 }
 
-export function officeZoneCapacity(zone: OfficeRoomKey): number {
-  return officeZoneBaseCells(zone).length
-}
-
 /**
- * The Presidency spine grows toward the rear (above the base footprint); the wings and
- * the front academy grow toward the viewer. This keeps the shared columns from overlapping
- * when more than one zone is crowded.
+ * Base cells that may hold an agent. The rear row is deliberately floor-only so the
+ * plane's top padding stays compact; every other base row is available.
  */
-export function officeZoneGrowsRear(zone: OfficeRoomKey): boolean {
-  return zone === 'presidency'
+export function officeZoneAgentCells(zone: OfficeRoomKey): OfficeCell[] {
+  return officeZoneBaseCells(zone).filter((cell) => cell.row > 0)
 }
 
-export function officeExtraRow(zone: OfficeRoomKey, extraIndex: number): number {
-  return officeZoneGrowsRear(zone) ? -1 - extraIndex : OFFICE_FLOOR_ROWS + extraIndex
+export function officeZoneCapacity(zone: OfficeRoomKey): number {
+  return officeZoneAgentCells(zone).length
+}
+
+/** Growth always appends complete rows in front of the base rectangle. */
+export function officeZoneGrowsRear(_zone: OfficeRoomKey): boolean {
+  return false
+}
+
+export function officeExtraRow(_zone: OfficeRoomKey, extraIndex: number): number {
+  return OFFICE_FLOOR_ROWS + extraIndex
 }
 
 /**
  * Extra floor rows a zone needs so every item in it gets a cell. Extra rows are appended
- * beyond that zone's own area; no other zone's base cells move.
+ * after the base rectangle; collisions may require a few more and the geometry adds them
+ * without a cap.
  */
 export function officeExtraRowsNeeded(zone: OfficeRoomKey, itemCount: number): number {
   const count = Math.max(0, Math.floor(itemCount))
@@ -390,10 +362,10 @@ export function officeExtraRowsNeeded(zone: OfficeRoomKey, itemCount: number): n
   return Math.ceil((count - capacity) / officeZoneWidth(zone))
 }
 
-/** Every cell a zone uses for a number of items: base cells first, then extra rows. */
+/** Every agent cell a zone uses for a number of items: base cells first, then extra rows. */
 export function officeZonePlacements(zone: OfficeRoomKey, itemCount: number): OfficeCell[] {
   const count = Math.max(0, Math.floor(itemCount))
-  const cells = officeZoneBaseCells(zone).slice(0, count)
+  const cells = officeZoneAgentCells(zone).slice(0, count)
   if (cells.length >= count) return cells
   const bounds = OFFICE_ZONE_BOUNDS[zone]
   let extraIndex = 0
@@ -412,16 +384,10 @@ export interface OfficeFloorRowRange {
   readonly lastRow: number
 }
 
-/** The logical row range to render: rear extra rows first, then the base and front rows. */
-export function officeFloorRowRange(counts: Partial<Record<OfficeRoomKey, number>>): OfficeFloorRowRange {
-  let rear = 0
-  let front = 0
-  for (const key of OFFICE_ROOM_KEYS) {
-    const extra = officeExtraRowsNeeded(key, counts[key] ?? 0)
-    if (officeZoneGrowsRear(key)) rear = Math.max(rear, extra)
-    else front = Math.max(front, extra)
-  }
-  return { firstRow: -rear, lastRow: OFFICE_FLOOR_ROWS - 1 + front }
+/** The logical row range to render: the base rectangle plus complete growth rows. */
+export function officeFloorRowRange(counts: Partial<Record<OfficeRoomKey, number>> = {}): OfficeFloorRowRange {
+  const geometry = officeFloorGeometry(counts)
+  return { firstRow: geometry.firstRow, lastRow: geometry.lastRow }
 }
 
 /** The total number of logical rows the one floor renderer must emit. */
@@ -431,19 +397,14 @@ export function officeFloorRowsNeeded(counts: Partial<Record<OfficeRoomKey, numb
 }
 
 /**
- * Which zones have tiles on a logical row. Base rows follow the shared footprint; rows
- * beyond it are the extra rows each crowded zone appended for itself.
+ * Which zones-owned cells a logical row contains. Base rows carry every zone whose bounds
+ * include the row; growth rows carry only the zones that needed that extra row. The
+ * renderer fills every remaining growth-row cell with the neutral walkway.
  */
 export function officeZonesOnRow(row: number, extraRows: Partial<Record<OfficeRoomKey, number>>): OfficeRoomKey[] {
-  const zones: OfficeRoomKey[] = []
-  if (row < 0) {
-    const extraIndex = -1 - row
-    for (const key of OFFICE_ROOM_KEYS) {
-      if (officeZoneGrowsRear(key) && (extraRows[key] ?? 0) > extraIndex) zones.push(key)
-    }
-    return zones
-  }
+  if (row < 0) return []
   if (row < OFFICE_FLOOR_ROWS) {
+    const zones: OfficeRoomKey[] = []
     for (const key of OFFICE_ROOM_KEYS) {
       const bounds = OFFICE_ZONE_BOUNDS[key]
       if (row >= bounds.rowStart && row <= bounds.rowEnd) zones.push(key)
@@ -451,10 +412,28 @@ export function officeZonesOnRow(row: number, extraRows: Partial<Record<OfficeRo
     return zones
   }
   const extraIndex = row - OFFICE_FLOOR_ROWS
+  const zones: OfficeRoomKey[] = []
   for (const key of OFFICE_ROOM_KEYS) {
-    if (!officeZoneGrowsRear(key) && (extraRows[key] ?? 0) > extraIndex) zones.push(key)
+    if ((extraRows[key] ?? 0) > extraIndex) zones.push(key)
   }
   return zones
+}
+
+/** The surface at one logical cell: a zone floor tile or the neutral CSS walkway. */
+export function officeFloorSurface(
+  row: number,
+  col: number,
+  extraRows: Partial<Record<OfficeRoomKey, number>> = {},
+): OfficeFloorSurface {
+  if (row >= 0 && row < OFFICE_FLOOR_ROWS) return officeZoneOfTile(row, col) ?? 'walkway'
+  const extraIndex = row - OFFICE_FLOOR_ROWS
+  if (extraIndex < 0) return 'walkway'
+  for (const key of OFFICE_ROOM_KEYS) {
+    if ((extraRows[key] ?? 0) <= extraIndex) continue
+    const bounds = OFFICE_ZONE_BOUNDS[key]
+    if (col >= bounds.colStart && col <= bounds.colEnd) return key
+  }
+  return 'walkway'
 }
 
 export interface OfficeGeometryBox {
@@ -465,7 +444,8 @@ export interface OfficeGeometryBox {
 }
 
 export interface OfficeGeometryTile extends OfficeGeometryBox {
-  readonly room: OfficeRoomKey
+  readonly surface: OfficeFloorSurface
+  readonly room: OfficeRoomKey | null
   readonly row: number
   readonly col: number
 }
@@ -482,11 +462,6 @@ export interface OfficeGeometryAgent extends OfficeGeometryBox {
   readonly cell: OfficeCell
 }
 
-export interface OfficeGeometryLabel extends OfficeGeometryBox {
-  readonly room: OfficeRoomKey
-  readonly anchor: OfficeCell
-}
-
 export interface OfficeFloorGeometry {
   readonly counts: Record<OfficeRoomKey, number>
   readonly firstRow: number
@@ -496,7 +471,6 @@ export interface OfficeFloorGeometry {
   readonly tiles: OfficeGeometryTile[]
   readonly props: OfficeGeometryProp[]
   readonly agents: OfficeGeometryAgent[]
-  readonly labels: OfficeGeometryLabel[]
   readonly bounds: OfficeGeometryBox
   readonly width: number
   readonly height: number
@@ -526,7 +500,7 @@ export function officeFloorScrollOffset(
 ): OfficeFloorScrollPosition {
   const geometry = OFFICE_GEOMETRY
   const margin = geometry.gutter / 2
-  const padTop = geometry.gutter + geometry.spriteSize / 2
+  const padTop = geometry.topPad
   const left = geometry.gutter + target.x
   const right = left + target.width
   const top = padTop - firstRow * geometry.rowStep + target.y
@@ -547,11 +521,11 @@ export function officeFloorScrollOffset(
 /**
  * One pure projection for the whole floor.
  *
- * Every tile, prop, agent and label box is computed here, then the scene renderer and the
+ * Every tile, prop and agent box is computed here, then the scene renderer and the
  * generated stylesheet read the same result. Agent placement is collision-based: a cell is
- * accepted only when its 80x80 sprite box intersects no prop, label or earlier agent.
- * Crowded zones extend their own rows until every sprite has a safe cell. The returned
- * floor bounds include a safety gutter and normalize negative rear/top coordinates.
+ * accepted only when its 96x96 sprite box intersects no prop or earlier agent. Crowded zones
+ * append complete rows until every sprite has a safe cell. The rear row is floor-only, so
+ * the plane's top padding can stay compact while still containing every sprite.
  */
 export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number>> = {}): OfficeFloorGeometry {
   const geometry = OFFICE_GEOMETRY
@@ -570,71 +544,11 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
     width: geometry.spriteSize,
     height: geometry.spriteSize,
   })
-  const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max)
-  // The full rendered extent of a zone's own tiles, including the odd-row stagger.
-  const zoneBox = (room: OfficeRoomKey): OfficeGeometryBox => {
-    const bounds = OFFICE_ZONE_BOUNDS[room]
-    let minX = Number.POSITIVE_INFINITY
-    let maxX = Number.NEGATIVE_INFINITY
-    for (let row = bounds.rowStart; row <= bounds.rowEnd; row += 1) {
-      for (let col = bounds.colStart; col <= bounds.colEnd; col += 1) {
-        const x = tileLeft(row, col)
-        minX = Math.min(minX, x)
-        maxX = Math.max(maxX, x + geometry.tileWidth)
-      }
-    }
-    const y = tileTop(bounds.rowStart)
-    return {
-      x: minX,
-      y,
-      width: maxX - minX,
-      height: tileTop(bounds.rowEnd) + geometry.tileHeight - y,
-    }
-  }
-  // Labels are centred on their anchor tile but clamped inside their own zone's tile
-  // extent, so every reserved/render box is wholly inside its zone and inside the plane.
-  const labelBox = (room: OfficeRoomKey, row: number, col: number): OfficeGeometryBox => {
-    const width = geometry.labelWidths[room]
-    const height = geometry.labelHeight
-    const zone = zoneBox(room)
-    const centerX = tileLeft(row, col) + geometry.tileWidth / 2
-    const centerY = tileTop(row) + geometry.tileHeight / 2
-    return {
-      x: clamp(centerX - width / 2, zone.x, zone.x + zone.width - width),
-      y: clamp(centerY - height / 2, zone.y, zone.y + zone.height - height),
-      width,
-      height,
-    }
-  }
   const intersects = (left: OfficeGeometryBox, right: OfficeGeometryBox): boolean =>
     left.x < right.x + right.width &&
     left.x + left.width > right.x &&
     left.y < right.y + right.height &&
     left.y + left.height > right.y
-  // The same isometric diamond hit test the browser check samples: a point is on a tile
-  // when |dx| / halfWidth + |dy| / halfHeight <= 1. A label box may touch its own zone's
-  // diamonds and empty floor-edge space, but never another zone's diamonds.
-  const boxOverlapsTileDiamond = (box: OfficeGeometryBox, tile: OfficeGeometryBox): boolean => {
-    const centerX = tile.x + tile.width / 2
-    const centerY = tile.y + tile.height / 2
-    const dx = Math.max(box.x - centerX, 0, centerX - (box.x + box.width))
-    const dy = Math.max(box.y - centerY, 0, centerY - (box.y + box.height))
-    return dx / (tile.width / 2) + dy / (tile.height / 2) <= 1
-  }
-  const labelCoversForeignTile = (room: OfficeRoomKey, box: OfficeGeometryBox): boolean => {
-    for (const other of OFFICE_ROOM_KEYS) {
-      if (other === room) continue
-      const bounds = OFFICE_ZONE_BOUNDS[other]
-      const firstRow = Math.max(bounds.rowStart, 0)
-      const lastRow = Math.min(bounds.rowEnd, OFFICE_FLOOR_ROWS - 1)
-      for (let row = firstRow; row <= lastRow; row += 1) {
-        for (let col = bounds.colStart; col <= bounds.colEnd; col += 1) {
-          if (boxOverlapsTileDiamond(box, tileBox(row, col))) return true
-        }
-      }
-    }
-    return false
-  }
 
   const safeCount = (room: OfficeRoomKey): number => {
     const value = counts[room] ?? 0
@@ -654,46 +568,6 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
     }
   }
 
-  // Labels are placed first. Their anchor is always a tile inside their own fixed R1
-  // range; the Academy scans from its front strip and the other rooms scan from the rear.
-  // Labels avoid every prop, every earlier label and every other zone's floor diamonds, so
-  // the scene never draws a panel over furniture or a neighbouring zone. Sprites are
-  // placed around the reserved panel afterwards.
-  const labels: OfficeGeometryLabel[] = []
-  for (const room of OFFICE_ROOM_KEYS) {
-    const bounds = OFFICE_ZONE_BOUNDS[room]
-    const rows: number[] = []
-    if (room === 'youthAcademy') {
-      for (let row = bounds.rowEnd; row >= bounds.rowStart; row -= 1) rows.push(row)
-    } else {
-      for (let row = bounds.rowStart; row <= bounds.rowEnd; row += 1) rows.push(row)
-    }
-    const cols: number[] = []
-    if (room === 'medical') {
-      // Medical hugs the east edge so its panel never runs past the plane on the right.
-      for (let col = bounds.colEnd; col >= bounds.colStart; col -= 1) cols.push(col)
-    } else {
-      for (let col = bounds.colStart; col <= bounds.colEnd; col += 1) cols.push(col)
-    }
-    let chosen: { row: number; col: number; box: OfficeGeometryBox } | null = null
-    for (const row of rows) {
-      for (const col of cols) {
-        const box = labelBox(room, row, col)
-        // Keep the plane origin non-negative so the generated left padding is the gutter.
-        if (box.x < 0) continue
-        if (labelCoversForeignTile(room, box)) continue
-        if (occupied.some((candidate) => intersects(box, candidate))) continue
-        chosen = { row, col, box }
-        break
-      }
-      if (chosen !== null) break
-    }
-    const anchor = chosen === null ? { row: bounds.rowStart, col: bounds.colStart } : chosen
-    const box = chosen === null ? labelBox(room, anchor.row, anchor.col) : chosen.box
-    labels.push({ room, anchor: { row: anchor.row, col: anchor.col }, ...box })
-    occupied.push(box)
-  }
-
   const agents: OfficeGeometryAgent[] = []
   const extraRows: Record<OfficeRoomKey, number> = {
     presidency: 0,
@@ -707,6 +581,9 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
     let placed = 0
     const tryPlace = (row: number, col: number): boolean => {
       if (placed >= total) return false
+      // The rear row is floor-only; a sprite there would need more top padding than the
+      // shared plane reserves.
+      if (row === 0) return false
       const box = spriteBox(row, col)
       if (occupied.some((candidate) => intersects(box, candidate))) return false
       occupied.push(box)
@@ -714,12 +591,12 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
       placed += 1
       return true
     }
-    for (let row = bounds.rowStart; row <= bounds.rowEnd && placed < total; row += 1) {
+    for (let row = Math.max(bounds.rowStart, 1); row <= bounds.rowEnd && placed < total; row += 1) {
       for (let col = bounds.colStart; col <= bounds.colEnd && placed < total; col += 1) tryPlace(row, col)
     }
     let extraIndex = 0
-    // No fixed cutoff: keep appending rows until every sprite in this zone has a safe cell.
-    // Each new row is farther from every existing box, so this always terminates.
+    // No fixed cutoff: keep appending complete rows until every sprite in this zone has a
+    // safe cell. Each new row is farther from every existing box, so this always terminates.
     while (placed < total) {
       const row = officeExtraRow(room, extraIndex)
       for (let col = bounds.colStart; col <= bounds.colEnd && placed < total; col += 1) tryPlace(row, col)
@@ -728,47 +605,44 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
     }
   }
 
-  let firstRow = 0
+  const firstRow = 0
   let lastRow = OFFICE_FLOOR_ROWS - 1
   for (const room of OFFICE_ROOM_KEYS) {
-    if (officeZoneGrowsRear(room)) firstRow = Math.min(firstRow, -extraRows[room])
-    else lastRow = Math.max(lastRow, OFFICE_FLOOR_ROWS - 1 + extraRows[room])
+    lastRow = Math.max(lastRow, OFFICE_FLOOR_ROWS - 1 + extraRows[room])
   }
 
   const tiles: OfficeGeometryTile[] = []
   for (let row = firstRow; row <= lastRow; row += 1) {
-    for (const room of officeZonesOnRow(row, extraRows)) {
-      const bounds = OFFICE_ZONE_BOUNDS[room]
-      for (let col = bounds.colStart; col <= bounds.colEnd; col += 1) {
-        tiles.push({ room, row, col, ...tileBox(row, col) })
-      }
+    for (let col = 0; col < OFFICE_FLOOR_COLUMNS; col += 1) {
+      const surface = officeFloorSurface(row, col, extraRows)
+      tiles.push({
+        surface,
+        room: surface === 'walkway' ? null : surface,
+        row,
+        col,
+        ...tileBox(row, col),
+      })
     }
   }
 
-  const boxes: OfficeGeometryBox[] = [...tiles, ...props, ...agents, ...labels]
-  let minX = Number.POSITIVE_INFINITY
-  let minY = Number.POSITIVE_INFINITY
+  const boxes: OfficeGeometryBox[] = [...tiles, ...props, ...agents]
   let maxX = Number.NEGATIVE_INFINITY
   let maxY = Number.NEGATIVE_INFINITY
   for (const box of boxes) {
-    minX = Math.min(minX, box.x)
-    minY = Math.min(minY, box.y)
     maxX = Math.max(maxX, box.x + box.width)
     maxY = Math.max(maxY, box.y + box.height)
   }
   if (boxes.length === 0) {
-    minX = 0
-    minY = 0
     maxX = 0
     maxY = 0
   }
-  const naturalWidth = maxX - minX + geometry.gutter * 2
+  const naturalWidth = maxX + geometry.gutter * 2
   const width = Math.max(naturalWidth, geometry.minFloorWidth)
   const bounds: OfficeGeometryBox = {
-    x: minX - geometry.gutter,
-    y: minY - geometry.gutter,
+    x: -geometry.gutter,
+    y: -geometry.topPad,
     width,
-    height: maxY - minY + geometry.gutter * 2,
+    height: maxY + geometry.topPad,
   }
   return {
     counts: {
@@ -784,7 +658,6 @@ export function officeFloorGeometry(counts: Partial<Record<OfficeRoomKey, number
     tiles,
     props,
     agents,
-    labels,
     bounds,
     width,
     height: bounds.height,
@@ -1551,10 +1424,10 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officeTileClass,
   officePropClass,
   officeZoneOfTile,
-  officeZoneLabelSizeClass,
   officeZoneWidth,
   officeZoneReservedCells,
   officeZoneBaseCells,
+  officeZoneAgentCells,
   officeZoneCapacity,
   officeZoneGrowsRear,
   officeExtraRow,
@@ -1563,6 +1436,7 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officeFloorRowRange,
   officeFloorRowsNeeded,
   officeZonesOnRow,
+  officeFloorSurface,
   officeFloorGeometry,
   officeFloorScrollOffset,
   officeDoctorReport,
@@ -1653,8 +1527,8 @@ function startOfficeClient(): void {
     target.replaceChildren()
 
     // One plane for the whole office. The pure geometry below is the only place coordinates
-    // are calculated; the DOM only adds generated classes. Rows flow vertically, so rear
-    // and front extra rows cannot shift fixed props or labels.
+    // are calculated; the DOM only adds generated classes. Room names live in the legend
+    // above the viewport, so the plane contains only floor, props and agents.
     const agentCounts: Record<OfficeRoomKey, number> = {
       presidency: 0,
       dressingRoom: 0,
@@ -1685,12 +1559,26 @@ function startOfficeClient(): void {
       rows[row] = rowNode
     }
 
+    const zoneTileElements: Record<OfficeRoomKey, OfficeClientElement | null> = {
+      presidency: null,
+      dressingRoom: null,
+      medical: null,
+      youthAcademy: null,
+    }
+    const zoneTileBoxes: Record<OfficeRoomKey, OfficeGeometryBox | null> = {
+      presidency: null,
+      dressingRoom: null,
+      medical: null,
+      youthAcademy: null,
+    }
     for (const tile of geometry.tiles) {
-      const node = make(
-        'span',
-        `office-tile office-cell-r${tile.row}-c${tile.col} office-col-${tile.col} ${officeTileClass(tile.room)}`,
-      )
+      const roomClass = tile.room === null ? 'office-walkway' : officeTileClass(tile.room)
+      const node = make('span', `office-tile office-cell-r${tile.row}-c${tile.col} office-col-${tile.col} ${roomClass}`)
       node.setAttribute('aria-hidden', 'true')
+      if (tile.room !== null && zoneTileElements[tile.room] === null) {
+        zoneTileElements[tile.room] = node
+        zoneTileBoxes[tile.room] = tile
+      }
       rows[tile.row]?.appendChild(node)
     }
 
@@ -1738,33 +1626,23 @@ function startOfficeClient(): void {
       rows[cell.row]?.appendChild(agent)
     }
 
-    const labelElements: Record<OfficeRoomKey, OfficeClientElement> = {
-      presidency: make('span', ''),
-      dressingRoom: make('span', ''),
-      medical: make('span', ''),
-      youthAcademy: make('span', ''),
-    }
-    const labelBoxes: Record<OfficeRoomKey, OfficeGeometryBox> = {
-      presidency: { x: 0, y: 0, width: 0, height: 0 },
-      dressingRoom: { x: 0, y: 0, width: 0, height: 0 },
-      medical: { x: 0, y: 0, width: 0, height: 0 },
-      youthAcademy: { x: 0, y: 0, width: 0, height: 0 },
-    }
-    for (const label of geometry.labels) {
-      const labelText =
-        view.rooms.find((room) => room.key === label.room)?.visualLabel ?? OFFICE_ROOM_LABELS[label.room]
-      const sizeClass = officeZoneLabelSizeClass(labelText)
-      const node = make(
+    const legend = make('div', 'office-legend')
+    legend.setAttribute('aria-label', 'Room legend')
+    for (const room of view.rooms) {
+      const item = make('div', `office-legend-item office-legend-item-${officeKebab(room.key)}`)
+      const swatch = make(
         'span',
-        `office-zone-label office-zone-label-${officeKebab(label.room)}${sizeClass === '' ? '' : ` ${sizeClass}`}`,
-        labelText,
+        `office-legend-swatch office-legend-swatch-${officeKebab(room.key)} ${officeTileClass(room.key)}`,
       )
-      labelElements[label.room] = node
-      labelBoxes[label.room] = label
-      rows[label.anchor.row]?.appendChild(node)
+      swatch.setAttribute('aria-hidden', 'true')
+      const label = make('span', 'office-legend-label', room.visualLabel)
+      item.appendChild(swatch)
+      item.appendChild(label)
+      legend.appendChild(item)
     }
 
     viewport.appendChild(plane)
+    target.appendChild(legend)
     target.appendChild(viewport)
 
     const rail = make('div', 'office-details-rail')
@@ -1792,9 +1670,18 @@ function startOfficeClient(): void {
 
         // Focus scrolls the floor viewport, never a new tab stop and never the page:
         // claims use their matching agent, furniture-backed cards use that prop, and the
-        // rest fall back to the zone label.
-        let focusTarget = labelElements[room.key]
-        let focusBox = labelBoxes[room.key]
+        // rest fall back to the zone's distinctive prop or a zone floor tile.
+        let focusTarget = zoneTileElements[room.key]
+        let focusBox = zoneTileBoxes[room.key]
+        for (const slot of OFFICE_ZONE_PROP_SLOTS[room.key]) {
+          const prop = propElements[slot]
+          const box = propBoxes[slot]
+          if (prop !== undefined && box !== undefined) {
+            focusTarget = prop
+            focusBox = box
+            break
+          }
+        }
         if (item.liveness !== null) {
           const agent = agentElements[room.key][agentIndex]
           const box = agentBoxes[room.key][agentIndex]
@@ -1814,6 +1701,7 @@ function startOfficeClient(): void {
             }
           }
         }
+        if (focusTarget === null || focusBox === null) continue
         const targetElement = focusTarget
         const targetBox = focusBox
         card.addEventListener('focus', () => {
@@ -1962,11 +1850,10 @@ const OFFICE_CLIENT_CONSTANTS = [
   `const OFFICE_ZONE_BOUNDS = ${JSON.stringify(OFFICE_ZONE_BOUNDS)};`,
   `const OFFICE_ZONE_PROP_SLOTS = ${JSON.stringify(OFFICE_ZONE_PROP_SLOTS)};`,
   `const OFFICE_PROP_PLACEMENTS = ${JSON.stringify(OFFICE_PROP_PLACEMENTS)};`,
-  `const OFFICE_ZONE_LABEL_CELLS = ${JSON.stringify(OFFICE_ZONE_LABEL_CELLS)};`,
+  `const OFFICE_ZONE_FOCUS_CELLS = ${JSON.stringify(OFFICE_ZONE_FOCUS_CELLS)};`,
   `const OFFICE_FLOOR_COLUMNS = ${JSON.stringify(OFFICE_FLOOR_COLUMNS)};`,
   `const OFFICE_FLOOR_ROWS = ${JSON.stringify(OFFICE_FLOOR_ROWS)};`,
   `const OFFICE_GEOMETRY = ${JSON.stringify(OFFICE_GEOMETRY)};`,
-  `const OFFICE_LABEL_NORMAL_CODE_POINTS = ${JSON.stringify(OFFICE_LABEL_NORMAL_CODE_POINTS)};`,
   `const OFFICE_HOSTED_CI_LABEL = ${JSON.stringify(OFFICE_HOSTED_CI_LABEL)};`,
   `const OFFICE_FALLBACK_NOTICE = ${JSON.stringify(OFFICE_FALLBACK_NOTICE)};`,
 ]

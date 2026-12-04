@@ -16,7 +16,6 @@ import {
   OFFICE_ROOM_KEYS,
   type OfficeRoomKey,
   officeFloorGeometry,
-  officeKebab,
   officePropClass,
   officeSpriteClass,
   officeTileClass,
@@ -28,6 +27,7 @@ import {
   OFFICE_ATLAS_ROWS,
   OFFICE_ATLAS_SLOTS,
   OFFICE_ATLAS_TILE_HEIGHT,
+  OFFICE_ATLAS_TILE_WIDTH,
 } from './theme.ts'
 
 /**
@@ -48,11 +48,12 @@ export const OFFICE_PALETTE = Object.freeze({
   border: '#767676',
 })
 
-/**
- * The same pure geometry the scene renders from. Combining it here keeps the generated
- * stylesheet and the DOM in lockstep; no hand-written coordinate can drift from the tests.
- */
+/** The same pure geometry the scene renders from. Combining it here keeps the generated
+ * stylesheet and the DOM in lockstep; no hand-written coordinate can drift from the tests. */
 const CSS_GEOMETRY = officeFloorGeometry()
+
+/** Legend swatches are small square crops of the same atlas floor diamonds as the scene. */
+const LEGEND_SWATCH_SIZE = 12
 
 function spriteRules(): string {
   return Object.entries(OFFICE_ATLAS_SLOTS)
@@ -75,6 +76,25 @@ function floorTileSpriteRules(): string {
     const x = slot.col * OFFICE_ATLAS_CELL_SIZE * OFFICE_GEOMETRY.scale
     const y = (slot.row * OFFICE_ATLAS_CELL_SIZE + tileOffset) * OFFICE_GEOMETRY.scale
     return `.${officeTileClass(room)} { background-position: -${String(x)}px -${String(y)}px; }`
+  }).join('\n')
+}
+
+/**
+ * Each legend swatch is the centre of that zone's floor diamond, cropped from the same
+ * atlas slot. The extra class makes the swatch rule more specific than the full-tile crop,
+ * so private themes and the default atlas stay in step without a second image or colour.
+ */
+function legendSwatchRules(): string {
+  const tileOffset = Math.round((OFFICE_ATLAS_CELL_SIZE - OFFICE_ATLAS_TILE_HEIGHT) / 2)
+  const tileWidth = OFFICE_ATLAS_TILE_WIDTH * OFFICE_GEOMETRY.scale
+  const tileHeight = OFFICE_ATLAS_TILE_HEIGHT * OFFICE_GEOMETRY.scale
+  const insetX = Math.round((tileWidth - LEGEND_SWATCH_SIZE) / 2)
+  const insetY = Math.round((tileHeight - LEGEND_SWATCH_SIZE) / 2)
+  return OFFICE_ROOM_KEYS.map((room: OfficeRoomKey) => {
+    const slot = OFFICE_ATLAS_SLOTS[OFFICE_ROOM_FLOOR_SLOTS[room]]
+    const x = slot.col * OFFICE_ATLAS_CELL_SIZE * OFFICE_GEOMETRY.scale + insetX
+    const y = (slot.row * OFFICE_ATLAS_CELL_SIZE + tileOffset) * OFFICE_GEOMETRY.scale + insetY
+    return `.office-legend-swatch.${officeTileClass(room)} { background-position: -${String(x)}px -${String(y)}px; }`
   }).join('\n')
 }
 
@@ -123,25 +143,10 @@ function propRules(): string {
     .join('\n')
 }
 
-function zoneLabelRules(): string {
-  return CSS_GEOMETRY.labels
-    .map((label) => {
-      const top = rowLocalTop(label.anchor.row, label.y)
-      return `.office-zone-label-${officeKebab(label.room)} { left: ${String(label.x)}px; top: ${String(top)}px; width: ${String(label.width)}px; height: ${String(label.height)}px; }`
-    })
-    .join('\n')
-}
-
 const atlasWidth = OFFICE_ATLAS_COLUMNS * OFFICE_ATLAS_CELL_SIZE * OFFICE_GEOMETRY.scale
 const atlasHeight = OFFICE_ATLAS_ROWS * OFFICE_ATLAS_CELL_SIZE * OFFICE_GEOMETRY.scale
-const floorPadTop = OFFICE_GEOMETRY.gutter + OFFICE_GEOMETRY.spriteSize / 2
-const labelOverflow = Math.max(
-  0,
-  ...CSS_GEOMETRY.labels.map(
-    (label) => rowLocalTop(label.anchor.row, label.y) + label.height - OFFICE_GEOMETRY.rowStep,
-  ),
-)
-const floorPadBottom = OFFICE_GEOMETRY.gutter + labelOverflow
+const floorPadTop = OFFICE_GEOMETRY.topPad
+const floorPadBottom = OFFICE_GEOMETRY.bottomPad
 
 export const OFFICE_HTML = `<!doctype html>
 <html lang="en">
@@ -274,6 +279,45 @@ main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
 .office-scene { margin: 1rem 0 1.5rem; min-width: 0; }
 .office-scene-note, .office-canonical-note, .office-meta, .office-empty { color: var(--office-muted); font-size: 0.875rem; }
 .office-map { min-width: 0; }
+.office-legend {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin: 0 0 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--office-panel);
+  border: 1px solid var(--office-border);
+  border-radius: 0.5rem;
+}
+.office-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.15rem 0;
+  color: var(--office-text);
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.office-legend-swatch {
+  flex: none;
+  width: ${String(LEGEND_SWATCH_SIZE)}px;
+  height: ${String(LEGEND_SWATCH_SIZE)}px;
+  border-radius: 2px;
+  border: 1px solid var(--office-border);
+  background-color: var(--office-panel);
+  background-image: url("/assets/office.png");
+  background-repeat: no-repeat;
+  background-size: var(--office-atlas-width) var(--office-atlas-height);
+  image-rendering: pixelated;
+}
+.office-legend-label {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .office-floor-viewport {
   max-width: 100%;
   max-height: 32rem;
@@ -287,6 +331,7 @@ main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
 }
 .office-floor-plane {
   position: relative;
+  box-sizing: border-box;
   width: var(--office-floor-width);
   margin: 0 auto;
   padding: var(--office-floor-pad-top) var(--office-gutter) var(--office-floor-pad-bottom);
@@ -294,7 +339,7 @@ main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
   box-shadow: 0 10px 24px rgba(28, 28, 28, 0.18), 0 2px 5px rgba(28, 28, 28, 0.1);
 }
 /* Static rows flow back-to-front without a transform, so they never create a stacking
-   context that could paint a later row over an always-visible zone label. */
+   context that could paint a later row over a prop or agent. */
 .office-floor-row {
   position: relative;
   height: var(--office-row-step);
@@ -319,6 +364,20 @@ main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
   z-index: 0;
   pointer-events: none;
 }
+/* The neutral circulation surface is CSS only: a warm stone diamond with the same thin
+   grout edge as the atlas tiles, visibly paved but calmer and clearly not a zone. */
+.office-walkway {
+  background-image: none;
+  background-color: #b7afa1;
+  clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);
+}
+.office-walkway::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  background: linear-gradient(135deg, #d9d4ca 0%, #d1cbc0 100%);
+  clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);
+}
 .office-prop {
   position: absolute;
   width: var(--office-sprite-size);
@@ -339,34 +398,6 @@ main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
   inset: 0;
   width: var(--office-sprite-size);
   height: var(--office-sprite-size);
-}
-.office-zone-label {
-  position: absolute;
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  background: var(--office-panel);
-  color: var(--office-text);
-  border: ${String(OFFICE_GEOMETRY.labelBorderWidth)}px solid var(--office-border);
-  border-left-width: ${String(OFFICE_GEOMETRY.labelBorderLeftWidth)}px;
-  border-radius: 0.45rem;
-  padding: ${String(OFFICE_GEOMETRY.labelPaddingY)}px ${String(OFFICE_GEOMETRY.labelPaddingX)}px;
-  font-size: ${String(OFFICE_GEOMETRY.labelFontSize)}px;
-  font-weight: 700;
-  line-height: ${String(OFFICE_GEOMETRY.labelLineHeight)}px;
-  white-space: normal;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  word-break: break-all;
-  box-shadow: 0 2px 6px rgba(28, 28, 28, 0.16);
-}
-.office-zone-label-presidency { border-left-color: var(--office-accent); background: #f6f8ff; }
-.office-zone-label-dressing-room { border-left-color: var(--office-warning); background: #fffaf1; }
-.office-zone-label-medical { border-left-color: var(--office-danger); background: #fff6f7; }
-.office-zone-label-youth-academy { border-left-color: var(--office-success); background: #f4fbf5; }
-.office-zone-label-compact {
-  font-size: ${String(OFFICE_GEOMETRY.labelCompactFontSize)}px;
-  line-height: ${String(OFFICE_GEOMETRY.labelCompactLineHeight)}px;
 }
 .office-floor-highlight {
   outline: 3px dashed var(--office-focus);
@@ -418,9 +449,15 @@ ${columnRules()}
 ${cellRules()}
 ${oddColumnRules()}
 ${floorTileSpriteRules()}
-${zoneLabelRules()}
+${legendSwatchRules()}
 ${propRules()}
 ${spriteRules()}
+@media (max-width: 64rem) {
+  .office-legend { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 40rem) {
+  .office-legend { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 48rem) {
   .office-details-rail { grid-template-columns: minmax(0, 1fr); }
 }
