@@ -4,6 +4,7 @@
 - Date: 2026-11-17
 - Amended: 2026-11-19 (task brief)
 - Amended: 2026-11-20 (task-centred 2D map)
+- Amended: 2026-12-04 (office hand-off, [ADR-0030](0030-office-handoff-to-opencode.md))
 - Milestone: Phase 4 follow-on (#67)
 
 ## Context
@@ -103,6 +104,10 @@ runtime dependency.**
   narrowest real gap is comparing several worktrees side by side.
 - **Running commands from HTTP requests.** That would turn a loopback page into a remote
   code-execution endpoint if any other page could reach it, and would bypass the explicit
-  approval boundaries for setup and ship.
+  approval boundaries for setup and ship. This still holds, except for the single
+  confirmation-gated Office order route described by
+  [ADR-0030](0030-office-handoff-to-opencode.md); it is not enabled until *all* of
+  ADR-0030's gates pass **and** a later ADR or PR explicitly enables Phase C. Passing tests
+  never turns dispatch on by itself.
 - **Persisting verification results for the dashboard.** It would create a second source of
   truth about whether work passed, with no reviewer for the stored verdict.
