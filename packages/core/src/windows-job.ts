@@ -1163,8 +1163,8 @@ function gateBudgetDetail(totalMs: number, step: string, elapsedMs: number): str
   return `gate budget of ${totalMs} ms exhausted before ${step} (after ${elapsedMs} ms)`
 }
 
-function newPrivacyGateBudget(totalMs?: number): PrivacyGateBudget {
-  const total = totalMs ?? cancellationHooks.privacyGateBudgetMs ?? WINDOWS_SHEPHERD_GATE_BUDGET_MS
+function newPrivacyGateBudget(): PrivacyGateBudget {
+  const total = cancellationHooks.privacyGateBudgetMs ?? WINDOWS_SHEPHERD_GATE_BUDGET_MS
   const startedAt = Date.now()
   let pausedAt: number | null = null
   let pausedMs = 0
@@ -1867,12 +1867,23 @@ function installFile(temp: string, destination: string): boolean {
   }
 }
 
-function defaultApplyAcl(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
-  if (process.platform !== 'win32') return Promise.resolve()
+function defaultApplyAcl(
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  budget: PrivacyGateBudget,
+): Promise<'privacy-gate-timeout' | null> {
+  if (process.platform !== 'win32') return Promise.resolve(null)
   return (async () => {
     const icacls = `${systemRootPath(env)}\\System32\\icacls.exe`
-    const sid = await currentWindowsUserSid(env)
-    await runWindowsTool(icacls, [dir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F'])
+    const sid = await currentWindowsUserSid(env, budget)
+    if (sid === 'privacy-gate-timeout') return sid
+    const result = await runWindowsToolBounded(
+      icacls,
+      [dir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F'],
+      budget,
+      `icacls ${dir} (ACL write)`,
+    )
+    return result === 'privacy-gate-timeout' ? result : null
   })()
 }
 
@@ -1914,8 +1925,7 @@ async function applyHelperAcl(
     await hook(dir)
     return null
   }
-  await defaultApplyAcl(dir, env)
-  return null
+  return defaultApplyAcl(dir, env, budget)
 }
 
 async function checkHelperDir(
