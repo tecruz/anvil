@@ -22,7 +22,8 @@ import { officeGitEnvironment } from './environment.ts'
 export type { OfficeSlotValidation }
 export { sameCanonicalPath }
 
-const SLOT_IDENTITIES: Record<OfficeSlotName, { owner: string; repo: string }> = {
+/** The fixed GitHub identity each Office slot must match. */
+export const SLOT_IDENTITIES: Record<OfficeSlotName, { owner: string; repo: string }> = {
   anvil: { owner: 'tecruz', repo: 'anvil' },
   CountryTracker: { owner: 'tecruz', repo: 'CountryTracker' },
   'cannon-clash': { owner: 'tecruz', repo: 'cannon-clash' },

@@ -218,6 +218,33 @@ describe('Office keyboard semantics', () => {
     assert.match(OFFICE_CLIENT_SCRIPT, /office-question-clear/)
   })
 
+  test('the hand-off panel has labelled selects, a live region, described buttons and reflow-safe CSS', () => {
+    const handoffStart = OFFICE_HTML.indexOf('<section id="office-handoff"')
+    const sceneStart = OFFICE_HTML.indexOf('<section id="office-scene"')
+    assert.ok(handoffStart > 0)
+    assert.ok(handoffStart < sceneStart)
+    const panel = OFFICE_HTML.slice(handoffStart, sceneStart)
+    assert.match(panel, /<label for="office-handoff-slot">Slot<\/label>/)
+    assert.match(panel, /<label for="office-handoff-claim">Claim<\/label>/)
+    assert.match(panel, /<select id="office-handoff-slot">/)
+    assert.match(panel, /<select id="office-handoff-claim">/)
+    assert.match(panel, /id="office-handoff-reason"/)
+    assert.match(panel, /id="office-handoff-preview"[^>]*aria-describedby="office-handoff-reason"/)
+    assert.match(panel, /id="office-handoff-copy"[^>]*aria-describedby="office-handoff-reason"/)
+    assert.match(panel, /id="office-handoff-status"[^>]*role="status"/)
+    assert.match(panel, /id="office-handoff-status"[^>]*aria-live="polite"/)
+    assert.match(OFFICE_CSS, /textarea:focus[^}]*{[^}]*outline:\s*3px solid var\(--office-focus\)/s)
+    assert.match(OFFICE_CSS, /\.office-handoff-field\s*{[^}]*flex-wrap:\s*wrap;/s)
+    assert.match(OFFICE_CSS, /\.office-handoff-field select\s*{[^}]*max-width:\s*100%;/s)
+    assert.doesNotMatch(OFFICE_CSS, /\.office-handoff-field select\s*{[^}]*width:\s*\d+px;/s)
+    assert.match(OFFICE_CSS, /\.office-handoff\s*{[^}]*overflow-wrap:\s*anywhere;/s)
+    assert.match(OFFICE_CSS, /\.office-handoff-preview\s*{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/s)
+    assert.match(OFFICE_CSS, /\.office-handoff-prompt\s*{[^}]*max-width:\s*100%;/s)
+    assert.match(OFFICE_CLIENT_SCRIPT, /office-handoff-reason/)
+    assert.match(OFFICE_CLIENT_SCRIPT, /office-handoff-status/)
+    assert.match(OFFICE_CLIENT_SCRIPT, /Preview ready\. Review it, then choose Copy prompt\./)
+  })
+
   test('every card is a named tab stop and every sprite is hidden from assistive technology', () => {
     for (const item of buildOfficeViewModel(snapshot).rooms.flatMap((room) => room.items)) {
       assert.ok(item.title.trim() !== '')

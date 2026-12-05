@@ -26,6 +26,21 @@ export const OFFICE_ROOM_LABELS: Readonly<Record<OfficeRoomKey, string>> = Objec
 })
 
 /**
+ * The fixed slot to GitHub owner/repo table used to display a hand-off repository.
+ *
+ * This intentionally repeats `SLOT_IDENTITIES` from `packages/cli/src/office/slots.ts`
+ * because the dashboard package does not depend on the CLI; a test asserts the two tables
+ * are equal. A slot only appears as `validated` after the CLI has checked its configured
+ * root and origin against that identity. The table is therefore a display name for the
+ * already-validated slot, never ownership inferred from a claim key or issue text.
+ */
+export const OFFICE_SLOT_IDENTITIES: Readonly<Record<OfficeSlotName, { owner: string; repo: string }>> = Object.freeze({
+  anvil: { owner: 'tecruz', repo: 'anvil' },
+  CountryTracker: { owner: 'tecruz', repo: 'CountryTracker' },
+  'cannon-clash': { owner: 'tecruz', repo: 'cannon-clash' },
+})
+
+/**
  * The shared office floor footprint. It is one open-plan isometric plane over a full
  * twelve-column rectangle: the Dressing room is the west band (columns 0-2, all ten
  * rows), Presidency is central/rear (columns 3-8, rows 0-6), Medical is the east band
@@ -735,10 +750,17 @@ function officeDegradedLines(slot: OfficeSnapshotSlot): string[] {
 }
 
 function officeSlotStatusText(status: string): string {
+  if (status === 'validated') return 'Validated'
   if (status === 'not-configured') return 'Not configured'
   if (status === 'identity-mismatch') return 'Identity mismatch'
   if (status === 'unavailable') return 'Unavailable'
-  return 'Validated'
+  return 'Slot status unknown'
+}
+
+/** A blank slot reason is missing evidence, not an empty explanation. */
+function officeSlotReason(slot: OfficeSnapshotSlot): string {
+  if (slot.reason !== null && slot.reason.trim() !== '') return slot.reason
+  return 'No reason was reported.'
 }
 
 interface OfficePlanPayload {
@@ -903,6 +925,312 @@ export function officeHandoffLines(root: string | null, platform: OfficeHandoffP
   return lines
 }
 
+/** The bounded provider reference the portfolio `crew status --json` carries per row. */
+export interface OfficeHandoffIssueRef {
+  provider: string
+  id: string
+  key: string
+  /**
+   * GitHub only. The `owner/repo` parsed from the ticket URL, or null for a bare-number
+   * reference that was resolved against the slot's own remote. Absent for other providers.
+   */
+  repository?: string | null
+}
+
+export interface OfficeHandoffTarget {
+  slot: OfficeSlotName
+  owner: string
+  repo: string
+  canonicalRoot: string
+  ticket: OfficeHandoffIssueRef
+  claimKey: string
+  branch: string
+  worktree: string
+  liveness: OfficeLiveness
+  snapshotAt: string
+}
+
+export interface OfficeHandoffClaimOption {
+  key: string
+  label: string
+}
+
+export interface OfficeHandoffDecision {
+  eligible: boolean
+  /** A plain-text reason when `eligible` is false. */
+  reason: string | null
+  target: OfficeHandoffTarget | null
+}
+
+export interface OfficeHandoffPreview {
+  lines: string[]
+  prompt: string
+  openCommands: OfficeHandoffCommand[]
+}
+
+const OFFICE_HANDOFF_REF_MAX = 200
+const OFFICE_HANDOFF_PATH_MAX = 4096
+
+/**
+ * A bounded ticket-ref field. The CLI already bounds these; a hostile snapshot may not.
+ * C0, DEL, C1 and the Unicode line/paragraph separators are refused so a field cannot
+ * introduce a new prompt line.
+ */
+function officeHandoffRefField(value: unknown): string | null {
+  if (typeof value !== 'string' || value.trim() === '' || value.length > OFFICE_HANDOFF_REF_MAX) return null
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) return null
+  return value
+}
+
+/** A readable claim field. Display escaping happens only when it is rendered. */
+function officeHandoffField(value: unknown, max: number = OFFICE_HANDOFF_REF_MAX): string | null {
+  if (typeof value !== 'string' || value.trim() === '' || value.length > max) return null
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) return null
+  return value
+}
+
+function officeHandoffIssueRef(value: unknown): OfficeHandoffIssueRef | null {
+  const record = officeRecord(value)
+  if (record === null) return null
+  const provider = officeHandoffRefField(record.provider)
+  const id = officeHandoffRefField(record.id)
+  const key = officeHandoffRefField(record.key)
+  if (provider === null || id === null || key === null) return null
+  if (record.repository === undefined) return { provider, id, key }
+  if (record.repository === null) return { provider, id, key, repository: null }
+  const repository = officeHandoffRefField(record.repository)
+  if (repository === null) return null
+  return { provider, id, key, repository }
+}
+
+/**
+ * Issue-ownership rule for Phase B.
+ *
+ * The row comes from the slot's own registry, and the slot's configured root and origin
+ * were validated by the CLI before the snapshot was built; ownership is therefore never
+ * inferred from the claim key. A GitHub reference is accepted only when its shape is
+ * internally consistent with the GitHub provider (the id is all digits and the key is
+ * exactly `gh-<id>`) and its repository agrees with the slot identity.
+ *
+ * A string repository must equal the slot's configured owner/repo (case-insensitive).
+ * A null repository is the CLI's explicit marker for a bare-number reference: no URL was
+ * available, so the CLI resolved the number against the slot's own remote. That is the
+ * trust basis for accepting it as the slot's issue. A missing or other-typed repository
+ * is malformed and refused. A local reference is accepted from that same slot registry.
+ * Any other provider (for example `jira`) is unsupported, which disables the hand-off
+ * with a reason rather than guessing an owner.
+ */
+function officeHandoffOwnershipReason(ref: OfficeHandoffIssueRef, slotName: OfficeSlotName): string | null {
+  if (ref.provider === 'github') {
+    if (!/^\d+$/.test(ref.id)) return 'The GitHub issue id is not numeric, so ownership cannot be verified.'
+    if (ref.key !== `gh-${ref.id}`) {
+      return 'The GitHub issue key does not match its id, so ownership cannot be verified.'
+    }
+    if (typeof ref.repository === 'string') {
+      const identity = OFFICE_SLOT_IDENTITIES[slotName]
+      const expected = `${identity.owner}/${identity.repo}`
+      if (ref.repository.toLowerCase() !== expected.toLowerCase()) {
+        return `The issue belongs to another repository (${ref.repository}), so the hand-off is disabled.`
+      }
+      return null
+    }
+    if (ref.repository === null) return null
+    return 'The GitHub issue repository is malformed, so ownership cannot be verified.'
+  }
+  if (ref.provider === 'local') return null
+  return `The issue provider "${ref.provider}" is not supported by the Office hand-off, so ownership cannot be verified.`
+}
+
+/** Readable registered claims for one slot, in the cached crew-status order. */
+export function officeHandoffClaims(snapshot: OfficeSnapshot, slotName: OfficeSlotName): OfficeHandoffClaimOption[] {
+  const slot = snapshot.slots.find((candidate) => candidate.name === slotName)
+  if (slot === undefined || slot.sources.crewStatus.status !== 'ok') return []
+  const data = officeRecord(slot.sources.crewStatus.data)
+  const crew = data === null ? null : data.crew
+  if (!Array.isArray(crew)) return []
+  const options: OfficeHandoffClaimOption[] = []
+  const seen = new Set<string>()
+  for (const value of crew) {
+    const claim = officeRecord(value)
+    if (claim === null) continue
+    const key = officeHandoffField(claim.key)
+    if (key === null || seen.has(key)) continue
+    seen.add(key)
+    const branch = officeHandoffField(claim.branch)
+    options.push({
+      key,
+      label: branch === null ? key : `${officeHandoffDisplay(key)} (${officeHandoffDisplay(branch)})`,
+    })
+  }
+  return options
+}
+
+/**
+ * Decide whether one slot and one registered claim may be previewed and copied.
+ *
+ * Liveness and the snapshot time are displayed as facts but do not on their own refuse a
+ * hand-off. Everything that could make the target ambiguous does: an unvalidated slot or
+ * missing root, an unreadable or malformed crew source, a missing row or worktree, an
+ * unavailable membership check, and a missing, unsupported or inconsistent issue reference.
+ */
+export function officeHandoffDecision(
+  snapshot: OfficeSnapshot,
+  slotName: OfficeSlotName,
+  claimKey: string,
+): OfficeHandoffDecision {
+  const refuse = (reason: string): OfficeHandoffDecision => ({ eligible: false, reason, target: null })
+  const slot = snapshot.slots.find((candidate) => candidate.name === slotName)
+  if (slot === undefined) return refuse('That slot is not one of the three fixed Office slots.')
+  if (slot.status !== 'validated') {
+    return refuse(`The slot is not validated (${officeSlotStatusText(slot.status)}): ${officeSlotReason(slot)}`)
+  }
+  if (slot.canonicalRoot === null || slot.canonicalRoot === '') {
+    return refuse('The slot has no validated repository root, so the hand-off is disabled.')
+  }
+  const canonicalRoot = officeHandoffField(slot.canonicalRoot, OFFICE_HANDOFF_PATH_MAX)
+  if (canonicalRoot === null) {
+    return refuse('The slot has no validated repository root, so the hand-off is disabled.')
+  }
+  const source = slot.sources.crewStatus
+  if (source.status !== 'ok') return refuse(officeQuestionSourceReason(source, 'crew status'))
+  const data = officeRecord(source.data)
+  const crew = data === null ? null : data.crew
+  if (!Array.isArray(crew)) {
+    return refuse('The crew status payload has no readable claim list, so the hand-off is disabled.')
+  }
+  if (crew.length === 0) return refuse('This slot has no registered claims.')
+  const selectedKey = officeHandoffField(claimKey)
+  if (selectedKey === null) return refuse('Choose a registered claim from this slot.')
+  let claim: Record<string, unknown> | null = null
+  for (const value of crew) {
+    const candidate = officeRecord(value)
+    if (candidate !== null && candidate.key === selectedKey) {
+      claim = candidate
+      break
+    }
+  }
+  if (claim === null) {
+    return refuse("The selected claim is not registered in this slot's crew status.")
+  }
+  const key = officeHandoffField(claim.key)
+  const branch = officeHandoffField(claim.branch)
+  const worktree = officeHandoffField(claim.worktree, OFFICE_HANDOFF_PATH_MAX)
+  if (key === null || branch === null || worktree === null) {
+    return refuse('The selected claim row is missing a readable key, branch or worktree.')
+  }
+  if (claim.present !== true) return refuse('The selected claim worktree is not present, so the hand-off is disabled.')
+  if (claim.worktreeMembership !== 'verified') {
+    const detail = officeText(claim.worktreeMembershipReason).trim()
+    return refuse(
+      `Worktree membership is unavailable, so the hand-off is disabled${detail === '' ? '.' : `: ${detail}`}`,
+    )
+  }
+  const ticket = officeHandoffIssueRef(claim.ticketRef)
+  if (ticket === null) {
+    return refuse('The selected claim has no readable issue reference, so ownership cannot be verified.')
+  }
+  const ownership = officeHandoffOwnershipReason(ticket, slotName)
+  if (ownership !== null) return refuse(ownership)
+  const identity = OFFICE_SLOT_IDENTITIES[slotName]
+  return {
+    eligible: true,
+    reason: null,
+    target: {
+      slot: slotName,
+      owner: identity.owner,
+      repo: identity.repo,
+      canonicalRoot,
+      ticket,
+      claimKey: key,
+      branch,
+      worktree,
+      liveness: officeLiveness(claim.agentAlive),
+      snapshotAt: snapshot.snapshotAt,
+    },
+  }
+}
+
+/** The fixed plain-text prompt. It names ids and paths only, never issue title or body. */
+export function officeHandoffPrompt(target: OfficeHandoffTarget): string {
+  return [
+    'Continue work in the existing Anvil claim.',
+    '',
+    `Repository: ${target.owner}/${target.repo}`,
+    `Repository root: ${target.canonicalRoot}`,
+    `Issue: ${target.ticket.provider}:${target.ticket.key} (id ${target.ticket.id})`,
+    `Claim: ${target.claimKey}`,
+    `Branch: ${target.branch}`,
+    `Worktree: ${target.worktree}`,
+    '',
+    'Start here:',
+    '1. Read .anvil/ticket.md for the task, acceptance criteria, and repository verify commands.',
+    '2. Read the repository AGENTS.md if there is one; it still applies.',
+    '',
+    'When finished:',
+    '- Run the verify commands from .anvil/ticket.md.',
+    '- Commit your work.',
+    '- Do not push, open a pull request, or release the worktree; a human runs anvil ship.',
+    '- If blocked, say so rather than guessing.',
+  ].join('\n')
+}
+
+/**
+ * The three manual "open OpenCode here" forms, shown beside but never inside the prompt.
+ *
+ * They reuse the Work hand-off's quoting helpers and never add `--dir`, `--worktree` or
+ * `--auto`. The browser runs none of them. When cmd.exe cannot represent the path safely,
+ * no command is shown and the notice tells the operator to navigate manually.
+ */
+export function officeOpenCommands(worktree: string): OfficeHandoffCommand[] {
+  const commands: OfficeHandoffCommand[] = []
+  const posix = officePosixQuote(worktree)
+  commands.push({
+    shell: 'POSIX shell',
+    command: posix === null ? null : `cd ${posix} && opencode`,
+    notice:
+      posix === null
+        ? 'This path contains control characters and cannot be shown as a safe POSIX shell command; navigate to the worktree manually.'
+        : null,
+  })
+  const powershell = officePowershellQuote(worktree)
+  commands.push({
+    shell: 'PowerShell',
+    command: powershell === null ? null : `Set-Location -LiteralPath ${powershell}; opencode`,
+    notice:
+      powershell === null
+        ? 'This path contains control characters and cannot be shown as a safe PowerShell command; navigate to the worktree manually.'
+        : null,
+  })
+  const cmd = officeCmdQuote(worktree)
+  commands.push({
+    shell: 'cmd.exe',
+    command: cmd === null ? null : `cd /d ${cmd} && opencode`,
+    notice:
+      cmd === null
+        ? 'This path cannot be safely quoted for cmd.exe; navigate to the worktree manually and run opencode.'
+        : null,
+  })
+  return commands
+}
+
+export function officeHandoffPreview(target: OfficeHandoffTarget): OfficeHandoffPreview {
+  return {
+    lines: [
+      `Repository: ${target.slot} (${target.owner}/${target.repo})`,
+      `Repository root (validated at snapshot time): ${officeHandoffDisplay(target.canonicalRoot)}`,
+      `Issue: ${officeHandoffDisplay(target.ticket.provider)}:${officeHandoffDisplay(target.ticket.key)} (id ${officeHandoffDisplay(target.ticket.id)})`,
+      `Claim: ${officeHandoffDisplay(target.claimKey)}`,
+      `Branch: ${officeHandoffDisplay(target.branch)}`,
+      `Worktree: ${officeHandoffDisplay(target.worktree)}`,
+      `Snapshot time: ${target.snapshotAt}`,
+      `Agent liveness: ${officeLivenessText(target.liveness)}`,
+      'Worktree membership: verified',
+    ],
+    prompt: officeHandoffPrompt(target),
+    openCommands: officeOpenCommands(target.worktree),
+  }
+}
+
 function officeItem(
   options: Partial<OfficeViewItem> & Pick<OfficeViewItem, 'kind' | 'title' | 'lines'>,
 ): OfficeViewItem {
@@ -960,7 +1288,8 @@ export interface OfficeQuestionSlotAnswer {
 }
 
 export interface OfficeQuestionAnswer {
-  questionId: OfficeQuestionId
+  /** The requested id. It can be an unsupported string when the answer is unknown. */
+  questionId: string
   question: string
   scope: OfficeQuestionScope
   snapshotAt: string
@@ -1090,10 +1419,7 @@ function officeQuestionClaims(slot: OfficeSnapshotSlot, questionId: OfficeQuesti
 
 function officeQuestionSlotAnswer(slot: OfficeSnapshotSlot, questionId: OfficeQuestionId): OfficeQuestionSlotAnswer {
   if (slot.status !== 'validated') {
-    const reason =
-      slot.reason ??
-      (slot.status === 'not-configured' ? 'No root is configured for this slot.' : 'No reason was reported.')
-    return officeQuestionUnknown(slot, questionId, [`${officeSlotStatusText(slot.status)}: ${reason}`])
+    return officeQuestionUnknown(slot, questionId, [`${officeSlotStatusText(slot.status)}: ${officeSlotReason(slot)}`])
   }
   if (slot.canonicalRoot === null || slot.canonicalRoot === '') {
     return officeQuestionUnknown(slot, questionId, ['No validated root was recorded for this slot.'])
@@ -1152,12 +1478,26 @@ function officeQuestionSlotAnswer(slot: OfficeSnapshotSlot, questionId: OfficeQu
  */
 export function answerOfficeQuestion(
   snapshot: OfficeSnapshot,
-  questionId: OfficeQuestionId,
+  questionId: OfficeQuestionId | string,
   scope: OfficeQuestionScope = 'all',
 ): OfficeQuestionAnswer {
-  let selected: (typeof OFFICE_QUESTIONS)[number] = OFFICE_QUESTIONS[0]
+  let selected: (typeof OFFICE_QUESTIONS)[number] | null = null
   for (const question of OFFICE_QUESTIONS) {
     if (question.id === questionId) selected = question
+  }
+  if (selected === null) {
+    // An unrecognized id is an unsupported question, not a silent request for Q1. The
+    // browser path reports this answer instead of throwing.
+    const unsupported = String(questionId)
+    return {
+      questionId: unsupported,
+      question: `Unsupported question id: ${unsupported}`,
+      scope,
+      snapshotAt: snapshot.snapshotAt,
+      summaryStatus: 'unknown',
+      summary: `The question id "${unsupported}" is not supported, so no answer is available.`,
+      slots: [],
+    }
   }
   const slots = officeOrderedSlots(snapshot).filter((slot) => scope === 'all' || slot.name === scope)
   const answers = slots.map((slot) => officeQuestionSlotAnswer(slot, selected.id))
@@ -1181,7 +1521,9 @@ export function answerOfficeQuestion(
   } else if (anyUnknown) {
     summary = 'Some data is unknown, so no complete "none" answer is available.'
   } else {
-    summary = 'None: every relevant source of every scoped slot is complete and no match was found.'
+    // The renderer prefixes the status word ("None: ..."), so the summary itself must not
+    // repeat it.
+    summary = 'every relevant source of every scoped slot is complete and no match was found.'
   }
 
   return {
@@ -1235,7 +1577,7 @@ function officePresidencyItems(
             `Repository: ${slot.name}`,
             `Snapshot: ${slot.sources.plan.snapshotAt}`,
             `Status: ${officeSlotStatusText(slot.status)}`,
-            `Reason: ${slot.reason ?? (slot.status === 'not-configured' ? 'No root is configured for this slot.' : 'No reason was reported.')}`,
+            `Reason: ${officeSlotReason(slot)}`,
             officeGradeLine(slot),
             ...degradedLines,
           ],
@@ -1661,6 +2003,8 @@ interface OfficeClientElement {
   setAttribute(name: string, value: string): void
   addEventListener(type: string, listener: () => void): void
   replaceChildren(...children: OfficeClientElement[]): void
+  focus?(): void
+  select?(): void
 }
 
 interface OfficeClientDocument {
@@ -1677,6 +2021,11 @@ interface OfficeClientImage {
 
 declare const document: OfficeClientDocument
 declare const Image: new () => OfficeClientImage
+declare const navigator: {
+  userAgent?: string
+  platform?: string
+  clipboard?: { writeText(text: string): Promise<void> }
+}
 declare const fetch: (
   input: string,
   init?: { credentials?: string; method?: string },
@@ -1717,6 +2066,7 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officeGradeLine,
   officeDegradedLines,
   officeSlotStatusText,
+  officeSlotReason,
   officePlanPayload,
   officeArgv,
   officeHandoffUnsafe,
@@ -1727,6 +2077,15 @@ const OFFICE_CLIENT_FUNCTIONS = [
   officeHandoffCommands,
   officeHandoffPlatform,
   officeHandoffLines,
+  officeHandoffRefField,
+  officeHandoffField,
+  officeHandoffIssueRef,
+  officeHandoffOwnershipReason,
+  officeHandoffClaims,
+  officeHandoffDecision,
+  officeHandoffPrompt,
+  officeOpenCommands,
+  officeHandoffPreview,
   officeItem,
   officeOrderedSlots,
   officeQuestionText,
@@ -1765,12 +2124,14 @@ function startOfficeClient(): void {
     image: OfficeImageState
     loading: boolean
     refreshError: string | null
+    handoffPreview: OfficeHandoffPreview | null
   } = {
     snapshot: null,
     presentation: null,
     image: initialOfficeImageState(),
     loading: false,
     refreshError: null,
+    handoffPreview: null,
   }
 
   function make(tag: string, className: string | null, text?: unknown): OfficeClientElement {
@@ -2085,18 +2446,15 @@ function startOfficeClient(): void {
     if (state.snapshot === null) {
       const target = document.getElementById('office-question-result')
       if (target !== null) {
-        target.replaceChildren(make('p', 'office-question-empty', 'No snapshot is loaded yet.'))
+        target.replaceChildren(make('p', 'office-question-meta', 'No snapshot is loaded yet.'))
       }
       return
     }
     const questionSelect = document.getElementById('office-question')
     const scopeSelect = document.getElementById('office-question-scope')
-    let questionId: OfficeQuestionId = OFFICE_QUESTIONS[0].id
-    if (questionSelect !== null) {
-      for (const question of OFFICE_QUESTIONS) {
-        if (question.id === questionSelect.value) questionId = question.id
-      }
-    }
+    // Pass the raw value through. A value the page does not recognize is answered as an
+    // unsupported question, never silently coerced to the first question in the list.
+    const questionId = questionSelect === null ? OFFICE_QUESTIONS[0].id : questionSelect.value
     let scope: OfficeQuestionScope = 'all'
     if (scopeSelect !== null) {
       for (const name of OFFICE_SLOT_NAMES) {
@@ -2105,6 +2463,166 @@ function startOfficeClient(): void {
       if (scopeSelect.value === 'all') scope = 'all'
     }
     renderQuestionAnswer(answerOfficeQuestion(state.snapshot, questionId, scope))
+  }
+
+  function handoffStatus(message: string): void {
+    const status = document.getElementById('office-handoff-status')
+    if (status !== null) status.textContent = message
+  }
+
+  function selectedHandoffSlot(): OfficeSlotName | null {
+    const select = document.getElementById('office-handoff-slot')
+    if (select === null) return null
+    for (const name of OFFICE_SLOT_NAMES) {
+      if (name === select.value) return name
+    }
+    return null
+  }
+
+  function clearHandoffPreview(): void {
+    state.handoffPreview = null
+    const area = document.getElementById('office-handoff-preview-area')
+    if (area !== null) {
+      area.replaceChildren()
+      area.hidden = true
+    }
+    const copy = document.getElementById('office-handoff-copy')
+    if (copy !== null) copy.disabled = true
+    handoffStatus('')
+  }
+
+  function populateHandoffClaims(): void {
+    const select = document.getElementById('office-handoff-claim')
+    if (select === null) return
+    const slot = selectedHandoffSlot()
+    const options = state.snapshot !== null && slot !== null ? officeHandoffClaims(state.snapshot, slot) : []
+    const nodes: OfficeClientElement[] = []
+    if (options.length === 0) {
+      const placeholder = make('option', null, 'No registered claim is available.')
+      placeholder.value = ''
+      nodes.push(placeholder)
+    } else {
+      for (const option of options) {
+        const node = make('option', null, option.label)
+        node.value = option.key
+        nodes.push(node)
+      }
+    }
+    select.replaceChildren(...nodes)
+    select.value = options[0]?.key ?? ''
+  }
+
+  function updateHandoffEligibility(): void {
+    const reason = document.getElementById('office-handoff-reason')
+    const preview = document.getElementById('office-handoff-preview')
+    const claimSelect = document.getElementById('office-handoff-claim')
+    let message: string | null = null
+    if (state.snapshot === null) {
+      message = 'No snapshot is loaded yet.'
+    } else {
+      const slot = selectedHandoffSlot()
+      if (slot === null) {
+        message = 'Choose one of the three fixed Office slots.'
+      } else {
+        const decision = officeHandoffDecision(state.snapshot, slot, claimSelect?.value ?? '')
+        if (!decision.eligible) message = decision.reason ?? 'The hand-off is disabled.'
+      }
+    }
+    if (reason !== null) {
+      reason.textContent = message ?? ''
+      reason.hidden = message === null
+    }
+    if (preview !== null) preview.disabled = message !== null
+    // The reason is also the buttons' aria-describedby target, but a changed description
+    // is not reliably announced on its own. Reuse the existing polite status region so an
+    // eligibility refusal reaches screen-reader users when the selection changes.
+    handoffStatus(message ?? '')
+  }
+
+  function renderHandoffPreview(preview: OfficeHandoffPreview): void {
+    const area = document.getElementById('office-handoff-preview-area')
+    if (area === null) return
+    area.replaceChildren()
+    area.hidden = false
+    area.appendChild(make('h3', 'office-handoff-preview-heading', 'Preview'))
+    for (const line of preview.lines) area.appendChild(make('p', 'office-handoff-preview-line', line))
+    area.appendChild(make('h3', 'office-handoff-preview-heading', 'Prompt'))
+    const prompt = make('textarea', 'office-handoff-prompt')
+    prompt.id = 'office-handoff-prompt'
+    prompt.setAttribute('readonly', '')
+    prompt.setAttribute('aria-label', 'Hand-off prompt')
+    prompt.value = preview.prompt
+    area.appendChild(prompt)
+    area.appendChild(make('h3', 'office-handoff-preview-heading', 'Open OpenCode here (manual)'))
+    area.appendChild(
+      make(
+        'p',
+        'office-handoff-open-note',
+        'Shown separately; these commands are not copied with the prompt and the browser does not run them.',
+      ),
+    )
+    for (const entry of preview.openCommands) {
+      const line =
+        entry.command !== null
+          ? `${entry.shell}: ${entry.command}`
+          : `${entry.shell}: ${entry.notice ?? 'This path cannot be shown as a safe command; navigate manually.'}`
+      area.appendChild(make('p', 'office-handoff-open-line', line))
+    }
+  }
+
+  function previewHandoff(): void {
+    if (state.snapshot === null) return
+    const slot = selectedHandoffSlot()
+    const claimSelect = document.getElementById('office-handoff-claim')
+    if (slot === null) {
+      updateHandoffEligibility()
+      return
+    }
+    const decision = officeHandoffDecision(state.snapshot, slot, claimSelect?.value ?? '')
+    if (!decision.eligible || decision.target === null) {
+      clearHandoffPreview()
+      updateHandoffEligibility()
+      return
+    }
+    const preview = officeHandoffPreview(decision.target)
+    state.handoffPreview = preview
+    renderHandoffPreview(preview)
+    const copy = document.getElementById('office-handoff-copy')
+    if (copy !== null) copy.disabled = false
+    handoffStatus('Preview ready. Review it, then choose Copy prompt.')
+  }
+
+  function selectPromptForManualCopy(): void {
+    const prompt = document.getElementById('office-handoff-prompt')
+    if (prompt === null) return
+    if (typeof prompt.select === 'function') prompt.select()
+    if (typeof prompt.focus === 'function') prompt.focus()
+  }
+
+  function copyHandoffPrompt(): void {
+    const preview = state.handoffPreview
+    if (preview === null) return
+    const fallback = (): void => {
+      selectPromptForManualCopy()
+      handoffStatus('Not copied automatically. The prompt is selected; copy it manually.')
+    }
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
+    if (clipboard === undefined || typeof clipboard.writeText !== 'function') {
+      fallback()
+      return
+    }
+    let write: Promise<void>
+    try {
+      // Called only from this explicit click, never on preview or load.
+      write = clipboard.writeText(preview.prompt)
+    } catch {
+      fallback()
+      return
+    }
+    write.then(
+      () => handoffStatus('Copied to clipboard.'),
+      () => fallback(),
+    )
   }
 
   function paint(): void {
@@ -2149,6 +2667,11 @@ function startOfficeClient(): void {
       state.presentation = next.presentation ?? null
       state.refreshError = null
       clearQuestionAnswer()
+      // A preview belongs to one snapshot generation. A successful load clears it; a failed
+      // refresh keeps the last good snapshot above and therefore keeps its preview.
+      clearHandoffPreview()
+      populateHandoffClaims()
+      updateHandoffEligibility()
       paint()
     } catch (error) {
       // Keep the last good snapshot and its list on screen. The error gets its own line.
@@ -2200,12 +2723,42 @@ function startOfficeClient(): void {
   if (ask !== null) ask.addEventListener('click', answerSelectedQuestion)
   const clear = document.getElementById('office-question-clear')
   if (clear !== null) clear.addEventListener('click', clearQuestionAnswer)
+
+  const handoffSlot = document.getElementById('office-handoff-slot')
+  if (handoffSlot !== null)
+    handoffSlot.addEventListener('change', () => {
+      clearHandoffPreview()
+      populateHandoffClaims()
+      updateHandoffEligibility()
+    })
+  const handoffClaim = document.getElementById('office-handoff-claim')
+  if (handoffClaim !== null)
+    handoffClaim.addEventListener('change', () => {
+      clearHandoffPreview()
+      updateHandoffEligibility()
+    })
+  const handoffPreview = document.getElementById('office-handoff-preview')
+  if (handoffPreview !== null) handoffPreview.addEventListener('click', previewHandoff)
+  const handoffCopy = document.getElementById('office-handoff-copy')
+  if (handoffCopy !== null) {
+    handoffCopy.disabled = true
+    handoffCopy.addEventListener('click', copyHandoffPrompt)
+  }
+  const handoffCancel = document.getElementById('office-handoff-cancel')
+  if (handoffCancel !== null) handoffCancel.addEventListener('click', clearHandoffPreview)
+
+  clearHandoffPreview()
+  populateHandoffClaims()
+  updateHandoffEligibility()
   probeImage()
   void load(false)
 }
 
 const OFFICE_CLIENT_CONSTANTS = [
   `const OFFICE_SLOT_NAMES = ${JSON.stringify(OFFICE_SLOT_NAMES)};`,
+  `const OFFICE_SLOT_IDENTITIES = ${JSON.stringify(OFFICE_SLOT_IDENTITIES)};`,
+  `const OFFICE_HANDOFF_REF_MAX = ${JSON.stringify(OFFICE_HANDOFF_REF_MAX)};`,
+  `const OFFICE_HANDOFF_PATH_MAX = ${JSON.stringify(OFFICE_HANDOFF_PATH_MAX)};`,
   `const OFFICE_QUESTIONS = ${JSON.stringify(OFFICE_QUESTIONS)};`,
   `const OFFICE_DOCTOR_GRADES = ${JSON.stringify(OFFICE_DOCTOR_GRADES)};`,
   `const OFFICE_ROOM_KEYS = ${JSON.stringify(OFFICE_ROOM_KEYS)};`,

@@ -391,6 +391,37 @@ describe('Office questions: unknown slots and aggregates', () => {
     }
   })
 
+  test('an unsupported question id returns an unknown answer naming it instead of falling through to Q1', () => {
+    const snap = snapshot([slot('anvil')])
+    const found = answerOfficeQuestion(snap, 'not-a-question')
+    assert.equal(found.questionId, 'not-a-question')
+    assert.equal(found.summaryStatus, 'unknown')
+    assert.equal(found.slots.length, 0)
+    assert.match(found.question, /not-a-question/)
+    assert.match(found.summary, /not-a-question/)
+  })
+
+  test('an unexpected slot status is labelled unknown, and a blank reason is not dropped', () => {
+    const unexpected = slot('anvil', {
+      status: 'mystery' as OfficeSnapshotSlot['status'],
+      reason: '   ',
+    })
+    const found = slotAnswer(snapshot([unexpected]), 'audit-incomplete', 'anvil')
+    assert.equal(found.status, 'unknown')
+    assert.match(found.lines.join(' '), /^Slot status unknown: No reason was reported\.$/)
+
+    const blank = slot('anvil', {
+      status: 'identity-mismatch',
+      reason: '',
+    })
+    const blankFound = slotAnswer(snapshot([blank]), 'audit-incomplete', 'anvil')
+    assert.match(blankFound.lines.join(' '), /^Identity mismatch: No reason was reported\.$/)
+
+    const notConfigured = slot('anvil', { status: 'not-configured', reason: ' ' })
+    const notConfiguredFound = slotAnswer(snapshot([notConfigured]), 'audit-incomplete', 'anvil')
+    assert.match(notConfiguredFound.lines.join(' '), /^Not configured: No reason was reported\.$/)
+  })
+
   test('the overall none summary says every scoped source is complete', () => {
     const snap = snapshot([slot('anvil'), slot('CountryTracker'), slot('cannon-clash')])
     for (const question of OFFICE_QUESTIONS) {
@@ -755,6 +786,41 @@ describe('Office questions: browser client', () => {
     assert.equal(JSON.stringify(snap), before, 'asking and clearing must not mutate the snapshot')
   })
 
+  test('an unknown select value is answered as unsupported instead of being coerced to Q1', async () => {
+    const harness = createHarness(snapshot([slot('anvil')]))
+    await waitFor(
+      () => panelElement(harness, 'office-list-body').children.length > 0,
+      'the initial snapshot did not render',
+    )
+    const afterLoad = harness.fetchCalls.length
+    harness.consoleCalls.length = 0
+    panelElement(harness, 'office-question').value = 'not-a-question'
+    fire(panelElement(harness, 'office-question-ask'), 'click')
+    const output = panelElement(harness, 'office-question-result')
+    const text = output.text()
+    assert.match(text, /Unsupported question id: not-a-question/)
+    assert.match(text, /is not supported/)
+    assert.doesNotMatch(text, /Which slots have an incomplete doctor audit\?/)
+    assert.equal(harness.fetchCalls.length, afterLoad, 'an unsupported question must not fetch')
+    assert.deepEqual(harness.consoleCalls, [], 'an unsupported question must not log')
+  })
+
+  test('a complete empty audit renders the status word once for one slot and for all slots', async () => {
+    const snap = snapshot([slot('anvil'), slot('CountryTracker'), slot('cannon-clash')])
+    const harness = createHarness(snap)
+    await waitFor(
+      () => panelElement(harness, 'office-list-body').children.length > 0,
+      'the initial snapshot did not render',
+    )
+
+    for (const scope of ['CountryTracker', 'all']) {
+      ask(harness, 'audit-incomplete', scope)
+      const text = panelElement(harness, 'office-question-result').text()
+      assert.match(text, /None: every relevant source of every scoped slot is complete and no match was found\./)
+      assert.doesNotMatch(text, /None: None/)
+    }
+  })
+
   test('a successful refresh clears the old answer, while a failed refresh keeps it', async () => {
     const snap = snapshot([slot('anvil', { doctor: result({ grade: 'B', degraded: ['first snapshot'] }) })])
     const harness = createHarness(snap)
@@ -820,14 +886,16 @@ describe('Office questions: browser client', () => {
 describe('Office questions: static boundaries', () => {
   test('the panel is semantic, before the scene and list, and has no free text or copy wording', () => {
     const panelStart = OFFICE_HTML.indexOf('<section id="office-questions"')
+    const handoffStart = OFFICE_HTML.indexOf('<section id="office-handoff"')
     const sceneStart = OFFICE_HTML.indexOf('<section id="office-scene"')
     const listStart = OFFICE_HTML.indexOf('<section id="office-list"')
     const mainStart = OFFICE_HTML.indexOf('<main>')
     assert.ok(panelStart > mainStart, 'the panel must be inside main')
-    assert.ok(panelStart < sceneStart, 'the panel must come before the scene')
+    assert.ok(panelStart < handoffStart, 'the questions panel must come before the hand-off')
+    assert.ok(handoffStart < sceneStart, 'both panels must come before the scene')
     assert.ok(panelStart < listStart, 'the panel must come before the rooms list')
 
-    const panel = OFFICE_HTML.slice(panelStart, sceneStart)
+    const panel = OFFICE_HTML.slice(panelStart, handoffStart)
     assert.equal((panel.match(/<select\b/g) ?? []).length, 2)
     assert.equal((panel.match(/<button\b/g) ?? []).length, 2)
     assert.doesNotMatch(panel, /<input\b|<textarea\b|contenteditable/i)
@@ -858,9 +926,10 @@ describe('Office questions: static boundaries', () => {
     assert.doesNotMatch(panel, /submitted|\bsent\b|\blaunched\b/i)
   })
 
-  test('the served client never inserts markup, writes to the document or uses the clipboard', () => {
+  test('the served client never inserts markup, writes to the document or scripts a copy', () => {
     assert.doesNotMatch(OFFICE_CLIENT_SCRIPT, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/)
-    assert.doesNotMatch(OFFICE_CLIENT_SCRIPT, /navigator\.clipboard|execCommand/)
+    assert.doesNotMatch(OFFICE_CLIENT_SCRIPT, /execCommand/)
+    assert.match(OFFICE_CLIENT_SCRIPT, /navigator\.clipboard/)
     assert.match(OFFICE_CLIENT_SCRIPT, /answerOfficeQuestion/)
   })
 

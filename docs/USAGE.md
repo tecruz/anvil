@@ -421,7 +421,10 @@ commits, reported separately because they need different handling. `anvil status
 A failed worktree status probe is not an empty worktree: `anvil status --json` and
 `anvil crew status --json` report `uncommitted: null` with `statusProbe: "unavailable"`,
 and the text output says `unknown` instead of `0`. A successful empty probe stays a
-numeric `0` with `statusProbe: "ok"`. A missing `.anvil/claims.json` is a successful empty
+numeric `0` with `statusProbe: "ok"`. In portfolio mode each row also carries an additive,
+bounded `ticketRef: { provider, id, key }` copied from the claim registry, or `ticketRef:
+null` with a `ticketRefReason`; the ticket URL is never copied. The field is absent outside
+portfolio mode. A missing `.anvil/claims.json` is a successful empty
 registry; a corrupt, unreadable or unsafe registry is a command failure, so a damaged
 registry is never shown as "no claims". The supported `schemaVersion` (1) and every claim's
 required fields are checked (a legacy `agent.sessionId` string is still accepted). `.anvil`
@@ -907,8 +910,8 @@ orphaned, and which claims have unknown recorded-PID liveness. Choose one questi
 all slots or one fixed slot, then select **Ask**. **Clear** removes the answer.
 
 Asking is local to the page. It does not refresh the snapshot, run a CLI command, start a
-process or call a model. Each slot's answer names the snapshot time, the captured source
-command and the validated root when available; otherwise it says that no validated root is
+process or call a model. The snapshot time is named once per result; each slot's section names
+the captured source command and the validated root, or says that no validated root is
 available. It keeps the fixed slot and source order. Missing, failed or
 malformed source data is shown as unknown, never as an empty list or a zero; a partial claim
 list reports the readable findings and marks the unreadable remainder unknown. A complete
@@ -916,8 +919,59 @@ list reports the readable findings and marks the unreadable remainder unknown. A
 Asking or clearing never changes the snapshot.
 
 Answers are English only and are text, not colour. The panel also notes that Anvil's launcher
-target is OpenCode v2.3.0 and that the Office does not detect or launch OpenCode. Copying a
-hand-off prompt is a later slice; this panel only answers the four questions above.
+target is OpenCode v2.3.0 and that the Office does not detect or launch OpenCode.
+
+#### Hand off to OpenCode
+
+The next semantic panel is a manual, copy-only hand-off. Choose one of the three fixed slots
+and one of its existing registered claims from the cached `crew status` rows, then select
+**Preview**. The preview names the repository (slot and `owner/repo`), the validated repository
+root, the issue reference, the claim key, the branch, the worktree, the snapshot time and the
+recorded liveness, and shows the full prompt as readonly text. **Copy prompt** becomes enabled
+only after that preview. **Cancel** clears the preview locally and does nothing else.
+
+The hand-off is disabled, with a plain-text reason, when the slot is not validated, the cached
+`crew status` source did not run, failed or is malformed, the slot has no registered claims,
+the selected row is missing, not present or unreadable, worktree membership is unavailable,
+or the claim has no readable issue reference that the slot can own. A GitHub reference is
+accepted only when its numeric id and `gh-<id>` key agree and its repository matches the
+slot's configured `owner/repo` (case-insensitive). The snapshot carries only that parsed
+`owner/repo`, never the issue URL, its credentials, query or fragment. A GitHub claim with no
+URL is a bare-number reference that the CLI resolved against the slot's own remote, so its
+repository is `null` and the page trusts it as that slot's issue. A GitHub URL that does not
+name a GitHub repository disables the hand-off instead. A local reference is accepted from
+that slot's own registry. Any other provider, such as Jira, is unsupported. Ownership is
+never inferred from the claim key. Liveness and the snapshot time are shown as facts and do
+not by themselves disable the hand-off, but nothing is revalidated or refreshed.
+
+Eligibility refusals are written to the panel reason and announced through the panel's polite
+status region, and both **Preview** and **Copy prompt** are described by that reason. A
+successful preview announces that the preview is ready and prompts you to choose **Copy
+prompt**; it never claims anything was copied.
+
+The prompt is plain text with ids and paths only. It tells OpenCode to read `.anvil/ticket.md`
+for the task, acceptance criteria and verify commands, and to read the repository `AGENTS.md`
+if there is one. It never includes the issue title or body, never writes
+`.anvil/agent-prompt.md`, and never contains the CLI launcher string. A separate list shows the
+manual "open OpenCode here" forms for a POSIX shell, PowerShell and cmd.exe, all built with the
+same quoting rules as the validated-root command. The cmd.exe form is omitted with a
+navigation notice when the path cannot be quoted safely. These lines are never copied with the
+prompt, and the browser runs none of them; Anvil starts no process and dispatches nothing while
+the dispatch phase is not enabled.
+
+**Copy prompt** calls the browser clipboard from that click only. On success the page says
+exactly "Copied to clipboard." If the clipboard API is missing or refuses, the page selects
+and focuses the visible prompt and says it was not copied automatically, so you can copy it
+manually. Anvil cannot tell whether the prompt was pasted or used, and your clipboard history
+is outside Anvil. Preview, copy and cancel make no request, do not refresh the snapshot, write
+no Anvil log or audit receipt and start no child process. A successful refresh clears any
+preview because it belongs to one snapshot generation; a failed refresh keeps the last good
+snapshot and its preview.
+
+The manual visual check for this panel is a 320 CSS-pixel viewport and 200% zoom/text scaling:
+the pickers, preview lines, prompt and manual shell lines must wrap without page-level
+horizontal scrolling, with only the existing floor viewport scrolling locally, and the
+selected-prompt fallback must stay visible and keyboard reachable.
 
 Each validated card shows its canonical root separately, labelled **validated at snapshot
 time**, and the official `anvil dashboard --repo <root>` command with the root kept as one

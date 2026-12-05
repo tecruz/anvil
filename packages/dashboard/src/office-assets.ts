@@ -201,6 +201,33 @@ ${OFFICE_SLOT_NAMES.map((name) => `          <option value="${name}">${name}</op
     </fieldset>
     <div id="office-question-result" class="office-question-result" role="status" aria-live="polite"></div>
   </section>
+  <section id="office-handoff" class="office-handoff" aria-labelledby="office-handoff-heading">
+    <h2 id="office-handoff-heading">Hand off to OpenCode</h2>
+    <p class="office-handoff-note">Preview an existing claim, then copy its prompt into OpenCode. The Office starts nothing; previewing, copying and cancelling make no request and do not refresh the snapshot.</p>
+    <p class="office-handoff-version">Anvil's launcher target is OpenCode v2.3.0. This Office does not detect or launch OpenCode. The dispatch phase is not enabled.</p>
+    <fieldset class="office-handoff-form">
+      <legend>Choose a validated slot and one of its registered claims</legend>
+      <p class="office-handoff-field">
+        <label for="office-handoff-slot">Slot</label>
+        <select id="office-handoff-slot">
+${OFFICE_SLOT_NAMES.map((name) => `          <option value="${name}">${name}</option>`).join('\n')}
+        </select>
+      </p>
+      <p class="office-handoff-field">
+        <label for="office-handoff-claim">Claim</label>
+        <select id="office-handoff-claim"></select>
+      </p>
+      <div class="office-handoff-actions">
+        <button id="office-handoff-preview" type="button" aria-describedby="office-handoff-reason">Preview</button>
+        <button id="office-handoff-copy" type="button" disabled aria-describedby="office-handoff-reason">Copy prompt</button>
+        <button id="office-handoff-cancel" type="button">Cancel</button>
+      </div>
+      <p id="office-handoff-reason" class="office-handoff-reason" hidden></p>
+    </fieldset>
+    <div id="office-handoff-preview-area" class="office-handoff-preview" hidden></div>
+    <p id="office-handoff-status" class="office-handoff-status" role="status" aria-live="polite"></p>
+    <p class="office-handoff-clipboard-note">Anvil cannot tell whether the prompt was pasted or used. Your clipboard history is outside Anvil.</p>
+  </section>
   <section id="office-scene" class="office-scene" aria-labelledby="office-scene-heading" hidden>
     <h2 id="office-scene-heading">Office</h2>
     <p class="office-scene-note">Decorative sprites. Every fact is also in the text list below.</p>
@@ -280,7 +307,8 @@ button {
   padding: 0.3rem 0.7rem;
   font: inherit;
 }
-a:focus, a:focus-visible, button:focus, button:focus-visible, select:focus, select:focus-visible {
+a:focus, a:focus-visible, button:focus, button:focus-visible, select:focus, select:focus-visible,
+textarea:focus, textarea:focus-visible {
   outline: 3px solid var(--office-focus);
   outline-offset: 2px;
 }
@@ -351,6 +379,74 @@ a:focus, a:focus-visible, button:focus, button:focus-visible, select:focus, sele
 .office-question-slot { border-top: 1px solid var(--office-border); margin-top: 0.5rem; padding-top: 0.5rem; min-width: 0; }
 .office-question-slot-heading { margin: 0 0 0.25rem; font-size: 0.95rem; }
 .office-question-findings { margin: 0.25rem 0; padding-left: 1.25rem; }
+.office-handoff {
+  background: var(--office-panel);
+  border: 1px solid var(--office-border);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+  margin: 0 0 1.5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#office-handoff-heading { margin: 0 0 0.35rem; font-size: 1.2rem; }
+.office-handoff-note, .office-handoff-version, .office-handoff-clipboard-note { color: var(--office-muted); font-size: 0.875rem; margin: 0.35rem 0; }
+.office-handoff-form {
+  border: 1px solid var(--office-border);
+  border-radius: 0.5rem;
+  margin: 0.75rem 0 0;
+  padding: 0.5rem 0.75rem 0.75rem;
+  min-width: 0;
+}
+.office-handoff-form legend { font-weight: 700; padding: 0 0.25rem; }
+.office-handoff-field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.5rem 0;
+  min-width: 0;
+}
+.office-handoff-field label { font-weight: 600; }
+.office-handoff-field select {
+  font: inherit;
+  color: var(--office-text);
+  background: var(--office-panel);
+  border: 1px solid var(--office-border);
+  border-radius: 0.3rem;
+  padding: 0.3rem 0.4rem;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+.office-handoff-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.office-handoff-reason {
+  border-left: 4px solid var(--office-warning);
+  color: var(--office-warning);
+  background: var(--office-panel);
+  padding: 0.35rem 0.5rem;
+  margin: 0.5rem 0 0;
+  font-weight: 600;
+}
+.office-handoff-preview { border-top: 1px solid var(--office-border); margin-top: 0.75rem; padding-top: 0.5rem; min-width: 0; overflow-wrap: anywhere; }
+.office-handoff-preview-heading { margin: 0.5rem 0 0.25rem; font-size: 1rem; }
+.office-handoff-preview-line, .office-handoff-open-line, .office-handoff-open-note { margin: 0.2rem 0; }
+.office-handoff-open-note { color: var(--office-muted); font-size: 0.875rem; }
+.office-handoff-prompt {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-height: 14rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.875rem;
+  color: var(--office-text);
+  background: var(--office-panel);
+  border: 1px solid var(--office-border);
+  border-radius: 0.3rem;
+  padding: 0.5rem;
+  resize: vertical;
+}
+.office-handoff-status { margin: 0.5rem 0 0; font-weight: 600; min-width: 0; }
+.office-handoff-status:empty { display: none; }
 main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
 .office-scene { margin: 1rem 0 1.5rem; min-width: 0; }
 .office-scene-note, .office-canonical-note, .office-meta, .office-empty { color: var(--office-muted); font-size: 0.875rem; }
@@ -423,8 +519,7 @@ main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
 .office-tile,
 .office-prop,
 .office-agent,
-.office-agent-overlay,
-.office-sprite {
+.office-agent-overlay {
   display: block;
   background-image: url("/assets/office.png");
   background-repeat: no-repeat;
