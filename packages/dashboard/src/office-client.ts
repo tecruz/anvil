@@ -2533,10 +2533,9 @@ function startOfficeClient(): void {
       reason.hidden = message === null
     }
     if (preview !== null) preview.disabled = message !== null
-    // The reason is also the buttons' aria-describedby target, but a changed description
-    // is not reliably announced on its own. Reuse the existing polite status region so an
-    // eligibility refusal reaches screen-reader users when the selection changes.
-    handoffStatus(message ?? '')
+    // The reason is the only visible refusal and its own polite live region, so a changed
+    // selection is announced once. Clear the outcome status so it never repeats the reason.
+    handoffStatus('')
   }
 
   function renderHandoffPreview(preview: OfficeHandoffPreview): void {

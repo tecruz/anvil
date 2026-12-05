@@ -423,8 +423,9 @@ A failed worktree status probe is not an empty worktree: `anvil status --json` a
 and the text output says `unknown` instead of `0`. A successful empty probe stays a
 numeric `0` with `statusProbe: "ok"`. In portfolio mode each row also carries an additive,
 bounded `ticketRef: { provider, id, key }` copied from the claim registry, or `ticketRef:
-null` with a `ticketRefReason`; the ticket URL is never copied. The field is absent outside
-portfolio mode. A missing `.anvil/claims.json` is a successful empty
+null` with a `ticketRefReason`; a GitHub row also carries `repository` (`owner/repo`, or
+`null` for a bare-number GitHub reference). The ticket URL is never copied. The field is
+absent outside portfolio mode. A missing `.anvil/claims.json` is a successful empty
 registry; a corrupt, unreadable or unsafe registry is a command failure, so a damaged
 registry is never shown as "no claims". The supported `schemaVersion` (1) and every claim's
 required fields are checked (a legacy `agent.sessionId` string is still accepted). `.anvil`
