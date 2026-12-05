@@ -59,7 +59,11 @@ function addWorktree(git: OfficeGitFixture['git'], repo: string, root: string, b
   return worktree
 }
 
-function writeClaim(repo: string, worktree: string, options: { branch?: string; pid?: number } = {}): void {
+function writeClaim(
+  repo: string,
+  worktree: string,
+  options: { branch?: string; pid?: number; ticket?: Record<string, unknown> } = {},
+): void {
   mkdirSync(join(repo, '.anvil'), { recursive: true })
   writeFileSync(
     join(repo, '.anvil', 'claims.json'),
@@ -68,7 +72,7 @@ function writeClaim(repo: string, worktree: string, options: { branch?: string; 
       claims: [
         {
           key: 'local-1',
-          ticket: { provider: 'local', id: '1', key: 'local-1' },
+          ticket: options.ticket ?? { provider: 'local', id: '1', key: 'local-1' },
           branch: options.branch ?? 'feat/local-1',
           baseBranch: 'main',
           baseRef: 'main',
@@ -117,6 +121,8 @@ interface CrewMember {
   statusProbe?: 'ok' | 'unavailable'
   statusReadOk?: boolean
   uncommitted?: number | null
+  ticketRef?: { provider: string; id: string; key: string } | null
+  ticketRefReason?: string | null
 }
 
 function successful(
@@ -485,6 +491,59 @@ describe('portfolio claim membership through crew status', () => {
   })
 })
 
+describe('portfolio ticket references in crew status', () => {
+  test('a portfolio row carries the bounded registry ticket reference without its URL', () => {
+    const { env, git } = isolated()
+    const root = temp('anvil-ticket-ref-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    const worktree = addWorktree(git, repo, root)
+    writeClaim(repo, worktree, {
+      ticket: {
+        provider: 'github',
+        id: '42',
+        key: 'gh-42',
+        url: 'https://user:secret@github.com/tecruz/anvil/issues/42',
+      },
+    })
+
+    const { member } = successful(repo, portfolioEnv(env))
+    assert.deepEqual(member.ticketRef, { provider: 'github', id: '42', key: 'gh-42' })
+    assert.equal(member.ticketRefReason, null)
+    assert.equal('url' in (member.ticketRef ?? {}), false)
+  })
+
+  test('the reference is refused with a reason instead of being emitted partially', () => {
+    const { env, git } = isolated()
+    const root = temp('anvil-ticket-ref-bounds-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    const worktree = addWorktree(git, repo, root)
+    const cases: Array<{ name: string; ticket: Record<string, unknown>; reason: RegExp }> = [
+      {
+        name: 'over the field cap',
+        ticket: { provider: 'local', id: '1', key: 'k'.repeat(201) },
+        reason: /key exceeds 200 characters/,
+      },
+      {
+        name: 'a control character',
+        ticket: { provider: 'local', id: '1', key: 'bad\u0007key' },
+        reason: /key contains a control character/,
+      },
+      {
+        name: 'a blank field',
+        ticket: { provider: 'local', id: '1', key: '   ' },
+        reason: /key is missing or not a non-empty string/,
+      },
+    ]
+
+    for (const entry of cases) {
+      writeClaim(repo, worktree, { ticket: entry.ticket })
+      const { member } = successful(repo, portfolioEnv(env))
+      assert.equal(member.ticketRef, null, entry.name)
+      assert.match(member.ticketRefReason ?? '', entry.reason, entry.name)
+    }
+  })
+})
+
 describe('unmarked crew status', () => {
   test('keeps the existing session reader and emits no portfolio-only fields', () => {
     const { env, git } = isolated()
@@ -503,6 +562,8 @@ describe('unmarked crew status', () => {
     assert.equal('agentSessionReason' in member, false)
     assert.equal('statusReadOk' in member, false)
     assert.equal('statusReason' in member, false)
+    assert.equal('ticketRef' in member, false)
+    assert.equal('ticketRefReason' in member, false)
   })
 
   test('an unmarked run still probes a worktree that portfolio mode would reject', () => {

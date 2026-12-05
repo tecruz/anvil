@@ -683,6 +683,41 @@ function renderVerify(
 // crew status
 // ---------------------------------------------------------------------------
 
+const TICKET_REF_FIELD_MAX = 200
+
+/**
+ * A bounded, credential-free copy of the claim registry's ticket reference.
+ *
+ * Portfolio rows only. Every string is capped and must be free of control characters; a
+ * missing or unbounded field yields `ticketRef: null` plus a reason instead of a partial
+ * reference. The URL is deliberately not copied.
+ */
+function boundedTicketRef(ticket: TicketRef | null | undefined): {
+  ticketRef: { provider: string; id: string; key: string } | null
+  ticketRefReason: string | null
+} {
+  if (ticket === null || typeof ticket !== 'object') {
+    return { ticketRef: null, ticketRefReason: 'the claim registry has no ticket reference' }
+  }
+  const fields = ['provider', 'id', 'key'] as const
+  for (const field of fields) {
+    const value = ticket[field]
+    if (typeof value !== 'string' || value.trim() === '') {
+      return { ticketRef: null, ticketRefReason: `ticket.${field} is missing or not a non-empty string` }
+    }
+    if (value.length > TICKET_REF_FIELD_MAX) {
+      return { ticketRef: null, ticketRefReason: `ticket.${field} exceeds ${String(TICKET_REF_FIELD_MAX)} characters` }
+    }
+    if (/[\u0000-\u001f\u007f]/.test(value)) {
+      return { ticketRef: null, ticketRefReason: `ticket.${field} contains a control character` }
+    }
+  }
+  return {
+    ticketRef: { provider: ticket.provider, id: ticket.id, key: ticket.key },
+    ticketRefReason: null,
+  }
+}
+
 async function crewStatusFlow(
   ctx: CommandContext,
   repoRoot: string,
@@ -775,6 +810,7 @@ async function crewStatusFlow(
         pr: r.status.claim.pr ?? null,
         ...(portfolioRead
           ? {
+              ...boundedTicketRef(r.status.claim.ticket),
               worktreeMembership: r.status.worktreeMembership ?? 'unavailable',
               worktreeMembershipReason: r.status.worktreeMembershipReason ?? null,
               agentSessionStatus: r.sessionStatus,
