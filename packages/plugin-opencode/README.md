@@ -88,7 +88,7 @@ tool stops the CLI and its descendants, including after the leader process has a
 exited. That guarantee is the same on every OS. `anvil_ticket` is not on this path: it
 does not start a process.
 
-On Windows the default is a small helper, compiled once per machine from source embedded
+On Windows the default is a small helper, compiled once per user account from source embedded
 in anvil with the in-box .NET Framework `csc.exe`, cached under
 `%LOCALAPPDATA%\anvil\helpers` (or `<ANVIL_CONFIG_HOME>\helpers` when
 `ANVIL_CONFIG_HOME` is set), and verified against the source hash before every use. The
@@ -100,8 +100,9 @@ If the helper cannot be used — a missing `csc.exe`, an unusable cache, a helpe
 inside a git checkout, or antivirus or SmartScreen blocking the freshly compiled unsigned
 executable — that run falls back to the previous bounded `taskkill /T` and anvil emits a
 one-time warning that names the reason. `taskkill /T` cannot reach descendants after the
-leader has exited. Set `ANVIL_WINDOWS_TREE_KILL=taskkill` to select that fallback
-deliberately; it does not warn.
+leader has exited. Set `ANVIL_WINDOWS_TREE_KILL=taskkill` in the environment OpenCode itself
+runs in to select that fallback deliberately; it does not warn, and the plugin does
+not forward the variable into the agent's shell.
 
 A helper compiled from an elevated process is owned by Administrators. A later
 non-elevated run will refuse it, warn once, and use `taskkill /T` until you delete the

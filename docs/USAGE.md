@@ -1168,7 +1168,7 @@ signal, so this path does not apply to them. `anvil_ticket` only reads a file an
 not start a process.
 
 On POSIX the signal is sent to the process group. On Windows the default is a small
-helper, compiled once per machine from source embedded in anvil with the in-box .NET
+helper, compiled once per user account from source embedded in anvil with the in-box .NET
 Framework `csc.exe`. The compiled helper is cached under `%LOCALAPPDATA%\anvil\helpers`
 (or `<ANVIL_CONFIG_HOME>\helpers` when `ANVIL_CONFIG_HOME` is set), owned by the current
 user, and verified against the source hash before every use. The helper runs the command
@@ -1180,8 +1180,9 @@ If the helper cannot be used — for example `csc.exe` is missing, the cache is 
 the location is inside a git checkout, or antivirus or SmartScreen blocks the freshly
 compiled unsigned executable — that run falls back to the previous bounded `taskkill /T`
 and anvil emits a one-time warning that names the reason. `taskkill /T` cannot reach
-descendants after the leader has exited. Set `ANVIL_WINDOWS_TREE_KILL=taskkill` to select
-that fallback deliberately; it does not warn. The path without a signal, and all
+descendants after the leader has exited. Set `ANVIL_WINDOWS_TREE_KILL=taskkill` in the environment OpenCode itself
+runs in to select that fallback deliberately; it does not warn, and the plugin does
+not forward the variable into the agent's shell. The path without a signal, and all
 non-Windows behaviour, are unchanged.
 
 A helper compiled from an elevated process is owned by Administrators. A later
@@ -1195,7 +1196,7 @@ See [ADR-0031](adr/0031-windows-job-object-shepherd.md).
 | Variable | Effect |
 | --- | --- |
 | `ANVIL_CONFIG_HOME` | Where the global config and caches live. Defaults to `~/.anvil`. On Windows, a set value also moves the cancellation helper cache to `<ANVIL_CONFIG_HOME>\helpers`. |
-| `ANVIL_WINDOWS_TREE_KILL` | On Windows only. Set to `taskkill` to cancel signal-path runs with the bounded `taskkill /T` fallback instead of the job-object helper. That choice is silent. Any other value is ignored and warned about once. Unset means use the helper when it is available. |
+| `ANVIL_WINDOWS_TREE_KILL` | On Windows only. Set to `taskkill` to cancel signal-path runs with the bounded `taskkill /T` fallback instead of the job-object helper. That choice is silent. Any other non-empty value is ignored and warned about once. Unset means use the helper when it is available. |
 | `ANVIL_PLAYBOOKS` | A directory of playbook YAML files, merged over the built-in registry. |
 | `ANVIL_TICKETS_DIR` | Where local tickets live. Defaults to `.anvil/tickets` in the main worktree; a relative value resolves against the main worktree, not the directory the command runs in. Read by `issue`, `claim`, `crew up` and `ship` alike. |
 | `JIRA_EMAIL` | The Atlassian account email the Jira provider authenticates as. Read when a request is made; never written to disk or printed. |
