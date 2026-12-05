@@ -313,6 +313,8 @@ describe('Office layout', () => {
     assert.doesNotMatch(outside, /^main\s*{[^}]*display:\s*grid/m)
     assert.doesNotMatch(outside, /\.office-header\s*{[^}]*padding:\s*0\.35rem 0/)
     assert.doesNotMatch(outside, /\.office-room-nav\s*{[^}]*padding:\s*0\.25rem 0/)
+    assert.doesNotMatch(outside, /\.office-room-nav\s*{[^}]*gap:\s*0\.4rem/)
+    assert.doesNotMatch(outside, /#office-questions-heading,\s*#office-handoff-heading\s*{[^}]*font-size:\s*1\.05rem/)
     assert.doesNotMatch(outside, /\.office-questions,\s*\.office-handoff\s*{[^}]*margin:\s*0\.35rem 0 0\.25rem/)
     assert.doesNotMatch(outside, /\.office-questions-form,\s*\.office-handoff-form\s*{[^}]*padding:\s*0\.35rem 0\.5rem/)
     assert.doesNotMatch(outside, /\.office-question-field,\s*\.office-handoff-field\s*{[^}]*margin:\s*0\.3rem/)
@@ -322,6 +324,10 @@ describe('Office layout', () => {
     )
     assert.doesNotMatch(outside, /\.office-scene\s*{[^}]*margin:\s*0\.35rem 0 1rem/)
     assert.doesNotMatch(outside, /#office-scene-heading\s*{[^}]*font-size:\s*1\.1rem/)
+    assert.doesNotMatch(
+      outside,
+      /\.office-scene-note,\s*#office-scene > \.office-ci-label\s*{[^}]*margin:\s*0\.15rem 0/,
+    )
     assert.doesNotMatch(outside, /#office-scene > \.office-ci-label\s*{[^}]*padding:\s*0\.25rem 0\.5rem/)
     assert.doesNotMatch(outside, /\.office-legend\s*{[^}]*padding:\s*0\.25rem 0\.5rem;\s*margin:\s*0 0 0\.15rem/)
   })
