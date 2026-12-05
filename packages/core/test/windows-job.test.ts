@@ -1,0 +1,1354 @@
+/**
+ * Cross-OS tests for the Windows job-object shepherd.
+ *
+ * The helper itself is Windows-only, but every decision around it -- capability, cache,
+ * quoting, protocol, fallback -- is plain Node code and is tested here on every platform.
+ * The real compiler and the real job object are exercised by the Windows-only tests at the
+ * bottom, which log `ANVIL_JOB_PROBE` and `ANVIL_JOB_COMPILE_MS` for the evidence note.
+ */
+
+import assert from 'node:assert/strict'
+import { type ChildProcess, execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type Server, type Socket } from 'node:net'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { afterEach, beforeEach, describe, test } from 'node:test'
+import { promisify } from 'node:util'
+
+import { runProcess, spawnArgv, systemTaskkillPath, windowsTreeKillMode } from '@anvil/core'
+import { cancellationHooks } from '../src/exec.ts'
+import {
+  decideWindowsTreeKill,
+  ensureWindowsShepherd,
+  isInsideGitCheckout,
+  parseWindowsShepherdCommandLine,
+  parseWindowsShepherdUnavailable,
+  resetWindowsJobStateForTests,
+  systemRootPath,
+  verifyWindowsShepherd,
+  WINDOWS_SHEPHERD_COMPILE_TIMEOUT_MS,
+  WINDOWS_SHEPHERD_EXIT_CODE,
+  WINDOWS_SHEPHERD_MARKER,
+  WINDOWS_SHEPHERD_SOURCE_SHA256,
+  type WindowsShepherdResult,
+  type WindowsShepherdTarget,
+  windowsCommandLine,
+  windowsCscCandidates,
+  windowsHelperDir,
+  windowsQuoteArg,
+  windowsShepherdCommandLine,
+  windowsShepherdMarker,
+  windowsShepherdNames,
+  windowsTargetCommandLine,
+} from '../src/windows-job.ts'
+
+const execFileAsync = promisify(execFile)
+
+const tempDirs: string[] = []
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'anvil-windows-job-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+function clearHooks(): void {
+  delete cancellationHooks.spawn
+  delete cancellationHooks.spawnTaskkill
+  delete cancellationHooks.taskkillDeadlineMs
+  delete cancellationHooks.shepherdDeadlineMs
+  delete cancellationHooks.killProcessGroup
+  delete cancellationHooks.pidIsLive
+  delete cancellationHooks.beforeKill
+  delete cancellationHooks.platform
+  delete cancellationHooks.warn
+  delete cancellationHooks.prepareWindowsShepherd
+  delete cancellationHooks.compileWindowsShepherd
+  delete cancellationHooks.windowsCscPath
+  delete cancellationHooks.checkWindowsHelperDir
+  delete cancellationHooks.applyWindowsHelperDirAcl
+  delete cancellationHooks.windowsEnv
+}
+
+beforeEach(() => {
+  resetWindowsJobStateForTests()
+  clearHooks()
+})
+
+afterEach(() => {
+  clearHooks()
+  resetWindowsJobStateForTests()
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function target(overrides: Partial<WindowsShepherdTarget> = {}): WindowsShepherdTarget {
+  return {
+    file: 'C:\\Program Files\\nodejs\\node.exe',
+    args: ['-e', '1'],
+    isShim: false,
+    resolvedPath: 'C:\\Program Files\\nodejs\\node.exe',
+    ...overrides,
+  }
+}
+
+function abortSignal(): AbortSignal {
+  return new AbortController().signal
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError'
+}
+
+interface FakeChild {
+  child: ChildProcess
+  finish: (code: number, stdout?: string, stderr?: string) => void
+  settle: (code: number | null, signal: NodeJS.Signals | null) => void
+  onKill: (handler: () => void) => void
+}
+
+/** A ChildProcess-shaped object whose output and exit we control, for cross-OS retry tests. */
+function fakeChild(): FakeChild {
+  const emitter = new EventEmitter()
+  const stdout = new PassThrough()
+  const stderr = new PassThrough()
+  let killHandler: (() => void) | undefined
+
+  const child = emitter as unknown as ChildProcess
+  Object.assign(child, {
+    stdout,
+    stderr,
+    stdin: null,
+    pid: 4242,
+    exitCode: null,
+    signalCode: null,
+  })
+  child.kill = (() => {
+    killHandler?.()
+    return true
+  }) as ChildProcess['kill']
+  const mutable = child as unknown as { exitCode: number | null; signalCode: NodeJS.Signals | null }
+  const settle = (code: number | null, signal: NodeJS.Signals | null): void => {
+    mutable.exitCode = code
+    mutable.signalCode = signal
+    emitter.emit('exit', code, signal)
+    emitter.emit('close', code, signal)
+  }
+
+  return {
+    child,
+    settle,
+    finish: (code, out = '', err = '') => {
+      mutable.exitCode = code
+      // Data is delivered directly so it cannot race the close event.
+      if (out !== '') stdout.emit('data', out)
+      if (err !== '') stderr.emit('data', err)
+      emitter.emit('close', code, null)
+    },
+    onKill: (handler) => {
+      killHandler = handler
+    },
+  }
+}
+
+/** Install the cache seams so `ensureWindowsShepherd` never touches a real compiler. */
+function stubCache(options: { checkDir?: boolean; compile?: () => void } = {}): () => number {
+  let compiles = 0
+  cancellationHooks.applyWindowsHelperDirAcl = async () => {}
+  cancellationHooks.windowsCscPath = () => 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
+  cancellationHooks.checkWindowsHelperDir = async () => options.checkDir ?? true
+  cancellationHooks.compileWindowsShepherd = async (request) => {
+    compiles += 1
+    options.compile?.()
+    writeFileSync(request.exePath, `helper-binary-${compiles}`, 'utf8')
+  }
+  return () => compiles
+}
+
+describe('Windows job shepherd: capability decision', () => {
+  test('a verified helper selects the shepherd and builds the libuv command line', async () => {
+    let preparedWith: NodeJS.ProcessEnv | undefined
+    cancellationHooks.windowsEnv = { ANVIL_CONFIG_HOME: 'C:\\Users\\me\\.anvil' }
+    cancellationHooks.prepareWindowsShepherd = async (env) => {
+      preparedWith = env
+      return { ok: true, exePath: 'C:\\helpers\\shepherd.exe' }
+    }
+
+    const plan = await decideWindowsTreeKill(
+      target(),
+      { ComSpec: 'C:\\Windows\\system32\\cmd.exe' },
+      undefined,
+      abortSignal(),
+    )
+
+    assert.equal(plan.mode, 'shepherd')
+    assert.equal(plan.exePath, 'C:\\helpers\\shepherd.exe')
+    assert.match(plan.nonce ?? '', /^[0-9a-f]{32}$/)
+    assert.equal(plan.applicationPath, 'C:\\Program Files\\nodejs\\node.exe')
+    assert.equal(plan.targetCommandLine, '"C:\\Program Files\\nodejs\\node.exe" -e 1')
+    assert.deepEqual(preparedWith, { ANVIL_CONFIG_HOME: 'C:\\Users\\me\\.anvil' })
+    assert.deepEqual(windowsTreeKillMode(), { mode: 'shepherd', reason: null })
+  })
+
+  test('missing csc.exe falls back with csc-missing and warns once', async () => {
+    const warnings: string[] = []
+    const root = tempDir()
+    cancellationHooks.warn = (message) => warnings.push(message)
+    cancellationHooks.windowsEnv = { ANVIL_CONFIG_HOME: root }
+    cancellationHooks.applyWindowsHelperDirAcl = async () => {}
+    cancellationHooks.windowsCscPath = () => null
+
+    const first = await decideWindowsTreeKill(target(), {}, undefined, abortSignal())
+    const second = await decideWindowsTreeKill(target(), {}, undefined, abortSignal())
+
+    assert.equal(first.mode, 'taskkill')
+    assert.equal(first.reason, 'csc-missing')
+    assert.equal(second.reason, 'csc-missing')
+    assert.equal(warnings.length, 1, 'the same fallback reason must warn only once per process')
+    assert.match(warnings[0] ?? '', /csc-missing/)
+    assert.match(warnings[0] ?? '', /taskkill/)
+  })
+
+  test('a denied compiler falls back as compile-failed', async () => {
+    const warnings: string[] = []
+    const root = tempDir()
+    cancellationHooks.warn = (message) => warnings.push(message)
+    cancellationHooks.windowsEnv = { ANVIL_CONFIG_HOME: root }
+    cancellationHooks.applyWindowsHelperDirAcl = async () => {}
+    cancellationHooks.windowsCscPath = () => 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
+    cancellationHooks.compileWindowsShepherd = async () => {
+      throw Object.assign(new Error('access denied'), { code: 'EACCES' })
+    }
+
+    const plan = await decideWindowsTreeKill(target(), {}, undefined, abortSignal())
+    assert.equal(plan.mode, 'taskkill')
+    assert.equal(plan.reason, 'compile-failed')
+    assert.equal(warnings.length, 1)
+  })
+
+  test('a compile that overruns its budget falls back as compile-timeout', async () => {
+    const root = tempDir()
+    cancellationHooks.warn = () => {}
+    cancellationHooks.windowsEnv = { ANVIL_CONFIG_HOME: root }
+    cancellationHooks.applyWindowsHelperDirAcl = async () => {}
+    cancellationHooks.windowsCscPath = () => 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
+    cancellationHooks.compileWindowsShepherd = async () => {
+      throw Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' })
+    }
+
+    const plan = await decideWindowsTreeKill(target(), {}, undefined, abortSignal())
+    assert.equal(plan.mode, 'taskkill')
+    assert.equal(plan.reason, 'compile-timeout')
+  })
+
+  test('an unusable cache plus a failed recompile falls back with the compile reason', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    const compiles = stubCache()
+    const first = await ensureWindowsShepherd(env)
+    assert.equal(first.ok, true)
+    const firstExe = first.exePath
+    assert.ok(firstExe !== undefined)
+    writeFileSync(firstExe, 'corrupted', 'utf8')
+    cancellationHooks.compileWindowsShepherd = async () => {
+      throw Object.assign(new Error('denied'), { code: 'EACCES' })
+    }
+    resetWindowsJobStateForTests()
+
+    const second = await ensureWindowsShepherd(env)
+    assert.equal(second.ok, false)
+    assert.equal(second.reason, 'compile-failed')
+    assert.equal(compiles(), 1, 'the first, successful compile happened once')
+  })
+
+  test('an unusable helper directory is reported, never used', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    stubCache()
+    cancellationHooks.checkWindowsHelperDir = async () => false
+
+    const result = await ensureWindowsShepherd(env)
+    assert.equal(result.ok, false)
+    assert.equal(result.reason, 'helper-dir-not-private')
+  })
+
+  test('a directory that cannot be locked down is reported, never used', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    stubCache()
+    cancellationHooks.applyWindowsHelperDirAcl = async () => {
+      throw new Error('icacls denied')
+    }
+
+    const result = await ensureWindowsShepherd(env)
+    assert.deepEqual(result, { ok: false, reason: 'helper-dir-not-private' })
+  })
+
+  test('a helper directory inside a git checkout is refused before it is created', async () => {
+    const root = tempDir()
+    mkdirSync(join(root, '.git'))
+    const env = { ANVIL_CONFIG_HOME: root }
+
+    const result = await ensureWindowsShepherd(env)
+    assert.deepEqual(result, { ok: false, reason: 'helper-dir-in-checkout' })
+    assert.equal(existsSync(join(root, 'helpers')), false, 'nothing may be created inside the checkout')
+  })
+
+  test('an invalid LOCALAPPDATA falls back instead of writing anywhere', async () => {
+    const result = await ensureWindowsShepherd({})
+    assert.deepEqual(result, { ok: false, reason: 'localappdata-invalid' })
+  })
+
+  test('an application path that cannot be made absolute falls back with the named reason', async () => {
+    const warnings: string[] = []
+    let prepared = false
+    cancellationHooks.warn = (message) => warnings.push(message)
+    cancellationHooks.prepareWindowsShepherd = async () => {
+      prepared = true
+      return { ok: true, exePath: 'C:\\helpers\\shepherd.exe' }
+    }
+
+    const missing = await decideWindowsTreeKill(
+      target({ file: 'node.exe', resolvedPath: 'node.exe' }),
+      { PATH: '' },
+      undefined,
+      abortSignal(),
+    )
+    assert.equal(missing.mode, 'taskkill')
+    assert.equal(missing.reason, 'app-path-not-absolute')
+
+    const quoted = await decideWindowsTreeKill(
+      target({ file: 'C:\\bad"path\\node.exe', resolvedPath: 'C:\\bad"path\\node.exe' }),
+      {},
+      undefined,
+      abortSignal(),
+    )
+    assert.equal(quoted.mode, 'taskkill')
+    assert.equal(quoted.reason, 'app-path-contains-quote')
+
+    assert.equal(prepared, false, 'an unusable application path must not compile the helper')
+    assert.equal(warnings.length, 2, 'each distinct reason warns once')
+  })
+
+  test('every helper-preparation failure reason falls back and warns once per reason', async () => {
+    const reasons = [
+      'helper-verify-failed',
+      'compile-failed',
+      'compile-timeout',
+      'csc-missing',
+      'helper-dir-in-checkout',
+      'helper-dir-not-private',
+      'helper-dir-create-failed',
+      'localappdata-invalid',
+      'job-assign-failed',
+      'job-create-failed',
+    ]
+    const warnings: string[] = []
+    let reason = ''
+    cancellationHooks.warn = (message) => warnings.push(message)
+    cancellationHooks.prepareWindowsShepherd = async () => ({ ok: false, reason })
+
+    for (const candidate of reasons) {
+      reason = candidate
+      const first = await decideWindowsTreeKill(target(), {}, undefined, abortSignal())
+      const second = await decideWindowsTreeKill(target(), {}, undefined, abortSignal())
+      assert.equal(first.mode, 'taskkill', candidate)
+      assert.equal(first.reason, candidate)
+      assert.equal(second.reason, candidate)
+    }
+    assert.equal(warnings.length, reasons.length, 'one warning per reason, never per run')
+    for (const candidate of reasons) {
+      assert.ok(
+        warnings.some((message) => message.includes(candidate)),
+        `the warning should name ${candidate}`,
+      )
+    }
+  })
+
+  test('a helper directory that cannot be created falls back instead of using another path', async () => {
+    const root = tempDir()
+    const notADirectory = join(root, 'not-a-directory')
+    writeFileSync(notADirectory, 'x', 'utf8')
+    cancellationHooks.warn = () => {}
+
+    const result = await ensureWindowsShepherd({ ANVIL_CONFIG_HOME: notADirectory })
+    assert.deepEqual(result, { ok: false, reason: 'helper-dir-create-failed' })
+  })
+})
+
+describe('Windows job shepherd: kill switch and warning policy', () => {
+  test('ANVIL_WINDOWS_TREE_KILL=taskkill selects the fallback with no warning', async () => {
+    const warnings: string[] = []
+    let prepared = false
+    cancellationHooks.warn = (message) => warnings.push(message)
+    cancellationHooks.windowsEnv = { ANVIL_WINDOWS_TREE_KILL: 'taskkill' }
+    cancellationHooks.prepareWindowsShepherd = async () => {
+      prepared = true
+      return { ok: true, exePath: 'C:\\helpers\\shepherd.exe' }
+    }
+
+    const plan = await decideWindowsTreeKill(target(), {}, undefined, abortSignal())
+    assert.equal(plan.mode, 'taskkill')
+    assert.equal(plan.reason, 'kill-switch')
+    assert.equal(prepared, false, 'the kill switch must not even prepare the helper')
+    assert.deepEqual(warnings, [])
+    assert.deepEqual(windowsTreeKillMode(), { mode: 'taskkill', reason: 'kill-switch' })
+  })
+
+  test('an unknown kill-switch value warns once and keeps the default path', async () => {
+    const warnings: string[] = []
+    cancellationHooks.warn = (message) => warnings.push(message)
+    cancellationHooks.windowsEnv = { ANVIL_WINDOWS_TREE_KILL: 'TASKKILL' }
+    cancellationHooks.prepareWindowsShepherd = async () => ({ ok: true, exePath: 'C:\\helpers\\shepherd.exe' })
+
+    const first = await decideWindowsTreeKill(target(), {}, undefined, abortSignal())
+    const second = await decideWindowsTreeKill(target(), {}, undefined, abortSignal())
+
+    assert.equal(first.mode, 'shepherd')
+    assert.equal(second.mode, 'shepherd')
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0] ?? '', /not a recognised value/)
+  })
+
+  test('the no-signal path is unchanged under every kill-switch setting', async () => {
+    const warnings: string[] = []
+    let helperCalls = 0
+    cancellationHooks.platform = 'win32'
+    cancellationHooks.windowsEnv = { ANVIL_WINDOWS_TREE_KILL: 'taskkill' }
+    cancellationHooks.warn = (message) => warnings.push(message)
+    cancellationHooks.prepareWindowsShepherd = async () => {
+      helperCalls += 1
+      return { ok: true, exePath: 'C:\\helpers\\shepherd.exe' }
+    }
+    cancellationHooks.compileWindowsShepherd = async () => {
+      helperCalls += 1
+    }
+    cancellationHooks.windowsCscPath = () => {
+      helperCalls += 1
+      return null
+    }
+    cancellationHooks.checkWindowsHelperDir = async () => {
+      helperCalls += 1
+      return true
+    }
+    cancellationHooks.applyWindowsHelperDirAcl = async () => {
+      helperCalls += 1
+    }
+
+    const result = await runProcess(process.execPath, ['-e', 'process.stdout.write("no-signal")'])
+    assert.deepEqual(result, { stdout: 'no-signal', stderr: '', exitCode: 0 })
+    assert.deepEqual(warnings, [], 'the no-signal path must not consult the Windows decision at all')
+    assert.equal(helperCalls, 0, 'the no-signal path must not prepare the helper')
+    assert.deepEqual(windowsTreeKillMode(), { mode: 'taskkill', reason: 'undecided' })
+  })
+
+  test('the non-Windows signal path never consults the Windows helper', async () => {
+    const warnings: string[] = []
+    let helperCalls = 0
+    cancellationHooks.platform = 'linux'
+    cancellationHooks.windowsEnv = { ANVIL_WINDOWS_TREE_KILL: 'taskkill' }
+    cancellationHooks.warn = (message) => warnings.push(message)
+    cancellationHooks.prepareWindowsShepherd = async () => {
+      helperCalls += 1
+      return { ok: true, exePath: 'C:\\helpers\\shepherd.exe' }
+    }
+    cancellationHooks.compileWindowsShepherd = async () => {
+      helperCalls += 1
+    }
+    cancellationHooks.windowsCscPath = () => {
+      helperCalls += 1
+      return null
+    }
+    cancellationHooks.checkWindowsHelperDir = async () => {
+      helperCalls += 1
+      return true
+    }
+    cancellationHooks.applyWindowsHelperDirAcl = async () => {
+      helperCalls += 1
+    }
+
+    const result = await runProcess(process.execPath, ['-e', 'process.stdout.write("signal")'], {
+      signal: abortSignal(),
+    })
+    assert.deepEqual(result, { stdout: 'signal', stderr: '', exitCode: 0 })
+    assert.deepEqual(warnings, [])
+    assert.equal(helperCalls, 0, 'the non-Windows signal path must not prepare the helper')
+    assert.deepEqual(windowsTreeKillMode(), { mode: 'taskkill', reason: 'undecided' })
+  })
+})
+
+describe('Windows job shepherd: command-line construction', () => {
+  test('quote_cmd_arg matches libuv exactly', () => {
+    assert.equal(windowsQuoteArg(''), '""')
+    assert.equal(windowsQuoteArg('plain'), 'plain')
+    assert.equal(windowsQuoteArg('a b'), '"a b"')
+    assert.equal(windowsQuoteArg('hello"world'), '"hello\\"world"')
+    assert.equal(windowsQuoteArg('hello""world'), '"hello\\"\\"world"')
+    assert.equal(windowsQuoteArg('hello\\world'), 'hello\\world')
+    assert.equal(windowsQuoteArg('hello\\\\world'), 'hello\\\\world')
+    assert.equal(windowsQuoteArg('hello\\"world'), '"hello\\\\\\"world"')
+    assert.equal(windowsQuoteArg('hello\\\\"world'), '"hello\\\\\\\\\\"world"')
+    assert.equal(windowsQuoteArg('hello world\\'), '"hello world\\\\"')
+  })
+
+  test('a non-shim command line is quote(file) plus each quoted argument', () => {
+    assert.equal(
+      windowsCommandLine('C:\\Program Files\\nodejs\\node.exe', ['-e', 'a b', 'x"y']),
+      '"C:\\Program Files\\nodejs\\node.exe" -e "a b" "x\\"y"',
+    )
+  })
+
+  test('a shim reproduces [ComSpec, ...spawnArgs].join(" ")', () => {
+    const dir = tempDir()
+    const shim = join(dir, 'tool.cmd')
+    writeFileSync(shim, '@echo off\n', 'utf8')
+    const env = { ComSpec: 'C:\\Windows\\system32\\cmd.exe', PATHEXT: '.CMD' }
+    const argv = spawnArgv(shim, ['run', 'a b'], { platform: 'win32', env })
+    assert.equal(argv.resolved.isShim, true)
+    assert.equal(
+      windowsTargetCommandLine({
+        file: argv.file,
+        args: argv.args,
+        isShim: true,
+        resolvedPath: argv.resolved.path,
+      }),
+      [argv.file, ...argv.args].join(' '),
+    )
+  })
+
+  test('the cmd-shim metacharacter refusal still runs before quoting', () => {
+    const dir = tempDir()
+    const shim = join(dir, 'tool.cmd')
+    writeFileSync(shim, '@echo off\n', 'utf8')
+    const env = { ComSpec: 'C:\\Windows\\system32\\cmd.exe', PATHEXT: '.CMD' }
+    assert.throws(() => spawnArgv(shim, ['a&b'], { platform: 'win32', env }), /would interpret/)
+  })
+
+  test('a bare ComSpec is resolved off PATH and retained with the same spelling', async () => {
+    const dir = tempDir()
+    const cmd = join(dir, 'cmd.exe')
+    writeFileSync(cmd, 'binary', 'utf8')
+    cancellationHooks.prepareWindowsShepherd = async () => ({ ok: true, exePath: 'C:\\helpers\\shepherd.exe' })
+    const plan = await decideWindowsTreeKill(
+      target({
+        file: 'cmd.exe',
+        args: ['/d', '/c', '"C:\\Program Files\\tool.cmd" run'],
+        isShim: true,
+        resolvedPath: 'C:\\Program Files\\tool.cmd',
+      }),
+      { PATH: dir, PATHEXT: '.EXE', ComSpec: 'cmd.exe' },
+      undefined,
+      abortSignal(),
+    )
+    assert.equal(plan.mode, 'shepherd')
+    assert.equal(plan.applicationPath, cmd)
+    assert.equal(plan.targetCommandLine, 'cmd.exe /d /c "C:\\Program Files\\tool.cmd" run')
+  })
+})
+
+describe('Windows job shepherd: cache and integrity', () => {
+  test('the source hash names both cache files', () => {
+    const names = windowsShepherdNames()
+    assert.match(names.exe, /^anvil-shepherd-[0-9a-f]{32}\.exe$/)
+    assert.match(names.sidecar, /^anvil-shepherd-[0-9a-f]{32}\.json$/)
+    assert.ok(names.exe.includes(WINDOWS_SHEPHERD_SOURCE_SHA256.slice(0, 32)))
+  })
+
+  test('verification accepts a matching pair and rejects every kind of corruption', () => {
+    const dir = tempDir()
+    const exe = join(dir, 'helper.exe')
+    const sidecar = join(dir, 'helper.json')
+    const bytes = Buffer.from('helper-binary', 'utf8')
+    writeFileSync(exe, bytes)
+    const exeSha = createHash('sha256').update(bytes).digest('hex')
+    const writeSidecar = (overrides: Record<string, unknown> = {}): void => {
+      writeFileSync(
+        sidecar,
+        JSON.stringify({ schema: 1, sourceSha256: WINDOWS_SHEPHERD_SOURCE_SHA256, exeSha256: exeSha, ...overrides }),
+        'utf8',
+      )
+    }
+
+    writeSidecar()
+    assert.deepEqual(verifyWindowsShepherd(exe, sidecar), { ok: true })
+
+    writeFileSync(exe, 'tampered')
+    assert.deepEqual(verifyWindowsShepherd(exe, sidecar), { ok: false, reason: 'exe-sha' })
+
+    writeFileSync(exe, bytes)
+    writeSidecar({ sourceSha256: '0'.repeat(64) })
+    assert.deepEqual(verifyWindowsShepherd(exe, sidecar), { ok: false, reason: 'source' })
+
+    writeSidecar({ schema: 2 })
+    assert.deepEqual(verifyWindowsShepherd(exe, sidecar), { ok: false, reason: 'schema' })
+
+    writeSidecar({ exeSha256: 'not-a-hash' })
+    assert.deepEqual(verifyWindowsShepherd(exe, sidecar), { ok: false, reason: 'sidecar' })
+
+    rmSync(sidecar)
+    assert.deepEqual(verifyWindowsShepherd(exe, sidecar), { ok: false, reason: 'missing' })
+  })
+
+  test('the cache is verified before every use, and corruption recompiles', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    const compiles = stubCache()
+    const location = windowsHelperDir(env)
+    assert.equal(location.ok, true)
+    const dir = location.ok ? location.dir : ''
+
+    const first = await ensureWindowsShepherd(env)
+    assert.equal(first.ok, true)
+    const firstExe = first.exePath
+    assert.ok(firstExe !== undefined)
+    assert.equal(compiles(), 1)
+    assert.equal(existsSync(dir), true)
+    assert.equal(existsSync(firstExe.replace(/\.exe$/, '.json')), true)
+
+    resetWindowsJobStateForTests()
+    const second = await ensureWindowsShepherd(env)
+    assert.equal(second.ok, true)
+    assert.equal(compiles(), 1, 'a verified cache is reused, not recompiled')
+
+    writeFileSync(firstExe, 'corrupted', 'utf8')
+    resetWindowsJobStateForTests()
+    const third = await ensureWindowsShepherd(env)
+    assert.equal(third.ok, true)
+    assert.equal(compiles(), 2, 'a mismatched executable is recompiled')
+  })
+
+  test('a sidecar schema or source mismatch recompiles instead of trusting the cache', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    const compiles = stubCache()
+
+    const first = await ensureWindowsShepherd(env)
+    assert.equal(first.ok, true)
+    const exe = first.exePath
+    assert.ok(exe !== undefined)
+    const sidecar = exe.replace(/\.exe$/, '.json')
+    const exeSha = createHash('sha256').update(readFileSync(exe)).digest('hex')
+
+    writeFileSync(
+      sidecar,
+      JSON.stringify({ schema: 2, sourceSha256: WINDOWS_SHEPHERD_SOURCE_SHA256, exeSha256: exeSha }),
+    )
+    resetWindowsJobStateForTests()
+    const second = await ensureWindowsShepherd(env)
+    assert.equal(second.ok, true)
+    assert.equal(compiles(), 2, 'a schema mismatch is recompiled')
+
+    const replacedExeSha = createHash('sha256').update(readFileSync(exe)).digest('hex')
+    writeFileSync(sidecar, JSON.stringify({ schema: 1, sourceSha256: '0'.repeat(64), exeSha256: replacedExeSha }))
+    resetWindowsJobStateForTests()
+    const third = await ensureWindowsShepherd(env)
+    assert.equal(third.ok, true)
+    assert.equal(compiles(), 3, 'a source-hash mismatch is recompiled')
+  })
+
+  test('concurrent preparation compiles the helper once', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    const compiles = stubCache()
+    const [a, b] = await Promise.all([ensureWindowsShepherd(env), ensureWindowsShepherd(env)])
+    assert.equal(a.ok, true)
+    assert.equal(b.ok, true)
+    assert.equal(compiles(), 1)
+  })
+
+  test('temporary compile files are unique per attempt and cleaned up', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    stubCache()
+    const sources: string[] = []
+    cancellationHooks.compileWindowsShepherd = async (request) => {
+      sources.push(request.sourcePath)
+      throw Object.assign(new Error('denied'), { code: 'EACCES' })
+    }
+
+    await ensureWindowsShepherd(env)
+    resetWindowsJobStateForTests()
+    await ensureWindowsShepherd(env)
+
+    assert.equal(sources.length, 2)
+    assert.notEqual(sources[0], sources[1])
+    for (const source of sources) {
+      assert.match(basename(source), /^\.anvil-shepherd-src-/)
+      assert.equal(existsSync(source), false, 'the temporary source must be removed on failure')
+    }
+  })
+
+  test('the compile request carries the 30 second budget', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    let timeoutMs: number | undefined
+    cancellationHooks.applyWindowsHelperDirAcl = async () => {}
+    cancellationHooks.windowsCscPath = () => 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
+    cancellationHooks.checkWindowsHelperDir = async () => true
+    cancellationHooks.compileWindowsShepherd = async (request) => {
+      timeoutMs = request.timeoutMs
+      writeFileSync(request.exePath, 'binary', 'utf8')
+    }
+
+    const result = await ensureWindowsShepherd(env)
+    assert.equal(result.ok, true)
+    assert.equal(timeoutMs, WINDOWS_SHEPHERD_COMPILE_TIMEOUT_MS)
+    assert.equal(WINDOWS_SHEPHERD_COMPILE_TIMEOUT_MS, 30_000)
+  })
+
+  test('LOCALAPPDATA and ANVIL_CONFIG_HOME resolve to the documented directories', () => {
+    assert.deepEqual(windowsHelperDir({ LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' }), {
+      ok: true,
+      dir: 'C:\\Users\\me\\AppData\\Local\\anvil\\helpers',
+    })
+    assert.deepEqual(windowsHelperDir({ LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local\\' }), {
+      ok: true,
+      dir: 'C:\\Users\\me\\AppData\\Local\\anvil\\helpers',
+    })
+    const configHome = join(tempDir(), 'cfg')
+    assert.deepEqual(windowsHelperDir({ ANVIL_CONFIG_HOME: configHome }), {
+      ok: true,
+      dir: join(configHome, 'helpers'),
+    })
+    assert.deepEqual(windowsHelperDir({}), { ok: false, reason: 'localappdata-invalid' })
+  })
+
+  test('isInsideGitCheckout walks ancestors and tolerates a .git file', () => {
+    const root = tempDir()
+    const nested = join(root, 'a', 'b')
+    mkdirSync(nested, { recursive: true })
+    assert.equal(isInsideGitCheckout(nested), false)
+    writeFileSync(join(root, '.git'), 'gitdir: elsewhere\n', 'utf8')
+    assert.equal(isInsideGitCheckout(nested), true)
+    assert.equal(isInsideGitCheckout(root), true)
+  })
+
+  test('SystemRoot resolution is shared with taskkill and prefers the 64-bit compiler', () => {
+    assert.equal(systemRootPath({ SystemRoot: 'D:\\Windows\\' }), 'D:\\Windows')
+    assert.equal(systemRootPath({ windir: 'E:\\Win' }), 'E:\\Win')
+    assert.equal(systemRootPath({ SystemRoot: 'relative' }), 'C:\\Windows')
+    assert.deepEqual(windowsCscCandidates({ SystemRoot: 'D:\\Windows' }), [
+      'D:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
+      'D:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe',
+    ])
+  })
+})
+
+describe('Windows job shepherd: protocol', () => {
+  test('the marker is the reserved shape and carries the nonce', () => {
+    assert.equal(
+      windowsShepherdMarker('0123456789abcdef0123456789abcdef', 'job-assign', 5),
+      `${WINDOWS_SHEPHERD_MARKER} 0123456789abcdef0123456789abcdef job-assign 5`,
+    )
+    assert.ok(WINDOWS_SHEPHERD_EXIT_CODE > 0)
+    assert.ok(WINDOWS_SHEPHERD_EXIT_CODE <= 0x7fffffff)
+  })
+
+  test('only a reserved exit code, empty stdout and this run nonce is a failure', () => {
+    const nonce = '0123456789abcdef0123456789abcdef'
+    const marker = `${windowsShepherdMarker(nonce, 'job-assign', 5)}\n`
+    assert.deepEqual(
+      parseWindowsShepherdUnavailable({ stdout: '', stderr: marker, exitCode: WINDOWS_SHEPHERD_EXIT_CODE }, nonce),
+      { reason: 'job-assign', error: '5' },
+    )
+    assert.equal(
+      parseWindowsShepherdUnavailable({ stdout: '', stderr: marker, exitCode: 5 }, nonce),
+      null,
+      'an ordinary exit code is never a shepherd failure',
+    )
+    assert.equal(
+      parseWindowsShepherdUnavailable(
+        { stdout: 'output', stderr: marker, exitCode: WINDOWS_SHEPHERD_EXIT_CODE },
+        nonce,
+      ),
+      null,
+      'a target that wrote stdout was not stopped before it ran',
+    )
+    assert.equal(
+      parseWindowsShepherdUnavailable(
+        {
+          stdout: '',
+          stderr: `${windowsShepherdMarker('f'.repeat(32), 'job-assign', 5)}\n`,
+          exitCode: WINDOWS_SHEPHERD_EXIT_CODE,
+        },
+        nonce,
+      ),
+      null,
+      'a marker for another run must not be accepted',
+    )
+    assert.equal(
+      parseWindowsShepherdUnavailable(
+        { stdout: '', stderr: `${marker}second line\n`, exitCode: WINDOWS_SHEPHERD_EXIT_CODE },
+        nonce,
+      )?.reason,
+      'job-assign',
+      'the marker is the first line even when more lines follow',
+    )
+    assert.equal(
+      parseWindowsShepherdUnavailable(
+        { stdout: '', stderr: `not the marker\n${marker}`, exitCode: WINDOWS_SHEPHERD_EXIT_CODE },
+        nonce,
+      ),
+      null,
+      'a marker that is not the first line is not a shepherd failure',
+    )
+    assert.equal(
+      parseWindowsShepherdUnavailable({ stdout: '', stderr: '', exitCode: WINDOWS_SHEPHERD_EXIT_CODE }, nonce),
+      null,
+      'the reserved code without the marker is an ordinary target result',
+    )
+    assert.equal(
+      parseWindowsShepherdUnavailable(
+        { stdout: '', stderr: 'nothing here\n', exitCode: WINDOWS_SHEPHERD_EXIT_CODE },
+        nonce,
+      ),
+      null,
+      'ordinary stderr with the reserved code is an ordinary target result',
+    )
+  })
+
+  test('a target that genuinely exits with the reserved code is reported unchanged', async () => {
+    let calls = 0
+    cancellationHooks.platform = 'win32'
+    cancellationHooks.prepareWindowsShepherd = async () => ({ ok: true, exePath: 'C:\\helpers\\shepherd.exe' })
+    cancellationHooks.spawn = () => {
+      calls += 1
+      const fake = fakeChild()
+      setImmediate(() => fake.finish(WINDOWS_SHEPHERD_EXIT_CODE, '', 'ordinary failure\n'))
+      return fake.child
+    }
+
+    const result = await runProcess(process.execPath, ['-e', '1'], { signal: abortSignal() })
+    assert.equal(result.exitCode, WINDOWS_SHEPHERD_EXIT_CODE)
+    assert.equal(result.stderr, 'ordinary failure\n')
+    assert.equal(calls, 1, 'without the nonce marker there is no retry')
+  })
+
+  test('an unambiguous shepherd failure retries taskkill exactly once', async () => {
+    const warnings: string[] = []
+    let calls = 0
+    cancellationHooks.platform = 'win32'
+    cancellationHooks.warn = (message) => warnings.push(message)
+    cancellationHooks.prepareWindowsShepherd = async () => ({ ok: true, exePath: 'C:\\helpers\\shepherd.exe' })
+    cancellationHooks.spawn = (_file, args) => {
+      calls += 1
+      const fake = fakeChild()
+      if (calls === 1) {
+        const nonce = String(args[0])
+        setImmediate(() =>
+          fake.finish(WINDOWS_SHEPHERD_EXIT_CODE, '', `${windowsShepherdMarker(nonce, 'job-assign', 5)}\n`),
+        )
+      } else {
+        setImmediate(() => fake.finish(0, 'retried', ''))
+      }
+      return fake.child
+    }
+
+    const result = await runProcess(process.execPath, ['-e', '1'], { signal: abortSignal() })
+    assert.deepEqual(result, { stdout: 'retried', stderr: '', exitCode: 0 })
+    assert.equal(calls, 2, 'the fallback runs once, never in a loop')
+    assert.deepEqual(windowsTreeKillMode(), { mode: 'taskkill', reason: 'job-assign' })
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0] ?? '', /job-assign/)
+  })
+
+  test('a helper that cannot be launched falls back before running the target', async () => {
+    const warnings: string[] = []
+    let calls = 0
+    cancellationHooks.platform = 'win32'
+    cancellationHooks.warn = (message) => warnings.push(message)
+    cancellationHooks.prepareWindowsShepherd = async () => ({ ok: true, exePath: 'C:\\helpers\\shepherd.exe' })
+    cancellationHooks.spawn = () => {
+      calls += 1
+      if (calls === 1) throw Object.assign(new Error('spawn EACCES'), { code: 'EACCES' })
+      const fake = fakeChild()
+      setImmediate(() => fake.finish(0, 'fallback', ''))
+      return fake.child
+    }
+
+    const result = await runProcess(process.execPath, ['-e', '1'], { signal: abortSignal() })
+    assert.deepEqual(result, { stdout: 'fallback', stderr: '', exitCode: 0 })
+    assert.equal(calls, 2)
+    assert.deepEqual(windowsTreeKillMode(), { mode: 'taskkill', reason: 'helper-spawn-eacces' })
+    assert.equal(warnings.length, 1)
+  })
+
+  test('abort uses the mechanism chosen at spawn time and never retries', async () => {
+    let spawns = 0
+    let taskkills = 0
+    let shepherdKilled = 0
+    cancellationHooks.platform = 'win32'
+    cancellationHooks.prepareWindowsShepherd = async () => ({ ok: true, exePath: 'C:\\helpers\\shepherd.exe' })
+    cancellationHooks.spawnTaskkill = () => {
+      taskkills += 1
+      throw new Error('taskkill must not be used for a shepherd-mode abort')
+    }
+    let spawned: FakeChild | undefined
+    cancellationHooks.spawn = () => {
+      spawns += 1
+      const fake = fakeChild()
+      fake.onKill(() => {
+        shepherdKilled += 1
+        setImmediate(() => fake.settle(1, null))
+      })
+      spawned = fake
+      return fake.child
+    }
+
+    const controller = new AbortController()
+    const run = runProcess(process.execPath, ['-e', '1'], { signal: controller.signal })
+    while (spawns === 0) await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(windowsTreeKillMode().mode, 'shepherd')
+    controller.abort()
+
+    await assert.rejects(run, isAbortError)
+    assert.equal(spawns, 1)
+    assert.equal(shepherdKilled, 1)
+    assert.equal(taskkills, 0)
+    assert.ok(spawned !== undefined)
+  })
+
+  test('aborting during helper preparation throws and spawns nothing', async () => {
+    let spawns = 0
+    let resolvePrepare: ((value: WindowsShepherdResult) => void) | undefined
+    cancellationHooks.platform = 'win32'
+    cancellationHooks.prepareWindowsShepherd = () =>
+      new Promise<WindowsShepherdResult>((resolve) => {
+        resolvePrepare = resolve
+      })
+    cancellationHooks.spawn = () => {
+      spawns += 1
+      return fakeChild().child
+    }
+
+    const controller = new AbortController()
+    const run = runProcess(process.execPath, ['-e', '1'], { signal: controller.signal })
+    while (resolvePrepare === undefined) await new Promise((resolve) => setImmediate(resolve))
+    controller.abort()
+
+    await assert.rejects(run, isAbortError)
+    assert.equal(spawns, 0, 'a cancelled preparation must not create a process')
+    // Settle the pending preparation so the test leaves nothing behind.
+    resolvePrepare?.({ ok: false, reason: 'aborted' })
+  })
+})
+
+describe('Windows job shepherd: command-line parser', () => {
+  test('round-trips the raw line Node passes to the shepherd byte-for-byte', () => {
+    const nonce = '0123456789abcdef0123456789abcdef'
+    const app = 'C:\\Program Files\\nodejs\\node.exe'
+    const targetLines = [
+      '"C:\\Program Files\\nodejs\\node.exe" -e "a b"',
+      '"C:\\Program Files\\nodejs\\node.exe" -e "" "trailing\\\\" "x\\"y"',
+      'cmd.exe /d /c "C:\\Program Files\\tool.cmd" run "a b"',
+      '"C:\\Program Files\\nodejs\\node.exe" c:\\path\\to\\node.exe --eval "require(\'c:\\\\path\\\\to\\\\test.js\')"',
+    ]
+    for (const targetLine of targetLines) {
+      const raw = windowsShepherdCommandLine('C:\\helpers\\shepherd.exe', nonce, app, targetLine)
+      assert.deepEqual(parseWindowsShepherdCommandLine(raw), {
+        nonce,
+        applicationPath: app,
+        targetCommandLine: targetLine,
+      })
+      // The remainder is not re-quoted or normalised: it is the exact bytes after the
+      // application path and its single separating space.
+      assert.equal(parseWindowsShepherdCommandLine(raw)?.targetCommandLine, targetLine)
+    }
+  })
+
+  test('round-trips a full quoted command line built the way libuv builds one', () => {
+    const nonce = 'f'.repeat(32)
+    const application = 'C:\\Program Files\\nodejs\\node.exe'
+    const targetLine = windowsCommandLine(application, ['', 'a b', 'x"y', 'trail\\'])
+    const raw = windowsShepherdCommandLine('C:\\helpers\\shepherd.exe', nonce, application, targetLine)
+    assert.deepEqual(parseWindowsShepherdCommandLine(raw), {
+      nonce,
+      applicationPath: application,
+      targetCommandLine: targetLine,
+    })
+  })
+
+  test('rejects a line that is missing the nonce or application path', () => {
+    assert.equal(parseWindowsShepherdCommandLine(''), null)
+    assert.equal(parseWindowsShepherdCommandLine('"C:\\helpers\\shepherd.exe"'), null)
+    assert.equal(parseWindowsShepherdCommandLine('"C:\\helpers\\shepherd.exe" nonce app.exe x'), null)
+  })
+})
+
+interface LoopbackForJob {
+  port: number
+  ready: Promise<Socket>
+  closed: Promise<void>
+  close: () => void
+}
+
+/** A loopback listener whose client connection is the readiness signal. */
+async function loopbackForJob(): Promise<LoopbackForJob> {
+  const sockets: Socket[] = []
+  let resolveClosed: () => void = () => {}
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve
+  })
+  const server: Server = createServer()
+  const ready = new Promise<Socket>((resolve) => {
+    server.once('connection', (socket) => {
+      sockets.push(socket)
+      socket.on('error', () => {})
+      resolve(socket)
+      if (socket.destroyed) resolveClosed()
+      else socket.once('close', () => resolveClosed())
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  const port = typeof address === 'object' && address !== null ? address.port : 0
+  return {
+    port,
+    ready,
+    closed,
+    close: () => {
+      for (const socket of sockets) socket.destroy()
+      server.close()
+    },
+  }
+}
+
+function jobFixture(name: string, source: string): string {
+  const path = join(tempDir(), name)
+  writeFileSync(path, source, 'utf8')
+  return path
+}
+
+function withinJob<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms waiting for ${label}`)), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (err: unknown) => {
+        clearTimeout(timer)
+        reject(err)
+      },
+    )
+  })
+}
+
+function assertJobAbort(err: unknown): true {
+  assert.ok(err instanceof Error, 'abort rejects with an Error')
+  assert.equal(err.name, 'AbortError')
+  assert.equal((err as Error & { code?: string }).code, 'ABORT_ERR')
+  return true
+}
+
+describe('Windows job shepherd: real helper', () => {
+  test('compiles, probes the job, and passes stdio and exit status through', {
+    skip: process.platform !== 'win32',
+    timeout: 120_000,
+  }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'anvil-job-real-'))
+    const env = { ...process.env, ANVIL_CONFIG_HOME: root }
+    try {
+      const started = Date.now()
+      const prepared = await ensureWindowsShepherd(env)
+      assert.equal(prepared.ok, true, prepared.ok ? '' : String(prepared.reason))
+      const compileMs = Date.now() - started
+      console.log(`ANVIL_JOB_COMPILE_MS ${compileMs}`)
+      const exe = prepared.exePath
+      assert.ok(exe !== undefined)
+
+      const probeRun = await execFileAsync(exe, ['--probe'], {
+        windowsHide: true,
+        encoding: 'utf8',
+      })
+      const probeLines = String(probeRun.stdout)
+        .trim()
+        .split(/\r?\n/)
+        .filter((value) => value !== '')
+      const line = probeLines[probeLines.length - 1] ?? ''
+      console.log(`ANVIL_JOB_PROBE ${line}`)
+      const probe = JSON.parse(line) as {
+        inJob: boolean
+        nestedAssignOk: boolean
+        jobLimitFlags: string | null
+      }
+      assert.equal(typeof probe.inJob, 'boolean')
+      assert.equal(typeof probe.nestedAssignOk, 'boolean')
+      assert.ok(probe.jobLimitFlags === null || /^0x[0-9A-F]{8}$/.test(probe.jobLimitFlags))
+
+      cancellationHooks.windowsEnv = env
+      for (const code of [0, 1, 3]) {
+        const result = await runProcess(
+          process.execPath,
+          ['-e', `process.stdout.write("héllo-${code}"); process.stderr.write("wörld-${code}"); process.exit(${code})`],
+          { signal: new AbortController().signal, env },
+        )
+        assert.deepEqual(result, { stdout: `héllo-${code}`, stderr: `wörld-${code}`, exitCode: code })
+      }
+
+      // The shepherd must preserve all 32 bits. Node's own direct spawn is the reference
+      // for how it reports a code above 2^31, so compare the two rather than hard-coding a
+      // signedness that depends on the Node lane.
+      const large = 'process.exit(0xC0000005)'
+      const direct = await runProcess(process.execPath, ['-e', large])
+      const throughShepherd = await runProcess(process.execPath, ['-e', large], {
+        signal: new AbortController().signal,
+        env,
+      })
+      assert.equal(direct.exitCode, throughShepherd.exitCode)
+      assert.deepEqual(throughShepherd, { stdout: '', stderr: '', exitCode: direct.exitCode })
+    } finally {
+      delete cancellationHooks.windowsEnv
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('recompiles a corrupted cache', { skip: process.platform !== 'win32' }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'anvil-job-corrupt-'))
+    const env = { ...process.env, ANVIL_CONFIG_HOME: root }
+    try {
+      const first = await ensureWindowsShepherd(env)
+      assert.equal(first.ok, true, first.ok ? '' : String(first.reason))
+      const firstExe = first.exePath
+      assert.ok(firstExe !== undefined)
+      writeFileSync(firstExe, 'corrupted')
+      resetWindowsJobStateForTests()
+
+      const second = await ensureWindowsShepherd(env)
+      assert.equal(second.ok, true, second.ok ? '' : String(second.reason))
+      const secondExe = second.exePath
+      assert.ok(secondExe !== undefined)
+      assert.notDeepEqual(readFileSync(secondExe), Buffer.from('corrupted'))
+      assert.ok(readFileSync(secondExe).length > 0)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('a missing csc.exe is reported as a fallback reason', { skip: process.platform !== 'win32' }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'anvil-job-nocsc-'))
+    try {
+      cancellationHooks.applyWindowsHelperDirAcl = async () => {}
+      cancellationHooks.windowsCscPath = () => null
+      const result = await ensureWindowsShepherd({ ...process.env, ANVIL_CONFIG_HOME: root })
+      assert.equal(result.ok, false)
+      assert.equal(result.ok ? '' : result.reason, 'csc-missing')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('a leader that exits while a detached descendant holds inherited stdio keeps the run pending', {
+    skip: process.platform !== 'win32',
+    timeout: 120_000,
+  }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'anvil-job-leader-'))
+    const env = { ...process.env, ANVIL_CONFIG_HOME: root }
+    const parentLoop = await loopbackForJob()
+    const childLoop = await loopbackForJob()
+    const goFile = join(root, 'exit-now')
+    const descendantPidFile = join(root, 'descendant.pid')
+    const childPath = jobFixture(
+      'job-leader-child.cjs',
+      [
+        "const fs = require('node:fs')",
+        "const net = require('node:net')",
+        `fs.writeFileSync(${JSON.stringify(descendantPidFile)}, String(process.pid))`,
+        'const childPort = process.argv[2]',
+        "const socket = net.connect(Number(childPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+    )
+    const parentPath = jobFixture(
+      'job-leader-parent.cjs',
+      [
+        "const { spawn } = require('node:child_process')",
+        "const { existsSync } = require('node:fs')",
+        "const net = require('node:net')",
+        'const [parentPort, childPort] = process.argv.slice(2)',
+        `const descendant = spawn(process.execPath, [${JSON.stringify(childPath)}, childPort], { stdio: 'inherit', detached: true, windowsHide: true })`,
+        'descendant.on("error", () => {})',
+        'descendant.unref()',
+        "const socket = net.connect(Number(parentPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        `const go = ${JSON.stringify(goFile)}`,
+        'const tryExit = () => { if (existsSync(go)) process.exit(0) }',
+        'tryExit()',
+        'setInterval(tryExit, 20)',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+      ].join('\n'),
+    )
+    const controller = new AbortController()
+    const stopDescendant = (): void => {
+      try {
+        const pid = Number(readFileSync(descendantPidFile, 'utf8'))
+        if (Number.isInteger(pid) && pid > 0) process.kill(pid, 'SIGKILL')
+      } catch {
+        // Already gone, or the pid file was never written.
+      }
+    }
+    try {
+      cancellationHooks.windowsEnv = env
+      const run = runProcess(process.execPath, [parentPath, String(parentLoop.port), String(childLoop.port)], {
+        signal: controller.signal,
+        env,
+      })
+      await withinJob(parentLoop.ready, 30_000, 'the leader to connect')
+      await withinJob(childLoop.ready, 30_000, 'the descendant to connect')
+      writeFileSync(goFile, 'exit')
+      await withinJob(parentLoop.closed, 10_000, 'the leader to exit')
+
+      const settled = await Promise.race([
+        run.then(
+          (result) => ({ kind: 'resolved' as const, result }),
+          (error: unknown) => ({ kind: 'rejected' as const, error }),
+        ),
+        new Promise<{ kind: 'pending' }>((resolve) => setTimeout(() => resolve({ kind: 'pending' }), 300)),
+      ])
+      assert.equal(
+        settled.kind,
+        'pending',
+        'the shepherd must wait for the job to be empty, even after the leader exits',
+      )
+
+      controller.abort()
+      await assert.rejects(() => withinJob(run, 10_000, 'the abort after the leader exited'), assertJobAbort)
+      await withinJob(childLoop.closed, 10_000, 'the descendant to disconnect after the shepherd is killed')
+    } finally {
+      controller.abort()
+      delete cancellationHooks.windowsEnv
+      stopDescendant()
+      parentLoop.close()
+      childLoop.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('aborting while the leader is alive stops the whole tree', {
+    skip: process.platform !== 'win32',
+    timeout: 120_000,
+  }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'anvil-job-tree-'))
+    const env = { ...process.env, ANVIL_CONFIG_HOME: root }
+    const parentLoop = await loopbackForJob()
+    const childLoop = await loopbackForJob()
+    const descendantPidFile = join(root, 'descendant.pid')
+    const childPath = jobFixture(
+      'job-tree-child.cjs',
+      [
+        "const fs = require('node:fs')",
+        "const net = require('node:net')",
+        `fs.writeFileSync(${JSON.stringify(descendantPidFile)}, String(process.pid))`,
+        'const childPort = process.argv[2]',
+        "const socket = net.connect(Number(childPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+    )
+    const parentPath = jobFixture(
+      'job-tree-parent.cjs',
+      [
+        "const { spawn } = require('node:child_process')",
+        "const net = require('node:net')",
+        'const [parentPort, childPort] = process.argv.slice(2)',
+        `const descendant = spawn(process.execPath, [${JSON.stringify(childPath)}, childPort], { stdio: 'inherit', detached: true, windowsHide: true })`,
+        'descendant.on("error", () => {})',
+        'descendant.unref()',
+        "const socket = net.connect(Number(parentPort), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+    )
+    const controller = new AbortController()
+    const stopDescendant = (): void => {
+      try {
+        const pid = Number(readFileSync(descendantPidFile, 'utf8'))
+        if (Number.isInteger(pid) && pid > 0) process.kill(pid, 'SIGKILL')
+      } catch {
+        // Already gone, or the pid file was never written.
+      }
+    }
+    try {
+      cancellationHooks.windowsEnv = env
+      const run = runProcess(process.execPath, [parentPath, String(parentLoop.port), String(childLoop.port)], {
+        signal: controller.signal,
+        env,
+      })
+      await withinJob(parentLoop.ready, 30_000, 'the leader to connect')
+      await withinJob(childLoop.ready, 30_000, 'the descendant to connect')
+      controller.abort()
+      await assert.rejects(() => withinJob(run, 10_000, 'the aborted shepherd run'), assertJobAbort)
+      await withinJob(
+        Promise.all([parentLoop.closed, childLoop.closed]).then(() => undefined),
+        10_000,
+        'both peers to disconnect',
+      )
+    } finally {
+      controller.abort()
+      delete cancellationHooks.windowsEnv
+      stopDescendant()
+      parentLoop.close()
+      childLoop.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('the kill switch still uses taskkill and never prepares the helper', {
+    skip: process.platform !== 'win32',
+    timeout: 60_000,
+  }, async () => {
+    const warnings: string[] = []
+    const calls: { file: string; args: string[] }[] = []
+    const loop = await loopbackForJob()
+    const holder = jobFixture(
+      'job-kill-switch-holder.cjs',
+      [
+        "const net = require('node:net')",
+        'const port = process.argv[2]',
+        "const socket = net.connect(Number(port), '127.0.0.1', () => {})",
+        'socket.on("error", () => {})',
+        'setTimeout(() => process.exit(0), 60_000).unref()',
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+    )
+    const controller = new AbortController()
+    try {
+      cancellationHooks.windowsEnv = { ...process.env, ANVIL_WINDOWS_TREE_KILL: 'taskkill' }
+      cancellationHooks.prepareWindowsShepherd = async () => {
+        throw new Error('the kill switch must not prepare the helper')
+      }
+      cancellationHooks.warn = (message) => warnings.push(message)
+      cancellationHooks.spawnTaskkill = (file, args, options) => {
+        calls.push({ file, args: [...args] })
+        return spawn(file, args, options)
+      }
+
+      const run = runProcess(process.execPath, [holder, String(loop.port)], { signal: controller.signal })
+      await withinJob(loop.ready, 15_000, 'the direct child to connect')
+      controller.abort()
+      await assert.rejects(() => withinJob(run, 10_000, 'the taskkill abort'), assertJobAbort)
+      await withinJob(loop.closed, 10_000, 'the direct child to stop through taskkill')
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0]?.file, systemTaskkillPath())
+      assert.deepEqual(calls[0]?.args.slice(0, 1), ['/PID'])
+      assert.deepEqual(calls[0]?.args.slice(2), ['/T', '/F'])
+      assert.deepEqual(warnings, [], 'the deliberate kill switch does not warn')
+      assert.deepEqual(windowsTreeKillMode(), { mode: 'taskkill', reason: 'kill-switch' })
+    } finally {
+      controller.abort()
+      delete cancellationHooks.windowsEnv
+      delete cancellationHooks.prepareWindowsShepherd
+      delete cancellationHooks.warn
+      delete cancellationHooks.spawnTaskkill
+      loop.close()
+    }
+  })
+})

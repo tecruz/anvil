@@ -13,6 +13,7 @@ import {
   resolveCommand,
   runProcess,
   systemTaskkillPath,
+  windowsTreeKillMode,
 } from '@anvil/core'
 import { cancellationHooks } from '../src/exec.ts'
 
@@ -497,6 +498,7 @@ describe('runProcess cancellation', () => {
         leader = spawn(...args)
         return leader
       }
+      cancellationHooks.warn = () => {}
       const run = runProcess(process.execPath, [parentPath, String(parentLoop.port), String(childLoop.port)], {
         signal: controller.signal,
       })
@@ -504,21 +506,28 @@ describe('runProcess cancellation', () => {
       const descendantSocket = await within(childLoop.ready, 15_000, 'the descendant to connect')
       writeFileSync(goFile, 'exit')
       await within(parentLoop.closed, 10_000, 'the group leader to exit')
-      await within(
-        new Promise<void>((resolve, reject) => {
-          if (leader === undefined) {
-            reject(new Error('the leader was not spawned'))
-            return
-          }
-          if (leader.exitCode !== null || leader.signalCode !== null) {
-            resolve()
-            return
-          }
-          leader.once('exit', () => resolve())
-        }),
-        10_000,
-        'the ChildProcess exit event after the leader exited',
-      )
+      // With the job-object shepherd the ChildProcess is the shepherd, not the target, and it
+      // stays alive until the job is empty. That is the point of the job: the descendant keeps
+      // the run pending after the leader exits, so there is an abort window to assert on.
+      // Only the taskkill fallback (and POSIX) can have the ChildProcess be the leader itself.
+      const shepherdMode = process.platform === 'win32' && windowsTreeKillMode().mode === 'shepherd'
+      if (!shepherdMode) {
+        await within(
+          new Promise<void>((resolve, reject) => {
+            if (leader === undefined) {
+              reject(new Error('the leader was not spawned'))
+              return
+            }
+            if (leader.exitCode !== null || leader.signalCode !== null) {
+              resolve()
+              return
+            }
+            leader.once('exit', () => resolve())
+          }),
+          10_000,
+          'the ChildProcess exit event after the leader exited',
+        )
+      }
       const settled = await Promise.race([
         run.then(
           (result) => ({ kind: 'resolved' as const, result }),
@@ -527,10 +536,11 @@ describe('runProcess cancellation', () => {
         new Promise<{ kind: 'pending' }>((resolve) => setTimeout(() => resolve({ kind: 'pending' }), 200)),
       ])
       if (settled.kind !== 'pending') {
-        // The hidden parent's exit also ended the run, so there is no delayed close to
-        // abort. That is Windows console/job teardown, not the POSIX group-leak case.
-        // Accepting any resolution would hide a run that finishes while leaving the
-        // descendant alive, so require a normal exit and that the descendant disconnects.
+        // This branch exists only for the Windows taskkill fallback. taskkill /T needs a live
+        // root, so once the leader is gone the run can finish without a delayed close. The
+        // job-object shepherd is a different mechanism: it waits for the job to become empty
+        // and must have taken the pending branch above.
+        assert.equal(shepherdMode, false, 'the shepherd must keep the run pending after the leader exits')
         assert.equal(process.platform, 'win32', 'only Windows is expected to finish the run when the leader exits')
         assert.equal(settled.kind, 'resolved', 'a torn-down tree must not be reported as cancellation')
         assert.equal(settled.result.exitCode, 0)
@@ -544,15 +554,30 @@ describe('runProcess cancellation', () => {
       )
       controller.abort()
       await assert.rejects(() => within(run, 10_000, 'the abort after the leader exited'), assertAbort)
+      if (shepherdMode) {
+        // The job handle closed with the shepherd, so the surviving descendant must go too.
+        await within(childLoop.closed, 10_000, 'the descendant to disconnect after the shepherd is killed')
+        await within(
+          new Promise<void>((resolve) => {
+            if (leader === undefined || leader.exitCode !== null || leader.signalCode !== null) resolve()
+            else leader.once('exit', () => resolve())
+          }),
+          10_000,
+          'the shepherd to exit after the abort',
+        )
+        return
+      }
       if (process.platform === 'win32') {
-        // taskkill /T /PID requires a live process. After the leader has exited there is
-        // no Windows handle to the rest of the tree (this path does not use a job object),
-        // so abort winning over the delayed close is the contract we can assert here.
+        // Fallback only: taskkill /T /PID requires a live root, so after the leader has
+        // exited there is no Windows handle to the rest of the tree. Abort winning over the
+        // delayed close is the contract this branch can assert; the shepherd branch above
+        // asserts the descendant disconnect.
         return
       }
       await within(childLoop.closed, 10_000, 'the descendant to disconnect after the group signal')
     } finally {
       delete cancellationHooks.spawn
+      delete cancellationHooks.warn
       controller.abort()
       stopDescendant()
       parentLoop.close()
@@ -663,8 +688,9 @@ describe('runProcess cancellation', () => {
   })
 
   test('abort wins when the child has exited but close has not fired', async () => {
-    // Production waits for close, not exit. This is the delayed-close contract on every
-    // OS, including Windows, where a real leader-exit may tear the tree down before abort.
+    // Production waits for close, not exit. This is the delayed-close contract on every OS.
+    // On Windows only the taskkill fallback may tear the tree down before abort; the
+    // job-object shepherd keeps the run pending until its job is empty.
     let releaseClose: (() => void) | undefined
     let child: ChildProcess | undefined
     const controller = new AbortController()
@@ -745,6 +771,11 @@ describe('runProcess cancellation', () => {
       const loop = await loopback()
       const holder = holderFixture()
       try {
+        // This test is specifically the taskkill fallback. A machine with csc.exe would
+        // otherwise take the shepherd path, which is covered by the cancellation tests
+        // above and by the real Windows tests in windows-job.test.ts.
+        cancellationHooks.prepareWindowsShepherd = async () => ({ ok: false, reason: 'csc-missing' })
+        cancellationHooks.warn = () => {}
         // (a) The helper cannot launch at all.
         let calls = 0
         cancellationHooks.spawnTaskkill = () => {
@@ -817,6 +848,8 @@ describe('runProcess cancellation', () => {
       } finally {
         delete cancellationHooks.spawnTaskkill
         delete cancellationHooks.taskkillDeadlineMs
+        delete cancellationHooks.prepareWindowsShepherd
+        delete cancellationHooks.warn
         loop.close()
       }
     }
