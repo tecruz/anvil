@@ -87,8 +87,9 @@ block `Add-Type`, AMSI scans it, it has a per-launch cost, and `pwsh` is not in-
 Windows.
 
 **4. Cache under the user's profile with an ownership and integrity contract (15A).** The
-compiled helper is cached under `%LOCALAPPDATA%\anvil\helpers\` (or the `ANVIL_CONFIG_HOME`
-location), owner-only, with the file name derived from the source hash. The cache is verified
+compiled helper is cached under `%LOCALAPPDATA%\anvil\helpers\` by default, or under the
+`ANVIL_CONFIG_HOME` location when that variable is set (subject to the in-checkout rule below),
+owner-only, with the file name derived from the source hash. The cache is verified
 before every use; a mismatch or corruption triggers recompilation. The exact directory creation,
 ACL checks and verification mechanism are decided in the enabling implementation PR, but they
 must satisfy these properties:
@@ -100,12 +101,13 @@ must satisfy these properties:
 - The source-hash integrity check detects corruption and cross-user tampering while the
   owner-only ACL holds.
 - Same-user write access to the user's own profile is an accepted residual, not a hidden one.
-  It has the same shape as ADR-0030's same-user residual and ADR-0019's user-owned store.
+  It has the same shape as the same-user residual in
+  [ADR-0030](0030-office-handoff-to-opencode.md) and ADR-0019's user-owned store.
 - ADR-0019 found that `ANVIL_CONFIG_HOME` may point inside a repository. The enabling PR must
   refuse or relocate a helper directory that resolves inside a git checkout; how it does so is
   decided there.
 
-**5. Pass stdio through and report through the exit code (4A, 14A).** The shepherd hands its own
+**5. Pass stdio through and report through the exit code (14A).** The shepherd hands its own
 inherited stdin, stdout and stderr handles to the target. Bytes are never decoded, re-encoded or
 relayed, so encoding, line endings, binary-ish output and `maxBuffer` accounting behave as they
 do today. Status is reported through the shepherd's exit code, which carries the target's exit
@@ -204,7 +206,10 @@ with the full `npm run check`. These tests run there without changing `.github/`
 Timing budgets are generous enough for CI. Readiness stays loopback-based rather than
 sleep-based. The existing Windows early return in the leader-exit test in
 [`packages/core/test/exec.test.ts`](../../packages/core/test/exec.test.ts) is replaced by a real
-assertion that the descendant disconnects after the abort.
+assertion that the descendant disconnects after the abort, and the Windows teardown-resolution
+assertion earlier in the same test (that the run resolves once the leader exits) is re-derived
+from the mechanism and the probe, because that behaviour exists only because no job object
+holds the descendants today.
 
 No `.github/` change is planned: the existing Windows matrix legs run the full `npm run check`.
 If the enabling PR finds that a CI change is required, it stops and asks first; `.github/` is a
