@@ -1174,7 +1174,11 @@ Framework `csc.exe`. The compiled helper is cached under `%LOCALAPPDATA%\anvil\h
 (or `<ANVIL_CONFIG_HOME>\helpers` when `ANVIL_CONFIG_HOME` is set), owned by the current
 user, and verified against the source hash before every use. The first Windows tool call
 after a fresh install, or after the cache is deleted, pays a one-time compile that
-can take tens of seconds; later calls reuse the cache. The helper runs the command
+can take tens of seconds; later calls reuse the cache. The privacy checks that gate
+that location (`whoami`, `icacls` and `--check-dir`) are bounded as a group by an
+overall budget (30 seconds as a starting value), in addition to each call's 10-second
+cap; if it runs out, the run falls back to the bounded `taskkill /T` with the same
+one-time warning, naming `privacy-gate-timeout`. The helper runs the command
 in a Windows job object so that closing the helper kills the whole tree. A run stays
 open until that job is empty: a descendant that outlives the leader is still part of the
 result, or of the abort, rather than a leftover that the command has already forgotten.

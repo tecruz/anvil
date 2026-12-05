@@ -99,7 +99,8 @@ helper runs the command in a Windows job object. A cancelled or completed run st
 until that job is empty, so a descendant that outlives the leader is still part of the
 result or of the abort.
 
-If the helper cannot be used — a missing `csc.exe`, an unusable cache, a helper directory
+If the helper cannot be used — a missing `csc.exe`, an unusable cache, the privacy gate
+exceeding its overall budget (`privacy-gate-timeout`), a helper directory
 inside a git checkout, or antivirus or SmartScreen blocking the freshly compiled unsigned
 executable — that run falls back to the previous bounded `taskkill /T` and anvil emits a
 one-time warning that names the reason. `taskkill /T` cannot reach descendants after the

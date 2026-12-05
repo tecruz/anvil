@@ -71,6 +71,7 @@ function clearHooks(): void {
   delete cancellationHooks.spawnTaskkill
   delete cancellationHooks.taskkillDeadlineMs
   delete cancellationHooks.shepherdDeadlineMs
+  delete cancellationHooks.privacyGateBudgetMs
   delete cancellationHooks.killProcessGroup
   delete cancellationHooks.pidIsLive
   delete cancellationHooks.beforeKill
@@ -1264,6 +1265,176 @@ describe('Windows job shepherd: custom-base vetter', () => {
   })
 })
 
+describe('Windows job shepherd: privacy-gate budget', () => {
+  function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms))
+  }
+
+  function helperPaths(env: NodeJS.ProcessEnv): { dir: string; exePath: string } | null {
+    const location = windowsHelperDir(env)
+    if (!location.ok) return null
+    return { dir: location.dir, exePath: join(location.dir, windowsShepherdNames().exe) }
+  }
+
+  test('a zero budget refuses immediately without any tool, directory or compile', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    const paths = helperPaths(env)
+    assert.ok(paths !== null)
+    if (paths === null) return
+    const calls: string[] = []
+    let aclWrites = 0
+    let compiles = 0
+    let helperExecs = 0
+    cancellationHooks.privacyGateBudgetMs = 0
+    cancellationHooks.runWindowsTool = async (file) => {
+      calls.push(file)
+      throw new Error('the privacy gate must not call a tool with no budget')
+    }
+    cancellationHooks.applyWindowsHelperDirAcl = async () => {
+      aclWrites += 1
+    }
+    cancellationHooks.compileWindowsShepherd = async () => {
+      compiles += 1
+    }
+    cancellationHooks.checkWindowsHelperDir = async () => {
+      helperExecs += 1
+      return true
+    }
+
+    const result = await ensureWindowsShepherd(env)
+    assert.deepEqual(result, { ok: false, reason: 'privacy-gate-timeout' })
+    assert.deepEqual(calls, [])
+    assert.equal(aclWrites, 0)
+    assert.equal(compiles, 0)
+    assert.equal(helperExecs, 0)
+    assert.equal(existsSync(paths.dir), false)
+    assert.equal(existsSync(paths.exePath), false)
+  })
+
+  test('a budget that expires mid-chain refuses the next call before it starts', async () => {
+    const env = { ANVIL_CONFIG_HOME: tempDir() }
+    const calls: { file: string; args: string[] }[] = []
+    cancellationHooks.privacyGateBudgetMs = 10
+    cancellationHooks.runWindowsTool = async (file, args) => {
+      calls.push({ file, args })
+      await sleep(25)
+      return { stdout: `"DOMAIN\\user","${TEST_USER_SID}"\r\n`, stderr: '' }
+    }
+
+    const result = await ensureWindowsShepherd(env)
+    assert.deepEqual(result, { ok: false, reason: 'privacy-gate-timeout' })
+    assert.equal(calls.length, 1, 'the sleeping first call runs; the second is refused')
+    assert.match(calls[0]?.file ?? '', /whoami\.exe$/i)
+    const detail = windowsHelperPrivacyDetail() ?? ''
+    assert.match(detail, /gate budget of 10 ms exhausted before icacls \/save /)
+    assert.match(detail, /\(after \d+ ms\)/)
+  })
+
+  test('spawn-time selection uses taskkill and warns once with the budget detail', async () => {
+    const env = { ANVIL_CONFIG_HOME: tempDir() }
+    const warnings: string[] = []
+    let toolCalls = 0
+    cancellationHooks.windowsEnv = env
+    cancellationHooks.privacyGateBudgetMs = 0
+    cancellationHooks.warn = (message) => warnings.push(message)
+    cancellationHooks.runWindowsTool = async () => {
+      toolCalls += 1
+      throw new Error('no tool may run with an exhausted budget')
+    }
+
+    const first = await decideWindowsTreeKill(target(), {}, undefined, abortSignal())
+    assert.deepEqual(first, { mode: 'taskkill', reason: 'privacy-gate-timeout' })
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0] ?? '', /privacy-gate-timeout/)
+    assert.match(warnings[0] ?? '', /gate budget of 0 ms exhausted before whoami\.exe/)
+    assert.match(warnings[0] ?? '', /taskkill \/T cannot reach descendants after the leader exits/)
+
+    const second = await decideWindowsTreeKill(target(), {}, undefined, abortSignal())
+    assert.deepEqual(second, { mode: 'taskkill', reason: 'privacy-gate-timeout' })
+    assert.equal(warnings.length, 1, 'the warning is one-time per reason')
+    assert.equal(toolCalls, 0)
+  })
+
+  test('an exhausted budget runs the end-to-end signal path in taskkill mode', async () => {
+    const env = { ANVIL_CONFIG_HOME: tempDir() }
+    let spawns = 0
+    cancellationHooks.platform = 'win32'
+    cancellationHooks.windowsEnv = env
+    cancellationHooks.privacyGateBudgetMs = 0
+    cancellationHooks.warn = () => {}
+    cancellationHooks.runWindowsTool = async () => {
+      throw new Error('no tool may run with an exhausted budget')
+    }
+    cancellationHooks.spawn = () => {
+      spawns += 1
+      const fake = fakeChild()
+      setImmediate(() => fake.finish(0, 'ran', ''))
+      return fake.child
+    }
+
+    const result = await runProcess(process.execPath, ['-e', '1'], { signal: abortSignal() })
+    assert.deepEqual(result, { stdout: 'ran', stderr: '', exitCode: 0 })
+    assert.equal(spawns, 1)
+    assert.deepEqual(windowsTreeKillMode(), { mode: 'taskkill', reason: 'privacy-gate-timeout' })
+  })
+
+  test('a compile is not charged against the gate budget', async () => {
+    const env = { ANVIL_CONFIG_HOME: tempDir() }
+    cancellationHooks.privacyGateBudgetMs = 250
+    stubCache()
+    stubWindowsTool()
+    cancellationHooks.compileWindowsShepherd = async (request) => {
+      await sleep(750)
+      writeFileSync(request.exePath, 'helper-binary', 'utf8')
+    }
+
+    const result = await ensureWindowsShepherd(env)
+    assert.equal(result.ok, true, result.ok ? '' : String(result.reason))
+  })
+
+  test('a memoised private directory never expires', async () => {
+    const env = { ANVIL_CONFIG_HOME: tempDir() }
+    stubCache()
+    stubWindowsTool()
+    const first = await ensureWindowsShepherd(env)
+    assert.equal(first.ok, true)
+
+    let toolCalls = 0
+    cancellationHooks.privacyGateBudgetMs = 0
+    cancellationHooks.runWindowsTool = async () => {
+      toolCalls += 1
+      throw new Error('a memoised directory must not run the gate again')
+    }
+
+    const second = await ensureWindowsShepherd(env)
+    assert.equal(second.ok, true)
+    assert.equal(second.exePath, first.exePath)
+    assert.equal(toolCalls, 0)
+  })
+
+  test('a custom-base vetter is bounded and does not compile on an exhausted budget', async () => {
+    const env = { ANVIL_CONFIG_HOME: tempDir() }
+    const compiles = stubCache()
+    stubWindowsTool()
+    const first = await ensureWindowsShepherd(env)
+    assert.equal(first.ok, true)
+    assert.equal(compiles(), 1)
+    assert.ok(first.exePath !== undefined)
+    assert.equal(existsSync(first.exePath), true)
+
+    resetWindowsJobStateForTests()
+    cancellationHooks.privacyGateBudgetMs = 0
+    cancellationHooks.runWindowsTool = async () => {
+      throw new Error('no tool may run with an exhausted budget')
+    }
+
+    const second = await ensureWindowsShepherd(env)
+    assert.deepEqual(second, { ok: false, reason: 'privacy-gate-timeout' })
+    assert.equal(compiles(), 1, 'the vetter never compiles after the budget is gone')
+  })
+})
+
 describe('Windows job shepherd: protocol', () => {
   test('the C# source carries the same reserved exit code and marker as TypeScript', () => {
     const code = /RESERVED_EXIT_CODE\s*=\s*unchecked\(\(int\)(0x[0-9A-Fa-f]+)\)/.exec(WINDOWS_SHEPHERD_SOURCE)
@@ -1443,6 +1614,86 @@ describe('Windows job shepherd: protocol', () => {
     assert.equal(shepherdKilled, 1)
     assert.equal(taskkills, 0)
     assert.ok(spawned !== undefined)
+  })
+
+  test('a shepherd that does not settle on kill escalates to the bounded taskkill /T', async () => {
+    let spawns = 0
+    let shepherdKilled = 0
+    let killProcessGroupCalls = 0
+    const launches: { file: string; args: string[] }[] = []
+    const warnings: string[] = []
+    cancellationHooks.platform = 'win32'
+    cancellationHooks.warn = (message) => warnings.push(message)
+    cancellationHooks.prepareWindowsShepherd = async () => ({ ok: true, exePath: 'C:\\helpers\\shepherd.exe' })
+    cancellationHooks.shepherdDeadlineMs = 50
+    cancellationHooks.killProcessGroup = () => {
+      killProcessGroupCalls += 1
+      throw new Error('the POSIX process-group path must not run on Windows')
+    }
+    cancellationHooks.spawn = () => {
+      spawns += 1
+      const fake = fakeChild()
+      fake.onKill(() => {
+        shepherdKilled += 1
+        // Deliberately leave the child live, so the shepherd deadline escalates to taskkill.
+      })
+      return fake.child
+    }
+    cancellationHooks.spawnTaskkill = (file, args) => {
+      launches.push({ file, args })
+      const fake = fakeChild()
+      setImmediate(() => fake.settle(0, null))
+      return fake.child
+    }
+
+    const controller = new AbortController()
+    const run = runProcess(process.execPath, ['-e', '1'], { signal: controller.signal })
+    while (spawns === 0) await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(windowsTreeKillMode(), { mode: 'shepherd', reason: null })
+    controller.abort()
+
+    await assert.rejects(run, isAbortError)
+    assert.equal(spawns, 1)
+    assert.equal(shepherdKilled, 1, 'the shepherd is killed once')
+    assert.equal(launches.length, 1, 'exactly one taskkill launch')
+    assert.equal(launches[0]?.file, systemTaskkillPath())
+    assert.match(launches[0]?.file ?? '', /^[A-Za-z]:[\\/]/, 'taskkill is a drive-absolute system path')
+    assert.deepEqual(launches[0]?.args, ['/PID', '4242', '/T', '/F'])
+    assert.deepEqual(
+      windowsTreeKillMode(),
+      { mode: 'shepherd', reason: null },
+      'the escalation does not re-decide the spawn-time mechanism',
+    )
+    assert.deepEqual(warnings, [], 'the abort escalation is silent')
+    assert.equal(killProcessGroupCalls, 0, 'the POSIX process-group path is never taken')
+  })
+
+  test('taskkillDeadlineMs alone drives the shepherd escalation deadline', async () => {
+    let spawns = 0
+    let taskkills = 0
+    cancellationHooks.platform = 'win32'
+    cancellationHooks.prepareWindowsShepherd = async () => ({ ok: true, exePath: 'C:\\helpers\\shepherd.exe' })
+    cancellationHooks.taskkillDeadlineMs = 50
+    cancellationHooks.spawn = () => {
+      spawns += 1
+      const fake = fakeChild()
+      fake.onKill(() => {})
+      return fake.child
+    }
+    cancellationHooks.spawnTaskkill = () => {
+      taskkills += 1
+      const fake = fakeChild()
+      setImmediate(() => fake.settle(0, null))
+      return fake.child
+    }
+
+    const controller = new AbortController()
+    const run = runProcess(process.execPath, ['-e', '1'], { signal: controller.signal })
+    while (spawns === 0) await new Promise((resolve) => setImmediate(resolve))
+    controller.abort()
+
+    await assert.rejects(run, isAbortError)
+    assert.equal(taskkills, 1)
   })
 
   test('aborting during helper preparation throws and spawns nothing', async () => {

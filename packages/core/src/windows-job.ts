@@ -50,6 +50,9 @@ export const WINDOWS_SHEPHERD_MARKER = 'ANVIL-SHEPHERD-UNAVAILABLE'
 /** Compile budget for the one-time helper build. */
 export const WINDOWS_SHEPHERD_COMPILE_TIMEOUT_MS = 30_000
 
+/** Overall wall-clock budget for all privacy-gate work in one helper preparation. */
+export const WINDOWS_SHEPHERD_GATE_BUDGET_MS = 30_000
+
 /** How long a verification run of `--check-dir` may take. */
 const WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS = 10_000
 
@@ -1104,6 +1107,8 @@ export const cancellationHooks: {
   taskkillDeadlineMs?: number
   /** Deadline for stopping the shepherd itself on abort, before the taskkill last resort. */
   shepherdDeadlineMs?: number
+  /** Test seam: overall privacy-gate budget for one helper preparation. */
+  privacyGateBudgetMs?: number
   killProcessGroup?: (pid: number, signal: NodeJS.Signals) => boolean
   /** Test seam: when the leader is already gone, is `pid` currently a live process? */
   pidIsLive?: (pid: number) => boolean
@@ -1139,6 +1144,57 @@ export const cancellationHooks: {
   /** Test seam: lstat for the helper path chain. Defaults to `node:fs` lstatSync. */
   windowsLstat?: (path: string) => { isSymbolicLink: () => boolean }
 } = {}
+
+interface PrivacyGateBudget {
+  /**
+   * Charge before an external call. Returns the timeout cap for that call, or null when the
+   * budget is exhausted (and records the detail for the warning).
+   */
+  charge(step: string): number | null
+  /** Stop the clock while a compile runs: compiles have their own budget. */
+  pause(): void
+  /** Restart the clock after a compile. */
+  resume(): void
+  /** Record a per-call timeout caused by the budget's reduced cap. */
+  timeout(step: string): void
+}
+
+function gateBudgetDetail(totalMs: number, step: string, elapsedMs: number): string {
+  return `gate budget of ${totalMs} ms exhausted before ${step} (after ${elapsedMs} ms)`
+}
+
+function newPrivacyGateBudget(totalMs?: number): PrivacyGateBudget {
+  const total = totalMs ?? cancellationHooks.privacyGateBudgetMs ?? WINDOWS_SHEPHERD_GATE_BUDGET_MS
+  const startedAt = Date.now()
+  let pausedAt: number | null = null
+  let pausedMs = 0
+  const elapsed = (): number => {
+    const now = pausedAt ?? Date.now()
+    return now - startedAt - pausedMs
+  }
+  return {
+    charge(step) {
+      const elapsedMs = elapsed()
+      const remaining = total - elapsedMs
+      if (remaining <= 0) {
+        lastPrivacyDetail = gateBudgetDetail(total, step, elapsedMs)
+        return null
+      }
+      return Math.min(WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS, remaining)
+    },
+    pause() {
+      if (pausedAt === null) pausedAt = Date.now()
+    },
+    resume() {
+      if (pausedAt === null) return
+      pausedMs += Date.now() - pausedAt
+      pausedAt = null
+    },
+    timeout(step) {
+      lastPrivacyDetail = gateBudgetDetail(total, step, elapsed())
+    },
+  }
+}
 
 let lastMode: WindowsTreeKillMode = { mode: 'taskkill', reason: 'undecided' }
 const warned = new Set<string>()
@@ -1375,11 +1431,15 @@ function lstatHelperPath(path: string): { exists: boolean; symlink: boolean } {
   }
 }
 
-function defaultRunWindowsTool(file: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
+function defaultRunWindowsTool(
+  file: string,
+  args: string[],
+  timeoutMs = WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS,
+): Promise<{ stdout: string; stderr: string }> {
   return execFileAsync(file, args, {
     windowsHide: true,
     shell: false,
-    timeout: WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS,
+    timeout: timeoutMs,
   })
 }
 
@@ -1387,20 +1447,87 @@ function runWindowsTool(file: string, args: string[]): Promise<{ stdout: string;
   return (cancellationHooks.runWindowsTool ?? defaultRunWindowsTool)(file, args)
 }
 
-async function currentWindowsUserSid(env: NodeJS.ProcessEnv): Promise<string> {
+function isWindowsToolTimeout(err: unknown): boolean {
+  const e = err as { killed?: boolean; code?: string | number; signal?: string; name?: string }
+  return (
+    e !== null &&
+    typeof e === 'object' &&
+    (e.killed === true ||
+      e.code === 'ETIMEDOUT' ||
+      e.signal === 'SIGTERM' ||
+      e.signal === 'SIGKILL' ||
+      e.name === 'TimeoutError')
+  )
+}
+
+/**
+ * Run one System32 tool within the privacy-gate budget.
+ *
+ * The default runner is capped at the smaller of the normal per-call timeout and the budget's
+ * remaining time. A timeout that fires under that reduced cap is the budget's, not the tool's,
+ * so it maps to `privacy-gate-timeout` instead of today's refusal path. Hooked runners are
+ * bounded by the pre-call charge only.
+ */
+async function runWindowsToolBounded(
+  file: string,
+  args: string[],
+  budget: PrivacyGateBudget,
+  step: string,
+): Promise<{ stdout: string; stderr: string } | 'privacy-gate-timeout'> {
+  const cap = budget.charge(step)
+  if (cap === null) return 'privacy-gate-timeout'
+  const hook = cancellationHooks.runWindowsTool
+  if (hook !== undefined) return hook(file, args)
+  try {
+    return await defaultRunWindowsTool(file, args, cap)
+  } catch (err) {
+    if (isWindowsToolTimeout(err)) {
+      const remaining = budget.charge(step)
+      if (remaining === null) return 'privacy-gate-timeout'
+      // The timer can fire a moment before the cap it was given. Only a cap the budget
+      // reduced is proof that the budget, not the tool's own 10 s, was the binding deadline.
+      if (cap < WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS) {
+        budget.timeout(step)
+        return 'privacy-gate-timeout'
+      }
+    }
+    throw err
+  }
+}
+
+async function currentWindowsUserSid(
+  env: NodeJS.ProcessEnv,
+  budget?: PrivacyGateBudget,
+): Promise<string | 'privacy-gate-timeout'> {
   const whoami = `${systemRootPath(env)}\\System32\\whoami.exe`
-  const { stdout } = await runWindowsTool(whoami, ['/user', '/fo', 'csv', '/nh'])
+  let stdout: string
+  if (budget === undefined) {
+    stdout = (await runWindowsTool(whoami, ['/user', '/fo', 'csv', '/nh'])).stdout
+  } else {
+    const result = await runWindowsToolBounded(whoami, ['/user', '/fo', 'csv', '/nh'], budget, 'whoami.exe')
+    if (result === 'privacy-gate-timeout') return result
+    stdout = result.stdout
+  }
   const sid = parseWhoamiCsvSid(String(stdout))
   if (sid === null) throw new Error('whoami did not name a SID')
   return sid
 }
 
-async function saveWindowsAcl(path: string, env: NodeJS.ProcessEnv): Promise<WindowsSddlAce[] | null> {
+async function saveWindowsAcl(
+  path: string,
+  env: NodeJS.ProcessEnv,
+  budget?: PrivacyGateBudget,
+): Promise<WindowsSddlAce[] | null | 'privacy-gate-timeout'> {
   const icacls = `${systemRootPath(env)}\\System32\\icacls.exe`
   const temp = mkdtempSync(join(tmpdir(), 'anvil-acl-'))
   const saveFile = join(temp, 'acl.txt')
   try {
-    await runWindowsTool(icacls, [path, '/save', saveFile])
+    if (budget === undefined) {
+      await runWindowsTool(icacls, [path, '/save', saveFile])
+    } else {
+      const result = await runWindowsToolBounded(icacls, [path, '/save', saveFile], budget, `icacls /save ${path}`)
+      if (result === 'privacy-gate-timeout') return result
+    }
     const sddl = parseWindowsAclSave(readFileSync(saveFile).toString('utf16le'))
     if (sddl === null) return null
     return parseWindowsDaclSddl(sddl)
@@ -1435,6 +1562,7 @@ export async function checkWindowsHelperPrivacy(
   exePath: string,
   sidecarPath: string,
   env: NodeJS.ProcessEnv = process.env,
+  budget: PrivacyGateBudget = newPrivacyGateBudget(),
 ): Promise<string | null> {
   lastPrivacyDetail = null
   if (!helperBaseAllowed(base)) return refusePrivacy(`base ${base} is not drive-absolute`)
@@ -1461,12 +1589,15 @@ export async function checkWindowsHelperPrivacy(
     }
     if (exe.exists !== true || sidecar.exists !== true) preCreateParents.add(states.length - 1)
 
-    const trusted = [await currentWindowsUserSid(env), 'S-1-5-18', 'S-1-5-32-544', ...WINDOWS_TRUSTED_ALIAS_SIDS]
+    const sid = await currentWindowsUserSid(env, budget)
+    if (sid === 'privacy-gate-timeout') return sid
+    const trusted = [sid, 'S-1-5-18', 'S-1-5-32-544', ...WINDOWS_TRUSTED_ALIAS_SIDS]
     const entries: WindowsDaclEntry[] = []
     for (let index = 0; index < states.length; index++) {
       const state = states[index]
       if (state === undefined || !state.exists) continue
-      const aces = await saveWindowsAcl(state.path, env)
+      const aces = await saveWindowsAcl(state.path, env, budget)
+      if (aces === 'privacy-gate-timeout') return aces
       if (aces === null) return refusePrivacy(`cannot read the DACL of ${state.path}`)
       entries.push({
         path: state.path,
@@ -1476,12 +1607,14 @@ export async function checkWindowsHelperPrivacy(
       })
     }
     if (exe.exists) {
-      const aces = await saveWindowsAcl(exePath, env)
+      const aces = await saveWindowsAcl(exePath, env, budget)
+      if (aces === 'privacy-gate-timeout') return aces
       if (aces === null) return refusePrivacy(`cannot read the DACL of ${exePath}`)
       entries.push({ path: exePath, protected: true, preCreateParent: false, aces })
     }
     if (sidecar.exists) {
-      const aces = await saveWindowsAcl(sidecarPath, env)
+      const aces = await saveWindowsAcl(sidecarPath, env, budget)
+      if (aces === 'privacy-gate-timeout') return aces
       if (aces === null) return refusePrivacy(`cannot read the DACL of ${sidecarPath}`)
       entries.push({ path: sidecarPath, protected: true, preCreateParent: false, aces })
     }
@@ -1534,7 +1667,10 @@ function warnOnce(key: string, message: string): void {
 
 /** Warn once per reason that the run fell back to the weaker taskkill guarantee. */
 export function warnWindowsTreeKillFallback(reason: string): void {
-  const detail = reason === 'helper-dir-not-private' && lastPrivacyDetail !== null ? `: ${lastPrivacyDetail}` : ''
+  const detail =
+    (reason === 'helper-dir-not-private' || reason === 'privacy-gate-timeout') && lastPrivacyDetail !== null
+      ? `: ${lastPrivacyDetail}`
+      : ''
   warnOnce(
     `fallback:${reason}`,
     `Windows cancellation is using taskkill /T because the job-object shepherd is unavailable (${reason}${detail}). taskkill /T cannot reach descendants after the leader exits.`,
@@ -1745,15 +1881,17 @@ function defaultCheckHelperDir(
   dir: string,
   targetExe: string,
   _env: NodeJS.ProcessEnv,
+  timeoutMs = WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS,
 ): Promise<boolean> {
   if (process.platform !== 'win32') return Promise.resolve(true)
   return execFileAsync(executable, ['--check-dir', dir, targetExe], {
     windowsHide: true,
     shell: false,
-    timeout: WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS,
+    timeout: timeoutMs,
   }).then(
     () => true,
     (err: unknown) => {
+      if (timeoutMs < WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS && isWindowsToolTimeout(err)) throw err
       // Name the cause in the one-time warning: the helper's own reason token, or why it
       // could not run (timeout, launch failure).
       const e = err as { stderr?: unknown; message?: unknown }
@@ -1764,13 +1902,20 @@ function defaultCheckHelperDir(
   )
 }
 
-async function applyHelperAcl(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
+async function applyHelperAcl(
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  budget: PrivacyGateBudget,
+): Promise<'privacy-gate-timeout' | null> {
+  const timeout = budget.charge(`icacls ${dir} (ACL write)`)
+  if (timeout === null) return 'privacy-gate-timeout'
   const hook = cancellationHooks.applyWindowsHelperDirAcl
   if (hook !== undefined) {
     await hook(dir)
-    return
+    return null
   }
   await defaultApplyAcl(dir, env)
+  return null
 }
 
 async function checkHelperDir(
@@ -1778,10 +1923,21 @@ async function checkHelperDir(
   dir: string,
   targetExe: string,
   env: NodeJS.ProcessEnv,
-): Promise<boolean> {
+  budget: PrivacyGateBudget,
+): Promise<boolean | 'privacy-gate-timeout'> {
+  const timeout = budget.charge(`--check-dir ${dir}`)
+  if (timeout === null) return 'privacy-gate-timeout'
   const hook = cancellationHooks.checkWindowsHelperDir
   if (hook !== undefined) return hook(executable, dir, targetExe)
-  return defaultCheckHelperDir(executable, dir, targetExe, env)
+  try {
+    return await defaultCheckHelperDir(executable, dir, targetExe, env, timeout)
+  } catch (err) {
+    if (isWindowsToolTimeout(err) && timeout < WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS) {
+      budget.timeout(`--check-dir ${dir}`)
+      return 'privacy-gate-timeout'
+    }
+    throw err
+  }
 }
 
 async function compileShepherd(
@@ -1906,7 +2062,7 @@ async function compileShepherd(
 
 interface HelperVettingResult {
   ok: boolean
-  reason?: 'helper-dir-not-private' | 'helper-vetter-failed'
+  reason?: 'helper-dir-not-private' | 'helper-vetter-failed' | 'privacy-gate-timeout'
 }
 
 /**
@@ -1916,7 +2072,12 @@ interface HelperVettingResult {
  * created the custom helper base. It checks the owner and DACL of the helper directory and
  * the cached executable without ever executing the cached executable first.
  */
-async function runVetter(env: NodeJS.ProcessEnv, dir: string, exePath: string): Promise<HelperVettingResult> {
+async function runVetter(
+  env: NodeJS.ProcessEnv,
+  dir: string,
+  exePath: string,
+  budget: PrivacyGateBudget,
+): Promise<HelperVettingResult> {
   let vetterDir: string | undefined
   try {
     const tempBase = tmpdir()
@@ -1925,14 +2086,23 @@ async function runVetter(env: NodeJS.ProcessEnv, dir: string, exePath: string): 
     const vetterSidecar = join(vetterDir, 'anvil-vetter.json')
 
     lastPrivacyDetail = null
-    const gateReason = await checkWindowsHelperPrivacy(tempBase, vetterDir, vetterExe, vetterSidecar, env)
+    const gateReason = await checkWindowsHelperPrivacy(tempBase, vetterDir, vetterExe, vetterSidecar, env, budget)
+    if (gateReason === 'privacy-gate-timeout') return { ok: false, reason: gateReason }
     if (gateReason !== null) {
       lastPrivacyDetail = null
       return { ok: false, reason: 'helper-vetter-failed' }
     }
-    await applyHelperAcl(vetterDir, env)
+    const aclReason = await applyHelperAcl(vetterDir, env, budget)
+    if (aclReason !== null) return { ok: false, reason: aclReason }
 
-    const compiled = await compileShepherd(env, vetterDir, vetterExe, vetterSidecar)
+    // Compiles have their own budget (ADR-0031 decision 8), so the gate clock is stopped.
+    let compiled: CompiledShepherd
+    budget.pause()
+    try {
+      compiled = await compileShepherd(env, vetterDir, vetterExe, vetterSidecar)
+    } finally {
+      budget.resume()
+    }
     if (!compiled.ok || compiled.exePath === undefined) {
       return { ok: false, reason: 'helper-vetter-failed' }
     }
@@ -1947,15 +2117,16 @@ async function runVetter(env: NodeJS.ProcessEnv, dir: string, exePath: string): 
     }
 
     lastPrivacyDetail = null
-    let accepted: boolean
+    let accepted: boolean | 'privacy-gate-timeout'
     try {
-      accepted = await checkHelperDir(vetterExe, dir, exePath, env)
+      accepted = await checkHelperDir(vetterExe, dir, exePath, env, budget)
     } catch (err) {
       const e = err as { stderr?: unknown; message?: unknown }
       const token = typeof e.stderr === 'string' ? e.stderr.trim().split(/\r?\n/)[0] : ''
       lastPrivacyDetail = `--check-dir: ${token !== '' ? token : String(e.message ?? err)}`
       return { ok: false, reason: 'helper-dir-not-private' }
     }
+    if (accepted === 'privacy-gate-timeout') return { ok: false, reason: accepted }
     if (!accepted) {
       if (lastPrivacyDetail === null) lastPrivacyDetail = '--check-dir: vetter-refused'
       return { ok: false, reason: 'helper-dir-not-private' }
@@ -1974,10 +2145,17 @@ async function runVetter(env: NodeJS.ProcessEnv, dir: string, exePath: string): 
   }
 }
 
-async function vetCachedHelper(env: NodeJS.ProcessEnv, dir: string, exePath: string): Promise<HelperVettingResult> {
+async function vetCachedHelper(
+  env: NodeJS.ProcessEnv,
+  dir: string,
+  exePath: string,
+  budget: PrivacyGateBudget,
+): Promise<HelperVettingResult> {
   const existing = vettersInFlight.get(dir)
+  // Concurrent prepares share one in-flight vetter. A joining caller cannot charge its own
+  // budget against the shared work; the owner's budget bounds it.
   if (existing !== undefined) return existing
-  const promise = runVetter(env, dir, exePath)
+  const promise = runVetter(env, dir, exePath, budget)
   vettersInFlight.set(dir, promise)
   try {
     return await promise
@@ -2010,6 +2188,10 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
   const prepared = cancellationHooks.prepareWindowsShepherd
   if (prepared !== undefined) return prepared(env)
 
+  // One budget bounds all gate/ACL/check-dir work in this preparation. Compiles are excluded
+  // below, keeping their own named 30 s budget.
+  const budget = newPrivacyGateBudget()
+
   const location = windowsHelperLocation(env)
   if (!location.ok) return { ok: false, reason: location.reason }
   const { base, dir } = location
@@ -2030,7 +2212,7 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
 
   const vetPrivacy = async (force: boolean): Promise<string | null> => {
     if (!force && privateHelperDirs.has(dir)) return null
-    const reason = await checkWindowsHelperPrivacy(base, dir, exePath, sidecarPath, env)
+    const reason = await checkWindowsHelperPrivacy(base, dir, exePath, sidecarPath, env, budget)
     if (reason === null) privateHelperDirs.add(dir)
     else privateHelperDirs.delete(dir)
     return reason
@@ -2062,7 +2244,8 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
   // pre-existing directory that was writable by another account.
   if (!checkedHelperDirs.has(dir)) {
     try {
-      await applyHelperAcl(dir, env)
+      const aclReason = await applyHelperAcl(dir, env, budget)
+      if (aclReason !== null) return { ok: false, reason: aclReason }
     } catch {
       return { ok: false, reason: 'helper-dir-not-private' }
     }
@@ -2077,7 +2260,14 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
     // reading ACLs; verify again so it is used rather than compiled a second time.
     verification = verifyWindowsShepherd(exePath, sidecarPath)
     if (!verification.ok) {
-      const compiled = await compileShepherd(env, dir, exePath, sidecarPath)
+      // Compiles have their own budget (ADR-0031 decision 8), so the gate clock is stopped.
+      let compiled: CompiledShepherd
+      budget.pause()
+      try {
+        compiled = await compileShepherd(env, dir, exePath, sidecarPath)
+      } finally {
+        budget.resume()
+      }
       if (!compiled.ok) return compiled
       if (compiled.compiledSha256 !== undefined) {
         compiledHelperShas.add(`${dir}\0${compiled.compiledSha256}`)
@@ -2108,7 +2298,8 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
     // Default base, or an executable this process just wrote and verified: its own
     // `--check-dir` is acceptable.
     if (!checkedHelperDirs.has(dir)) {
-      const privateDir = await checkHelperDir(exePath, dir, exePath, env)
+      const privateDir = await checkHelperDir(exePath, dir, exePath, env, budget)
+      if (privateDir === 'privacy-gate-timeout') return { ok: false, reason: privateDir }
       if (!privateDir) return { ok: false, reason: 'helper-dir-not-private' }
       checkedHelperDirs.add(dir)
     }
@@ -2116,7 +2307,7 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
     // Custom base with a pre-existing cache: never execute the cached exe before a fresh,
     // privately compiled vetter has checked its owner and DACL.
     if (trustedKey === null || !vettedHelperShas.has(trustedKey)) {
-      const vetted = await vetCachedHelper(env, dir, exePath)
+      const vetted = await vetCachedHelper(env, dir, exePath, budget)
       if (!vetted.ok) {
         return { ok: false, reason: vetted.reason ?? 'helper-vetter-failed' }
       }
