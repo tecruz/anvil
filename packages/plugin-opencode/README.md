@@ -85,13 +85,16 @@ command, so it cannot bill or fetch anything.
 
 `anvil_doctor`, `anvil_plan` and `anvil_status` honour the host's abort. Cancelling a
 tool stops the CLI and its descendants, including after the leader process has already
-exited. That guarantee is the same on every OS. `anvil_ticket` is not on this path: it
+exited. On the default path that guarantee is the same on every OS; on Windows the
+fallback described below is the exception. `anvil_ticket` is not on this path: it
 does not start a process.
 
 On Windows the default is a small helper, compiled once per user account from source embedded
 in anvil with the in-box .NET Framework `csc.exe`, cached under
 `%LOCALAPPDATA%\anvil\helpers` (or `<ANVIL_CONFIG_HOME>\helpers` when
-`ANVIL_CONFIG_HOME` is set), and verified against the source hash before every use. The
+`ANVIL_CONFIG_HOME` is set), and verified against the source hash before every use. The first Windows tool
+call after a fresh install, or after the cache is deleted, pays a one-time compile
+that can take tens of seconds; later calls reuse the cache. The
 helper runs the command in a Windows job object. A cancelled or completed run stays open
 until that job is empty, so a descendant that outlives the leader is still part of the
 result or of the abort.

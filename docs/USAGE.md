@@ -1161,9 +1161,10 @@ anvil config init    # write a starter repo-local config (refuses to overwrite)
 ## Tool cancellation
 
 When the OpenCode plugin's `anvil_doctor`, `anvil_plan` or `anvil_status` tools are
-cancelled, anvil stops the command and its descendants. That guarantee is the same on
-every OS: aborting after the leader process has already exited still terminates any
-surviving descendants. Ordinary CLI invocations are not started with a cancellation
+cancelled, anvil stops the command and its descendants. On the default path that
+guarantee is the same on every OS: aborting after the leader process has already
+exited still terminates any surviving descendants. On Windows the fallback described
+below is the exception. Ordinary CLI invocations are not started with a cancellation
 signal, so this path does not apply to them. `anvil_ticket` only reads a file and does
 not start a process.
 
@@ -1171,7 +1172,9 @@ On POSIX the signal is sent to the process group. On Windows the default is a sm
 helper, compiled once per user account from source embedded in anvil with the in-box .NET
 Framework `csc.exe`. The compiled helper is cached under `%LOCALAPPDATA%\anvil\helpers`
 (or `<ANVIL_CONFIG_HOME>\helpers` when `ANVIL_CONFIG_HOME` is set), owned by the current
-user, and verified against the source hash before every use. The helper runs the command
+user, and verified against the source hash before every use. The first Windows tool call
+after a fresh install, or after the cache is deleted, pays a one-time compile that
+can take tens of seconds; later calls reuse the cache. The helper runs the command
 in a Windows job object so that closing the helper kills the whole tree. A run stays
 open until that job is empty: a descendant that outlives the leader is still part of the
 result, or of the abort, rather than a leftover that the command has already forgotten.
