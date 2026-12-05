@@ -263,7 +263,7 @@ const TASKKILL_DEADLINE_MS = 5_000
  * through the fallback cannot run the command twice. `UNKNOWN` is what Windows returns for
  * several antivirus and policy blocks.
  */
-const SPAWN_FALLBACK_CODES = new Set(['ENOENT', 'EACCES', 'EPERM', 'UNKNOWN'])
+const SPAWN_FALLBACK_CODES = new Set(['ENOENT', 'EACCES', 'EPERM', 'EBUSY', 'UNKNOWN'])
 
 /**
  * The error a cancelled run produces.
@@ -410,6 +410,11 @@ function killWindowsTree(child: ChildProcess, pid: number): Promise<void> {
 function stopWindowsShepherd(child: ChildProcess): Promise<void> {
   if (!isLive(child)) return Promise.resolve()
   const pid = child.pid
+  // Never spawned: no exit event will come, so do not wait out the deadline.
+  if (pid === undefined) {
+    stopDirectChild(child)
+    return Promise.resolve()
+  }
   const deadlineMs =
     cancellationHooks.shepherdDeadlineMs ?? cancellationHooks.taskkillDeadlineMs ?? TASKKILL_DEADLINE_MS
   return new Promise<void>((resolve) => {

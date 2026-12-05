@@ -1129,6 +1129,27 @@ describe('Windows job shepherd: real helper', () => {
     }
   })
 
+  test('runs a .cmd shim through the shepherd with stdio and exit status intact', {
+    skip: process.platform !== 'win32',
+    timeout: 120_000,
+  }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'anvil-job-shim-'))
+    const env = { ...process.env, ANVIL_CONFIG_HOME: root }
+    const shim = join(root, 'anvil-shim-tool.cmd')
+    writeFileSync(shim, '@echo off\r\necho shim:%~1\r\nexit /b 7\r\n')
+    try {
+      cancellationHooks.windowsEnv = env
+      const result = await runProcess(shim, ['hello world'], { signal: new AbortController().signal, env })
+      assert.equal(windowsTreeKillMode().mode, 'shepherd', String(windowsTreeKillMode().reason))
+      assert.equal(result.exitCode, 7)
+      assert.equal(result.stdout.trim(), 'shim:hello world')
+      assert.equal(result.stderr, '')
+    } finally {
+      delete cancellationHooks.windowsEnv
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test('a missing csc.exe is reported as a fallback reason', { skip: process.platform !== 'win32' }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'anvil-job-nocsc-'))
     try {

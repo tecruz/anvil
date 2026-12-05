@@ -154,8 +154,10 @@ internal static class Program
         public IntPtr CompletionPort;
     }
 
+    // Returns IntPtr, not string: the buffer belongs to the process, and a string return
+    // would make the marshaller free it with CoTaskMemFree and corrupt the heap.
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern string GetCommandLineW();
+    private static extern IntPtr GetCommandLineW();
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern bool CreateProcessW(
@@ -344,7 +346,7 @@ internal static class Program
         string nonce;
         string applicationPath;
         string targetCommandLine;
-        if (!ParseCommandLine(GetCommandLineW(), out nonce, out applicationPath, out targetCommandLine))
+        if (!ParseCommandLine(Marshal.PtrToStringUni(GetCommandLineW()), out nonce, out applicationPath, out targetCommandLine))
         {
             return Fail("00000000000000000000000000000000", "parse-command-line", 87);
         }
@@ -650,7 +652,9 @@ internal static class Program
                 FileSystemRights.TakeOwnership |
                 FileSystemRights.DeleteSubdirectoriesAndFiles |
                 FileSystemRights.WriteAttributes |
-                FileSystemRights.WriteExtendedAttributes;
+                FileSystemRights.WriteExtendedAttributes |
+                // GENERIC_ALL and GENERIC_WRITE in a raw, unmapped ACE mask.
+                (FileSystemRights)0x50000000;
 
             AuthorizationRuleCollection rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
             foreach (FileSystemAccessRule rule in rules)
