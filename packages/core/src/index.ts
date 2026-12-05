@@ -73,6 +73,7 @@ export {
   spawnArgv,
   systemTaskkillPath,
   WINDOWS_EXECUTABLE_EXTENSIONS,
+  windowsTreeKillMode,
 } from './exec.ts'
 export {
   type Envelope,

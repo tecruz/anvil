@@ -28,12 +28,23 @@
  * one.
  */
 
-import { type ChildProcess, execFile, type SpawnOptions, spawn } from 'node:child_process'
+import { type ChildProcess, execFile, spawn } from 'node:child_process'
 import { addAbortListener } from 'node:events'
 import { statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { AnvilError, ErrorCode } from './errors.ts'
+import {
+  cancellationHooks,
+  decideWindowsTreeKill,
+  noteWindowsShepherdFallback,
+  parseWindowsShepherdUnavailable,
+  systemRootPath,
+  type WindowsRunPlan,
+  type WindowsShepherdTarget,
+} from './windows-job.ts'
+
+export { cancellationHooks, windowsTreeKillMode } from './windows-job.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -248,23 +259,11 @@ const DEFAULT_MAX_BUFFER = 8 * 1024 * 1024
 const TASKKILL_DEADLINE_MS = 5_000
 
 /**
- * Seams for the cancellation *failure* branches only.
- *
- * The successful tree test runs the real helper on every OS, so a passing test cannot come
- * from a mock. These exist so the fallback tests can simulate a helper that cannot launch,
- * one that overruns its deadline, and a POSIX process-group signal that fails. `undefined`
- * means "use the real implementation".
+ * Spawn errno codes that mean the shepherd executable never started the target, so retrying
+ * through the fallback cannot run the command twice. `UNKNOWN` is what Windows returns for
+ * several antivirus and policy blocks.
  */
-export const cancellationHooks: {
-  spawn?: (file: string, args: readonly string[], options: SpawnOptions) => ChildProcess
-  spawnTaskkill?: (file: string, args: string[], options: SpawnOptions) => ChildProcess
-  taskkillDeadlineMs?: number
-  killProcessGroup?: (pid: number, signal: NodeJS.Signals) => boolean
-  /** Test seam: when the leader is already gone, is `pid` currently a live process? */
-  pidIsLive?: (pid: number) => boolean
-  /** Test seam: wait after `stopping` is set, before the tree is signalled, so more output can arrive. */
-  beforeKill?: () => Promise<void>
-} = {}
+const SPAWN_FALLBACK_CODES = new Set(['ENOENT', 'EACCES', 'EPERM', 'EBUSY', 'UNKNOWN'])
 
 /**
  * The error a cancelled run produces.
@@ -284,9 +283,7 @@ function abortError(): Error {
  * `C:\Windows` is the fallback when the variable is absent or is not a drive-absolute path.
  */
 export function systemTaskkillPath(env: NodeJS.ProcessEnv = process.env): string {
-  const named = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? env.WINDIR ?? ''
-  const root = /^[A-Za-z]:[\\/]/.test(named) ? named : 'C:\\Windows'
-  return `${root.replace(/[\\/]+$/, '')}\\System32\\taskkill.exe`
+  return `${systemRootPath(env)}\\System32\\taskkill.exe`
 }
 
 function isLive(child: ChildProcess): boolean {
@@ -359,6 +356,11 @@ function killPosixTree(child: ChildProcess): void {
 /**
  * Stop a Windows child and its descendants with the system `taskkill.exe`.
  *
+ * This is the fallback path, used when the job-object shepherd could not be used. It walks
+ * the live process tree from the root PID, so it cannot reach descendants after the leader
+ * has exited. The shepherd path below removes that limitation; this one remains because a
+ * machine without `csc.exe` (or with the helper blocked) still has to stop the direct child.
+ *
  * Asynchronous on purpose: the old synchronous call could block the event loop for as long
  * as taskkill took, and on a wedged tree that was forever. The helper gets a fixed deadline;
  * at the deadline it is stopped and the direct child is killed, so an abort always settles.
@@ -399,6 +401,56 @@ function killWindowsTree(child: ChildProcess, pid: number): Promise<void> {
   })
 }
 
+/**
+ * Stop the shepherd. TerminateProcess on the shepherd closes the only job handle, and
+ * `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` then kills every process in the job whether the leader
+ * is alive or already gone. The bounded deadline falls back to `taskkill /T` on the shepherd
+ * pid only if the direct stop does not settle.
+ */
+function stopWindowsShepherd(child: ChildProcess): Promise<void> {
+  if (!isLive(child)) return Promise.resolve()
+  const pid = child.pid
+  // Never spawned: no exit event will come, so do not wait out the deadline.
+  if (pid === undefined) {
+    stopDirectChild(child)
+    return Promise.resolve()
+  }
+  const deadlineMs =
+    cancellationHooks.shepherdDeadlineMs ?? cancellationHooks.taskkillDeadlineMs ?? TASKKILL_DEADLINE_MS
+  return new Promise<void>((resolve) => {
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      clearTimeout(deadline)
+      resolve()
+    }
+    const deadline = setTimeout(() => {
+      if (done) return
+      done = true
+      clearTimeout(deadline)
+      if (pid === undefined || !isLive(child)) {
+        stopDirectChild(child)
+        resolve()
+        return
+      }
+      void killWindowsTree(child, pid).then(
+        () => resolve(),
+        () => resolve(),
+      )
+    }, deadlineMs)
+    child.once('exit', finish)
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // Already gone between the liveness check and the signal.
+    }
+    // An exit that landed between the liveness check and the listener attachment would
+    // otherwise leave the deadline armed against a pid the OS may already have reused.
+    if (!isLive(child)) finish()
+  })
+}
+
 function timeoutError(bin: string, timeoutMs: number): Error {
   return Object.assign(new Error(`Command timed out after ${timeoutMs}ms: ${bin}`), {
     killed: true,
@@ -420,16 +472,23 @@ function maxBufferError(stream: 'stdout' | 'stderr'): Error {
  * running. Everything else mirrors `execFileAsync` -- UTF-8 output, a numeric exit code,
  * the per-stream buffer cap and the timeout -- with the teardown above used for aborts and
  * limit failures alike.
+ *
+ * On Windows the mechanism was already chosen at spawn time by `windows-job.ts`: either the
+ * job-object shepherd (the default when a verified helper exists) or the bounded taskkill
+ * fallback. An abort never re-decides, so it cannot discover a weaker mechanism mid-flight.
  */
 function spawnCancellable(
   bin: string,
   argv: { file: string; args: string[]; resolved: ResolvedCommand },
   options: RunProcessOptions,
   signal: AbortSignal,
+  windowsPlan?: WindowsRunPlan,
 ): Promise<ProcessResult> {
   const maxBuffer = options.maxBuffer ?? DEFAULT_MAX_BUFFER
   const timeoutMs = options.timeoutMs
-  const posix = process.platform !== 'win32'
+  const windows = windowsPlan !== undefined
+  const posix = !windows && process.platform !== 'win32'
+  const shepherd = windowsPlan?.mode === 'shepherd' ? windowsPlan : undefined
 
   return new Promise<ProcessResult>((resolve, reject) => {
     // Never start a child for a signal that has already fired, even though the caller
@@ -450,16 +509,40 @@ function spawnCancellable(
     let child: ChildProcess
     try {
       const launch = cancellationHooks.spawn ?? spawn
-      child = launch(argv.file, argv.args, {
+      const base = {
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         ...(options.env === undefined ? {} : { env: options.env }),
         windowsHide: true,
         // Only the signal path detaches: it is what gives POSIX a process group to signal,
         // and the no-signal path must keep its original behaviour.
         detached: posix,
-        // Only for the shim path, where it is what lets our quoting survive to cmd.
-        ...(argv.resolved.isShim ? { windowsVerbatimArguments: true } : {}),
-      })
+      }
+      if (
+        shepherd !== undefined &&
+        shepherd.exePath !== undefined &&
+        shepherd.nonce !== undefined &&
+        shepherd.applicationPath !== undefined &&
+        shepherd.targetCommandLine !== undefined
+      ) {
+        // The raw command line is `"<shepherd>" <nonce> "<application>" <target command line>`.
+        // Node joins the explicit quoted argv0 and these two arguments verbatim, leaving the
+        // target's own command line untouched.
+        child = launch(
+          shepherd.exePath,
+          [shepherd.nonce, `"${shepherd.applicationPath}" ${shepherd.targetCommandLine}`],
+          {
+            ...base,
+            windowsVerbatimArguments: true,
+            argv0: `"${shepherd.exePath}"`,
+          },
+        )
+      } else {
+        child = launch(argv.file, argv.args, {
+          ...base,
+          // Only for the shim path, where it is what lets our quoting survive to cmd.
+          ...(argv.resolved.isShim ? { windowsVerbatimArguments: true } : {}),
+        })
+      }
     } catch (err) {
       reject(err)
       return
@@ -499,6 +582,7 @@ function spawnCancellable(
         cancellationHooks.beforeKill === undefined ? Promise.resolve() : Promise.resolve(cancellationHooks.beforeKill())
       void prepare
         .then(() => {
+          if (shepherd !== undefined) return stopWindowsShepherd(child)
           if (!posix) {
             if (child.pid === undefined) {
               stopDirectChild(child)
@@ -601,8 +685,63 @@ async function runProcessWithSignal(
   // Resolution can take a moment; a signal that fired during it must still win.
   if (signal.aborted) throw abortError()
 
+  // `options.platform` stays resolution-only. A POSIX host that passes platform: 'win32'
+  // must still take the POSIX process-group path exactly as before.
+  const decisionPlatform = cancellationHooks.platform ?? process.platform
+  let windowsPlan: WindowsRunPlan | undefined
+  if (decisionPlatform === 'win32') {
+    const target: WindowsShepherdTarget = {
+      file: argv.file,
+      args: argv.args,
+      isShim: argv.resolved.isShim,
+      resolvedPath: argv.resolved.path,
+    }
+    windowsPlan = await decideWindowsTreeKill(target, options.env ?? process.env, options.cwd, signal)
+  }
+
+  // Measured after the spawn-time decision on purpose: the one-time helper compile has its own
+  // budget (ADR-0031), so `timeoutMs` covers running the command, not preparing the helper.
+  const startedAt = Date.now()
+  const retryInTaskkillMode = async (reason: string): Promise<ProcessResult> => {
+    noteWindowsShepherdFallback(reason)
+    if (signal.aborted) throw abortError()
+    let retryOptions = options
+    if (options.timeoutMs !== undefined && options.timeoutMs > 0) {
+      const remaining = options.timeoutMs - (Date.now() - startedAt)
+      if (remaining <= 0) throw timeoutError(bin, options.timeoutMs)
+      retryOptions = { ...options, timeoutMs: remaining }
+    }
+    return spawnCancellable(bin, argv, retryOptions, signal, { mode: 'taskkill', reason })
+  }
+
   try {
-    return await spawnCancellable(bin, argv, options, signal)
+    if (windowsPlan === undefined) return await spawnCancellable(bin, argv, options, signal)
+    if (windowsPlan.mode === 'taskkill') return await spawnCancellable(bin, argv, options, signal, windowsPlan)
+
+    let first: ProcessResult
+    try {
+      first = await spawnCancellable(bin, argv, options, signal, windowsPlan)
+    } catch (err) {
+      if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) throw err
+      // A spawn error means CreateProcess never started the target, so retrying cannot run
+      // the command twice. Antivirus and policy blocking the helper surface here.
+      const code = (err as { code?: unknown }).code
+      if (typeof code === 'string' && SPAWN_FALLBACK_CODES.has(code)) {
+        return retryInTaskkillMode(`helper-spawn-${code.toLowerCase()}`)
+      }
+      throw err
+    }
+
+    const unavailable = parseWindowsShepherdUnavailable(first, windowsPlan.nonce ?? '')
+    if (unavailable === null) return first
+
+    // The shepherd failed before resuming the target, so the target never ran. Retry the same
+    // run in taskkill mode once, honouring the original signal and what is left of the timeout.
+    //
+    // Residual: a malicious target can read its parent shepherd's command line, forge this
+    // run's nonce marker and cause one re-execution through this retry. It already ran
+    // arbitrary code, so no boundary is crossed; this is a named residual, not a hole.
+    return retryInTaskkillMode(unavailable.reason)
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') throw err
     const e = err as {
