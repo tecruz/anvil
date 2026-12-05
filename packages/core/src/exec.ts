@@ -699,6 +699,8 @@ async function runProcessWithSignal(
     windowsPlan = await decideWindowsTreeKill(target, options.env ?? process.env, options.cwd, signal)
   }
 
+  // Measured after the spawn-time decision on purpose: the one-time helper compile has its own
+  // budget (ADR-0031), so `timeoutMs` covers running the command, not preparing the helper.
   const startedAt = Date.now()
   const retryInTaskkillMode = async (reason: string): Promise<ProcessResult> => {
     noteWindowsShepherdFallback(reason)

@@ -971,6 +971,18 @@ export interface WindowsDaclEntry {
  * itself, and the current user/System/Administrators are trusted. Any other allow ACE with a
  * forbidden right refuses the location.
  */
+let lastPrivacyDetail: string | null = null
+
+/** Why the last helper-location privacy check refused, for the warning and diagnostics. */
+export function windowsHelperPrivacyDetail(): string | null {
+  return lastPrivacyDetail
+}
+
+function refusePrivacy(detail: string): 'helper-dir-not-private' {
+  lastPrivacyDetail = detail
+  return 'helper-dir-not-private'
+}
+
 export function evaluateWindowsHelperDacls(
   entries: readonly WindowsDaclEntry[],
   trustedSids: readonly string[],
@@ -984,7 +996,10 @@ export function evaluateWindowsHelperDacls(
       if (ace.type !== 'allow') continue
       if (ace.inheritOnly) continue
       if (trusted.has(ace.sid.toUpperCase())) continue
-      if ((ace.rights & forbidden) !== 0) return 'helper-dir-not-private'
+      if ((ace.rights & forbidden) !== 0) {
+        const rights = `0x${(ace.rights & forbidden).toString(16)}`
+        return refusePrivacy(`${entry.path} grants ${rights} to ${ace.sid}`)
+      }
     }
   }
   return null
@@ -1315,9 +1330,10 @@ export async function checkWindowsHelperPrivacy(
   sidecarPath: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | null> {
-  if (!helperBaseAllowed(base)) return 'helper-dir-not-private'
+  lastPrivacyDetail = null
+  if (!helperBaseAllowed(base)) return refusePrivacy(`base ${base} is not drive-absolute`)
   const chain = buildHelperChain(base, dir)
-  if (chain === null) return 'helper-dir-not-private'
+  if (chain === null) return refusePrivacy(`${dir} is not below ${base}`)
 
   try {
     const states = chain.paths.map((path) => ({ path, ...lstatHelperPath(path) }))
@@ -1345,7 +1361,7 @@ export async function checkWindowsHelperPrivacy(
       const state = states[index]
       if (state === undefined || !state.exists) continue
       const aces = await saveWindowsAcl(state.path, env)
-      if (aces === null) return 'helper-dir-not-private'
+      if (aces === null) return refusePrivacy(`cannot read the DACL of ${state.path}`)
       entries.push({
         path: state.path,
         protected: index >= chain.baseIndex,
@@ -1355,17 +1371,17 @@ export async function checkWindowsHelperPrivacy(
     }
     if (exe.exists) {
       const aces = await saveWindowsAcl(exePath, env)
-      if (aces === null) return 'helper-dir-not-private'
+      if (aces === null) return refusePrivacy(`cannot read the DACL of ${exePath}`)
       entries.push({ path: exePath, protected: true, preCreateParent: false, aces })
     }
     if (sidecar.exists) {
       const aces = await saveWindowsAcl(sidecarPath, env)
-      if (aces === null) return 'helper-dir-not-private'
+      if (aces === null) return refusePrivacy(`cannot read the DACL of ${sidecarPath}`)
       entries.push({ path: sidecarPath, protected: true, preCreateParent: false, aces })
     }
     return evaluateWindowsHelperDacls(entries, trusted)
-  } catch {
-    return 'helper-dir-not-private'
+  } catch (err) {
+    return refusePrivacy(`check failed: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
@@ -1412,9 +1428,10 @@ function warnOnce(key: string, message: string): void {
 
 /** Warn once per reason that the run fell back to the weaker taskkill guarantee. */
 export function warnWindowsTreeKillFallback(reason: string): void {
+  const detail = reason === 'helper-dir-not-private' && lastPrivacyDetail !== null ? `: ${lastPrivacyDetail}` : ''
   warnOnce(
     `fallback:${reason}`,
-    `Windows cancellation is using taskkill /T because the job-object shepherd is unavailable (${reason}). taskkill /T cannot reach descendants after the leader exits.`,
+    `Windows cancellation is using taskkill /T because the job-object shepherd is unavailable (${reason}${detail}). taskkill /T cannot reach descendants after the leader exits.`,
   )
 }
 
@@ -1880,9 +1897,11 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) return Promise.reject(abortError())
   return new Promise<T>((resolvePromise, rejectPromise) => {
     let done = false
+    // The abort callback always runs on a later dispatch, so `listener` is assigned by then.
     const listener = addAbortListener(signal, () => {
       if (done) return
       done = true
+      listener[Symbol.dispose]()
       rejectPromise(abortError())
     })
     promise.then(

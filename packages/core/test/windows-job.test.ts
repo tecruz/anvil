@@ -46,6 +46,7 @@ import {
   windowsCscCandidates,
   windowsHelperDir,
   windowsHelperLocation,
+  windowsHelperPrivacyDetail,
   windowsQuoteArg,
   windowsShepherdCommandLine,
   windowsShepherdMarker,
@@ -1358,6 +1359,40 @@ function assertJobAbort(err: unknown): true {
 }
 
 describe('Windows job shepherd: real helper', () => {
+  test('logs the helper-location privacy gate for CI evidence', { skip: process.platform !== 'win32' }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'anvil-job-acl-'))
+    try {
+      const icacls = `${systemRootPath(process.env)}\\System32\\icacls.exe`
+      const chain: string[] = []
+      let current = root
+      for (;;) {
+        chain.push(current)
+        const parent = join(current, '..')
+        if (parent === current) break
+        current = parent
+      }
+      for (const path of chain) {
+        const out = mkdtempSync(join(tmpdir(), 'anvil-acl-log-'))
+        try {
+          await execFileAsync(icacls, [path, '/save', join(out, 'acl.txt')], { windowsHide: true })
+          const sddl = parseWindowsAclSave(readFileSync(join(out, 'acl.txt')).toString('utf16le'))
+          console.log(`ANVIL_ACL_PROBE ${JSON.stringify({ path, sddl })}`)
+        } catch (err) {
+          console.log(`ANVIL_ACL_PROBE ${JSON.stringify({ path, error: String(err) })}`)
+        } finally {
+          rmSync(out, { recursive: true, force: true })
+        }
+      }
+      const names = windowsShepherdNames()
+      const dir = join(root, 'helpers')
+      const reason = await checkWindowsHelperPrivacy(root, dir, join(dir, names.exe), join(dir, names.sidecar))
+      console.log(`ANVIL_ACL_GATE ${JSON.stringify({ reason, detail: windowsHelperPrivacyDetail() })}`)
+      assert.equal(reason, null, String(windowsHelperPrivacyDetail()))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test('compiles, probes the job, and passes stdio and exit status through', {
     skip: process.platform !== 'win32',
     timeout: 120_000,
