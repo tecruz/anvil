@@ -79,6 +79,8 @@ describe('Dashboard contrast', () => {
     assert.doesNotMatch(CSS, /#888(?![0-9a-f])/i)
     assert.doesNotMatch(CSS, /#c33110/i)
     assert.doesNotMatch(CSS, /#(?:c33|a60|282)(?![0-9a-f])/i)
+    assert.doesNotMatch(CSS, /(?:^|[;{]\s*)color:\s*#[0-9a-f]/im)
+    assert.match(CSS, /\.badge\.unknown, \.badge\.na, \.badge\.muted\s*{\s*color:\s*var\(--muted\)/)
     assert.match(CSS, /#refresh:not\(:disabled\)[^{]*{[^}]*background:\s*var\(--accent\)/)
     assert.match(CSS, /\.mapnode\.selected\s*{[^}]*border-color:\s*var\(--ok\)/)
     assert.match(CSS, /\.badge\.fail[^{]*{\s*color:\s*var\(--danger\)/)

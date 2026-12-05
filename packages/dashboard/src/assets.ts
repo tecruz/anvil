@@ -102,6 +102,7 @@ button { cursor: pointer; min-height: var(--control-h); padding: 0.25rem 0.9rem;
 button:active { background: #8882; }
 button:disabled { color: var(--muted); cursor: not-allowed; }
 #refresh:not(:disabled), #task-submit:not(:disabled) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+#refresh:not(:disabled):active, #task-submit:not(:disabled):active { filter: brightness(0.9); }
 select, input { min-height: var(--control-h); padding: 0.25rem 0.5rem; border: 1px solid var(--control-border); border-radius: 0.375rem; background: var(--bg); }
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .tab.active { font-weight: bold; text-decoration: underline; }
@@ -116,7 +117,7 @@ h3 { font-size: 1.0625rem; line-height: 1.3; margin: 1rem 0 0.35rem; }
 .badge { display: inline-block; border-radius: 4px; padding: 0 0.35rem; margin-right: 0.4rem; font-size: 0.8125rem; border: 1px solid currentColor; }
 .badge.fail, .badge.blocker, .badge.high, .badge.missing, .badge.empty, .badge.unreachable, .badge.unsatisfied { color: var(--danger); }
 .badge.warn, .badge.medium { color: var(--warn); }
-.badge.unknown, .badge.na { color: var(--muted); }
+.badge.unknown, .badge.na, .badge.muted { color: var(--muted); }
 .badge.ok, .badge.pass, .badge.verified, .badge.available, .badge.satisfied, .badge.present, .badge.reachable { color: var(--ok); }
 .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: baseline; }
 .muted { color: var(--muted); font-size: 0.875rem; }
