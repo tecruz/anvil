@@ -1894,8 +1894,13 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
     // Re-run the gate before every compile, because compiling writes into the location.
     const rechecked = await vetPrivacy(true)
     if (rechecked !== null) return { ok: false, reason: rechecked }
-    const compiled = await compileShepherd(env, dir, exePath, sidecarPath)
-    if (!compiled.ok) return compiled
+    // A concurrent preparation may have installed a valid helper while the gate above was
+    // reading ACLs; verify again so it is used rather than compiled a second time.
+    verification = verifyWindowsShepherd(exePath, sidecarPath)
+    if (!verification.ok) {
+      const compiled = await compileShepherd(env, dir, exePath, sidecarPath)
+      if (!compiled.ok) return compiled
+    }
     // (c): re-vet the exe and sidecar DACLs after compiling, before first execution.
     const afterCompile = await vetPrivacy(true)
     if (afterCompile !== null) return { ok: false, reason: afterCompile }
