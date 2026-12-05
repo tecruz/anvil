@@ -1158,11 +1158,44 @@ anvil config path    # each config path, and whether it exists
 anvil config init    # write a starter repo-local config (refuses to overwrite)
 ```
 
+## Tool cancellation
+
+When the OpenCode plugin's `anvil_doctor`, `anvil_plan` or `anvil_status` tools are
+cancelled, anvil stops the command and its descendants. That guarantee is the same on
+every OS: aborting after the leader process has already exited still terminates any
+surviving descendants. Ordinary CLI invocations are not started with a cancellation
+signal, so this path does not apply to them. `anvil_ticket` only reads a file and does
+not start a process.
+
+On POSIX the signal is sent to the process group. On Windows the default is a small
+helper, compiled once per machine from source embedded in anvil with the in-box .NET
+Framework `csc.exe`. The compiled helper is cached under `%LOCALAPPDATA%\anvil\helpers`
+(or `<ANVIL_CONFIG_HOME>\helpers` when `ANVIL_CONFIG_HOME` is set), owned by the current
+user, and verified against the source hash before every use. The helper runs the command
+in a Windows job object so that closing the helper kills the whole tree. A run stays
+open until that job is empty: a descendant that outlives the leader is still part of the
+result, or of the abort, rather than a leftover that the command has already forgotten.
+
+If the helper cannot be used — for example `csc.exe` is missing, the cache is unusable,
+the location is inside a git checkout, or antivirus or SmartScreen blocks the freshly
+compiled unsigned executable — that run falls back to the previous bounded `taskkill /T`
+and anvil emits a one-time warning that names the reason. `taskkill /T` cannot reach
+descendants after the leader has exited. Set `ANVIL_WINDOWS_TREE_KILL=taskkill` to select
+that fallback deliberately; it does not warn. The path without a signal, and all
+non-Windows behaviour, are unchanged.
+
+A helper compiled from an elevated process is owned by Administrators. A later
+non-elevated run will refuse it, warn once, and use `taskkill /T` until you delete the
+`helpers` directory and let anvil compile it again as the current user.
+
+See [ADR-0031](adr/0031-windows-job-object-shepherd.md).
+
 ## Environment variables
 
 | Variable | Effect |
 | --- | --- |
-| `ANVIL_CONFIG_HOME` | Where the global config and caches live. Defaults to `~/.anvil`. |
+| `ANVIL_CONFIG_HOME` | Where the global config and caches live. Defaults to `~/.anvil`. On Windows, a set value also moves the cancellation helper cache to `<ANVIL_CONFIG_HOME>\helpers`. |
+| `ANVIL_WINDOWS_TREE_KILL` | On Windows only. Set to `taskkill` to cancel signal-path runs with the bounded `taskkill /T` fallback instead of the job-object helper. That choice is silent. Any other value is ignored and warned about once. Unset means use the helper when it is available. |
 | `ANVIL_PLAYBOOKS` | A directory of playbook YAML files, merged over the built-in registry. |
 | `ANVIL_TICKETS_DIR` | Where local tickets live. Defaults to `.anvil/tickets` in the main worktree; a relative value resolves against the main worktree, not the directory the command runs in. Read by `issue`, `claim`, `crew up` and `ship` alike. |
 | `JIRA_EMAIL` | The Atlassian account email the Jira provider authenticates as. Read when a request is made; never written to disk or printed. |
@@ -1277,6 +1310,7 @@ which is the command whose whole job is to write three of them.
 | `~/.anvil/config.json` | the global configuration | your machine |
 | `~/.anvil/playbooks/` | your installed playbooks | your machine |
 | `~/.anvil/cache/discovery/` | the discovery cache | your machine |
+| `%LOCALAPPDATA%\anvil\helpers` (or `<ANVIL_CONFIG_HOME>\helpers`) | the compiled Windows cancellation helper and its sidecar; only created on a Windows signal-path run | your machine |
 | `<repoParent>/<repoName>-worktrees/` | the worktrees, outside the repository | no |
 
 `.anvil/` is kept out of git through the repository's `info/exclude` rather than by
@@ -1288,6 +1322,21 @@ and `release` reports uncommitted changes, so the clean path would become unreac
 **`anvil` is not found after installing.** The install builds from source, so a failed
 build leaves nothing on the PATH. Run the install again and read the error: the usual
 cause is Node older than 22.18.
+
+**A one-time warning says Windows cancellation is using `taskkill /T`.** The job-object
+helper could not be used in this process. The warning names the reason: a missing or
+blocked `csc.exe`, a cache that could not be verified, a helper directory inside a git
+checkout, or antivirus or SmartScreen blocking the freshly compiled unsigned helper are
+the usual cases. Cancellation still stops the direct child; descendants that outlive
+the leader may be left running, which is the older Windows limitation. If you previously
+ran anvil elevated, delete the `helpers` directory (`%LOCALAPPDATA%\anvil\helpers`,
+or `<ANVIL_CONFIG_HOME>\helpers` when that variable is set) and let a non-elevated
+run compile it again. Set `ANVIL_WINDOWS_TREE_KILL=taskkill` only if you want that
+fallback on purpose; it does not warn. See [Tool cancellation](#tool-cancellation).
+
+**A cancelled Windows tool seems to wait after the main process has exited.** When the
+job-object helper is in use, the run stays open until every process in the job has
+exited. That is the guarantee, not a hang.
 
 **`No ticket directory yet`.** There is no `.anvil/tickets/` in the main worktree.
 Create a ticket with `anvil issue create "<title>"`, or point `ANVIL_TICKETS_DIR` at a
