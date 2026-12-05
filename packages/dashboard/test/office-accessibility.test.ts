@@ -303,7 +303,7 @@ describe('Office layout', () => {
     assert.deepEqual(fontSizes, ['1.05rem', '1.1rem'])
     assert.doesNotMatch(
       block,
-      /button|select|input|textarea|\ba\b[^{]*{[^}]*(?:padding|min-height|min-width|font-size|line-height)/,
+      /(?:button|select|input|textarea|\ba\b)[^{]*{[^}]*(?:padding|min-height|min-width|font-size|line-height)/,
     )
     assert.doesNotMatch(block, /\border\s*:|grid-template-areas|grid-row/)
   })
