@@ -786,6 +786,25 @@ describe('Office questions: browser client', () => {
     assert.equal(JSON.stringify(snap), before, 'asking and clearing must not mutate the snapshot')
   })
 
+  test('an unknown select value is answered as unsupported instead of being coerced to Q1', async () => {
+    const harness = createHarness(snapshot([slot('anvil')]))
+    await waitFor(
+      () => panelElement(harness, 'office-list-body').children.length > 0,
+      'the initial snapshot did not render',
+    )
+    const afterLoad = harness.fetchCalls.length
+    harness.consoleCalls.length = 0
+    panelElement(harness, 'office-question').value = 'not-a-question'
+    fire(panelElement(harness, 'office-question-ask'), 'click')
+    const output = panelElement(harness, 'office-question-result')
+    const text = output.text()
+    assert.match(text, /Unsupported question id: not-a-question/)
+    assert.match(text, /is not supported/)
+    assert.doesNotMatch(text, /Which slots have an incomplete doctor audit\?/)
+    assert.equal(harness.fetchCalls.length, afterLoad, 'an unsupported question must not fetch')
+    assert.deepEqual(harness.consoleCalls, [], 'an unsupported question must not log')
+  })
+
   test('a complete empty audit renders the status word once for one slot and for all slots', async () => {
     const snap = snapshot([slot('anvil'), slot('CountryTracker'), slot('cannon-clash')])
     const harness = createHarness(snap)

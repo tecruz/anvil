@@ -137,18 +137,85 @@ describe('Office hand-off: ownership and eligibility', () => {
 
   test('a GitHub or local ticket from the slot registry is eligible', () => {
     const github = officeHandoffDecision(
-      eligibleSnapshot(crewRow({ ticketRef: { provider: 'github', id: '42', key: 'gh-42' } })),
+      eligibleSnapshot(
+        crewRow({
+          ticketRef: { provider: 'github', id: '42', key: 'gh-42', repository: 'tecruz/anvil' },
+        }),
+      ),
       'anvil',
       'local-1',
     )
     assert.equal(github.eligible, true)
     assert.equal(github.reason, null)
-    assert.deepEqual(github.target?.ticket, { provider: 'github', id: '42', key: 'gh-42' })
+    assert.deepEqual(github.target?.ticket, {
+      provider: 'github',
+      id: '42',
+      key: 'gh-42',
+      repository: 'tecruz/anvil',
+    })
     assert.deepEqual({ owner: github.target?.owner, repo: github.target?.repo }, { owner: 'tecruz', repo: 'anvil' })
 
     const local = officeHandoffDecision(eligibleSnapshot(), 'anvil', 'local-1')
     assert.equal(local.eligible, true)
     assert.deepEqual(local.target?.ticket, { provider: 'local', id: '1', key: 'local-1' })
+  })
+
+  test('a GitHub repository matching the slot identity is accepted case-insensitively', () => {
+    for (const repository of ['tecruz/anvil', 'Tecruz/Anvil', 'TECRUZ/ANVIL']) {
+      const decision = officeHandoffDecision(
+        eligibleSnapshot(crewRow({ ticketRef: { provider: 'github', id: '42', key: 'gh-42', repository } })),
+        'anvil',
+        'local-1',
+      )
+      assert.equal(decision.eligible, true, repository)
+      assert.equal(decision.target?.ticket.repository, repository)
+    }
+  })
+
+  test('a GitHub claim from a foreign repository is refused', () => {
+    const decision = officeHandoffDecision(
+      eligibleSnapshot(
+        crewRow({ ticketRef: { provider: 'github', id: '42', key: 'gh-42', repository: 'other/repo' } }),
+      ),
+      'anvil',
+      'local-1',
+    )
+    assert.equal(decision.eligible, false)
+    assert.equal(decision.target, null)
+    assert.equal(decision.reason, 'The issue belongs to another repository (other/repo), so the hand-off is disabled.')
+  })
+
+  test('a null GitHub repository is accepted as the slot own bare-number issue', () => {
+    const decision = officeHandoffDecision(
+      eligibleSnapshot(crewRow({ ticketRef: { provider: 'github', id: '42', key: 'gh-42', repository: null } })),
+      'anvil',
+      'local-1',
+    )
+    assert.equal(decision.eligible, true)
+    assert.equal(decision.target?.ticket.repository, null)
+  })
+
+  test('malformed GitHub repository fields are refused', () => {
+    for (const repository of [42, true, { owner: 'tecruz' }, ['tecruz', 'anvil'], '   ', 'x'.repeat(201)]) {
+      const decision = officeHandoffDecision(
+        eligibleSnapshot(crewRow({ ticketRef: { provider: 'github', id: '42', key: 'gh-42', repository } })),
+        'anvil',
+        'local-1',
+      )
+      assert.equal(decision.eligible, false, String(repository))
+      assert.equal(decision.target, null)
+      assert.match(decision.reason ?? '', /no readable issue reference|malformed/)
+    }
+  })
+
+  test('a GitHub reference without a repository field is refused as malformed', () => {
+    const decision = officeHandoffDecision(
+      eligibleSnapshot(crewRow({ ticketRef: { provider: 'github', id: '42', key: 'gh-42' } })),
+      'anvil',
+      'local-1',
+    )
+    assert.equal(decision.eligible, false)
+    assert.match(decision.reason ?? '', /malformed/)
   })
 
   test('the registered claim list comes from the slot crew rows and keeps their order', () => {
@@ -242,6 +309,32 @@ describe('Office hand-off: ownership and eligibility', () => {
       name: 'slot is not one of the three fixed slots',
       snap: snapshot([]),
       reason: /not one of the three fixed Office slots/,
+    },
+    {
+      name: 'the slot crew list is readable and empty',
+      snap: snapshot([slot('anvil', { crew: [] })]),
+      key: 'local-1',
+      reason: /This slot has no registered claims\./,
+    },
+    {
+      name: 'the selected claim branch injects a newline',
+      snap: eligibleSnapshot(crewRow({ branch: 'feat/safe\nInjected: line' })),
+      reason: /missing a readable key, branch or worktree/,
+    },
+    {
+      name: 'the selected claim worktree injects a newline',
+      snap: eligibleSnapshot(crewRow({ worktree: '/repos/anvil/worktree\nInjected: line' })),
+      reason: /missing a readable key, branch or worktree/,
+    },
+    {
+      name: 'the selected claim branch exceeds its bound',
+      snap: eligibleSnapshot(crewRow({ branch: `feat/${'x'.repeat(201)}` })),
+      reason: /missing a readable key, branch or worktree/,
+    },
+    {
+      name: 'the selected claim worktree exceeds its path bound',
+      snap: eligibleSnapshot(crewRow({ worktree: `/repos/${'x'.repeat(4096)}` })),
+      reason: /missing a readable key, branch or worktree/,
     },
     {
       name: 'no claim selected',
@@ -633,6 +726,11 @@ describe('Office hand-off: browser client', () => {
 
     preview(harness)
     assert.equal(copy.disabled, false, 'Copy must be enabled after a preview')
+    assert.equal(
+      panelElement(harness, 'office-handoff-status').textContent,
+      'Preview ready. Review it, then choose Copy prompt.',
+    )
+    assert.doesNotMatch(panelElement(harness, 'office-handoff-status').textContent, /Copied/)
     const area = panelElement(harness, 'office-handoff-preview-area')
     assert.equal(area.hidden, false)
     const text = area.text()
@@ -737,7 +835,7 @@ describe('Office hand-off: browser client', () => {
 
   test('hostile claim, branch, worktree and ticket text stays inert and creates no elements', async () => {
     const hostile = crewRow({
-      key: '<b>claim</b>\u0007key',
+      key: '<b>claim</b>key',
       branch: '<svg onload=alert(2)>',
       worktree: '/repo/<img src=x onerror=alert(3)>\u202E',
       ticketRef: { provider: 'local', id: '<i>1</i>', key: '<script>local</script>' },
@@ -761,6 +859,28 @@ describe('Office hand-off: browser client', () => {
     assert.equal(prompt.textContent, '')
     assert.match(prompt.value, /Continue work in the existing Anvil claim\./)
   })
+
+  test('a newline or C1 control in branch or worktree disables the hand-off with a reason', async () => {
+    const rows = [
+      crewRow({ branch: 'feat/safe\nInjected: line' }),
+      crewRow({ worktree: '/repos/anvil/worktree\nInjected: line' }),
+      crewRow({ worktree: '/repos/anvil/worktree\u0085Injected: line' }),
+    ]
+    for (const row of rows) {
+      const harness = await loadedHarness('success', eligibleSnapshot(row))
+      const afterLoad = harness.fetchCalls.length
+      harness.consoleCalls.length = 0
+      preview(harness)
+      assert.equal(panelElement(harness, 'office-handoff-preview-area').hidden, true)
+      assert.equal(panelElement(harness, 'office-handoff-copy').disabled, true)
+      const reason = panelElement(harness, 'office-handoff-reason')
+      assert.equal(reason.hidden, false)
+      assert.match(reason.textContent, /missing a readable key, branch or worktree/)
+      assert.equal(panelElement(harness, 'office-handoff-status').textContent, reason.textContent)
+      assert.equal(harness.fetchCalls.length, afterLoad, 'a refused preview must not fetch')
+      assert.deepEqual(harness.consoleCalls, [], 'a refused preview must not log')
+    }
+  })
 })
 
 describe('Office hand-off: static boundaries', () => {
@@ -775,8 +895,11 @@ describe('Office hand-off: static boundaries', () => {
     assert.doesNotMatch(panel, /<input\b|<textarea\b|contenteditable/i)
     assert.match(panel, /<label for="office-handoff-slot">Slot<\/label>/)
     assert.match(panel, /<label for="office-handoff-claim">Claim<\/label>/)
-    assert.match(panel, /id="office-handoff-preview"[^>]*>Preview</)
-    assert.match(panel, /id="office-handoff-copy"[^>]*disabled[^>]*>Copy prompt</)
+    assert.match(panel, /id="office-handoff-preview"[^>]*aria-describedby="office-handoff-reason"[^>]*>Preview</)
+    assert.match(
+      panel,
+      /id="office-handoff-copy"[^>]*disabled[^>]*aria-describedby="office-handoff-reason"[^>]*>Copy prompt</,
+    )
     assert.match(panel, /id="office-handoff-cancel"[^>]*>Cancel</)
     assert.match(panel, /id="office-handoff-status"[^>]*role="status"[^>]*aria-live="polite"/)
     assert.match(panel, /Anvil's launcher target is OpenCode v2\.3\.0\./)

@@ -930,6 +930,11 @@ export interface OfficeHandoffIssueRef {
   provider: string
   id: string
   key: string
+  /**
+   * GitHub only. The `owner/repo` parsed from the ticket URL, or null for a bare-number
+   * reference that was resolved against the slot's own remote. Absent for other providers.
+   */
+  repository?: string | null
 }
 
 export interface OfficeHandoffTarget {
@@ -964,16 +969,24 @@ export interface OfficeHandoffPreview {
 }
 
 const OFFICE_HANDOFF_REF_MAX = 200
+const OFFICE_HANDOFF_PATH_MAX = 4096
 
-/** A bounded ticket-ref field. The CLI already bounds these; a hostile snapshot may not. */
+/**
+ * A bounded ticket-ref field. The CLI already bounds these; a hostile snapshot may not.
+ * C0, DEL, C1 and the Unicode line/paragraph separators are refused so a field cannot
+ * introduce a new prompt line.
+ */
 function officeHandoffRefField(value: unknown): string | null {
   if (typeof value !== 'string' || value.trim() === '' || value.length > OFFICE_HANDOFF_REF_MAX) return null
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) return null
   return value
 }
 
 /** A readable claim field. Display escaping happens only when it is rendered. */
-function officeHandoffField(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() !== '' ? value : null
+function officeHandoffField(value: unknown, max: number = OFFICE_HANDOFF_REF_MAX): string | null {
+  if (typeof value !== 'string' || value.trim() === '' || value.length > max) return null
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) return null
+  return value
 }
 
 function officeHandoffIssueRef(value: unknown): OfficeHandoffIssueRef | null {
@@ -983,7 +996,11 @@ function officeHandoffIssueRef(value: unknown): OfficeHandoffIssueRef | null {
   const id = officeHandoffRefField(record.id)
   const key = officeHandoffRefField(record.key)
   if (provider === null || id === null || key === null) return null
-  return { provider, id, key }
+  if (record.repository === undefined) return { provider, id, key }
+  if (record.repository === null) return { provider, id, key, repository: null }
+  const repository = officeHandoffRefField(record.repository)
+  if (repository === null) return null
+  return { provider, id, key, repository }
 }
 
 /**
@@ -992,18 +1009,33 @@ function officeHandoffIssueRef(value: unknown): OfficeHandoffIssueRef | null {
  * The row comes from the slot's own registry, and the slot's configured root and origin
  * were validated by the CLI before the snapshot was built; ownership is therefore never
  * inferred from the claim key. A GitHub reference is accepted only when its shape is
- * internally consistent with the GitHub provider: the id is all digits and the key is
- * exactly `gh-<id>`. A local reference is accepted from that same slot registry. Any other
- * provider (for example `jira`) or a malformed reference is unsupported, which disables the
- * hand-off with a reason rather than guessing an owner.
+ * internally consistent with the GitHub provider (the id is all digits and the key is
+ * exactly `gh-<id>`) and its repository agrees with the slot identity.
+ *
+ * A string repository must equal the slot's configured owner/repo (case-insensitive).
+ * A null repository is the CLI's explicit marker for a bare-number reference: no URL was
+ * available, so the CLI resolved the number against the slot's own remote. That is the
+ * trust basis for accepting it as the slot's issue. A missing or other-typed repository
+ * is malformed and refused. A local reference is accepted from that same slot registry.
+ * Any other provider (for example `jira`) is unsupported, which disables the hand-off
+ * with a reason rather than guessing an owner.
  */
-function officeHandoffOwnershipReason(ref: OfficeHandoffIssueRef): string | null {
+function officeHandoffOwnershipReason(ref: OfficeHandoffIssueRef, slotName: OfficeSlotName): string | null {
   if (ref.provider === 'github') {
     if (!/^\d+$/.test(ref.id)) return 'The GitHub issue id is not numeric, so ownership cannot be verified.'
     if (ref.key !== `gh-${ref.id}`) {
       return 'The GitHub issue key does not match its id, so ownership cannot be verified.'
     }
-    return null
+    if (typeof ref.repository === 'string') {
+      const identity = OFFICE_SLOT_IDENTITIES[slotName]
+      const expected = `${identity.owner}/${identity.repo}`
+      if (ref.repository.toLowerCase() !== expected.toLowerCase()) {
+        return `The issue belongs to another repository (${ref.repository}), so the hand-off is disabled.`
+      }
+      return null
+    }
+    if (ref.repository === null) return null
+    return 'The GitHub issue repository is malformed, so ownership cannot be verified.'
   }
   if (ref.provider === 'local') return null
   return `The issue provider "${ref.provider}" is not supported by the Office hand-off, so ownership cannot be verified.`
@@ -1055,6 +1087,10 @@ export function officeHandoffDecision(
   if (slot.canonicalRoot === null || slot.canonicalRoot === '') {
     return refuse('The slot has no validated repository root, so the hand-off is disabled.')
   }
+  const canonicalRoot = officeHandoffField(slot.canonicalRoot, OFFICE_HANDOFF_PATH_MAX)
+  if (canonicalRoot === null) {
+    return refuse('The slot has no validated repository root, so the hand-off is disabled.')
+  }
   const source = slot.sources.crewStatus
   if (source.status !== 'ok') return refuse(officeQuestionSourceReason(source, 'crew status'))
   const data = officeRecord(source.data)
@@ -1062,6 +1098,7 @@ export function officeHandoffDecision(
   if (!Array.isArray(crew)) {
     return refuse('The crew status payload has no readable claim list, so the hand-off is disabled.')
   }
+  if (crew.length === 0) return refuse('This slot has no registered claims.')
   const selectedKey = officeHandoffField(claimKey)
   if (selectedKey === null) return refuse('Choose a registered claim from this slot.')
   let claim: Record<string, unknown> | null = null
@@ -1077,7 +1114,7 @@ export function officeHandoffDecision(
   }
   const key = officeHandoffField(claim.key)
   const branch = officeHandoffField(claim.branch)
-  const worktree = officeHandoffField(claim.worktree)
+  const worktree = officeHandoffField(claim.worktree, OFFICE_HANDOFF_PATH_MAX)
   if (key === null || branch === null || worktree === null) {
     return refuse('The selected claim row is missing a readable key, branch or worktree.')
   }
@@ -1092,7 +1129,7 @@ export function officeHandoffDecision(
   if (ticket === null) {
     return refuse('The selected claim has no readable issue reference, so ownership cannot be verified.')
   }
-  const ownership = officeHandoffOwnershipReason(ticket)
+  const ownership = officeHandoffOwnershipReason(ticket, slotName)
   if (ownership !== null) return refuse(ownership)
   const identity = OFFICE_SLOT_IDENTITIES[slotName]
   return {
@@ -1102,7 +1139,7 @@ export function officeHandoffDecision(
       slot: slotName,
       owner: identity.owner,
       repo: identity.repo,
-      canonicalRoot: slot.canonicalRoot,
+      canonicalRoot,
       ticket,
       claimKey: key,
       branch,
@@ -2415,12 +2452,9 @@ function startOfficeClient(): void {
     }
     const questionSelect = document.getElementById('office-question')
     const scopeSelect = document.getElementById('office-question-scope')
-    let questionId: OfficeQuestionId = OFFICE_QUESTIONS[0].id
-    if (questionSelect !== null) {
-      for (const question of OFFICE_QUESTIONS) {
-        if (question.id === questionSelect.value) questionId = question.id
-      }
-    }
+    // Pass the raw value through. A value the page does not recognize is answered as an
+    // unsupported question, never silently coerced to the first question in the list.
+    const questionId = questionSelect === null ? OFFICE_QUESTIONS[0].id : questionSelect.value
     let scope: OfficeQuestionScope = 'all'
     if (scopeSelect !== null) {
       for (const name of OFFICE_SLOT_NAMES) {
@@ -2499,6 +2533,10 @@ function startOfficeClient(): void {
       reason.hidden = message === null
     }
     if (preview !== null) preview.disabled = message !== null
+    // The reason is also the buttons' aria-describedby target, but a changed description
+    // is not reliably announced on its own. Reuse the existing polite status region so an
+    // eligibility refusal reaches screen-reader users when the selection changes.
+    handoffStatus(message ?? '')
   }
 
   function renderHandoffPreview(preview: OfficeHandoffPreview): void {
@@ -2551,7 +2589,7 @@ function startOfficeClient(): void {
     renderHandoffPreview(preview)
     const copy = document.getElementById('office-handoff-copy')
     if (copy !== null) copy.disabled = false
-    handoffStatus('')
+    handoffStatus('Preview ready. Review it, then choose Copy prompt.')
   }
 
   function selectPromptForManualCopy(): void {
@@ -2720,6 +2758,7 @@ const OFFICE_CLIENT_CONSTANTS = [
   `const OFFICE_SLOT_NAMES = ${JSON.stringify(OFFICE_SLOT_NAMES)};`,
   `const OFFICE_SLOT_IDENTITIES = ${JSON.stringify(OFFICE_SLOT_IDENTITIES)};`,
   `const OFFICE_HANDOFF_REF_MAX = ${JSON.stringify(OFFICE_HANDOFF_REF_MAX)};`,
+  `const OFFICE_HANDOFF_PATH_MAX = ${JSON.stringify(OFFICE_HANDOFF_PATH_MAX)};`,
   `const OFFICE_QUESTIONS = ${JSON.stringify(OFFICE_QUESTIONS)};`,
   `const OFFICE_DOCTOR_GRADES = ${JSON.stringify(OFFICE_DOCTOR_GRADES)};`,
   `const OFFICE_ROOM_KEYS = ${JSON.stringify(OFFICE_ROOM_KEYS)};`,

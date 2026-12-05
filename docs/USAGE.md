@@ -931,13 +931,23 @@ recorded liveness, and shows the full prompt as readonly text. **Copy prompt** b
 only after that preview. **Cancel** clears the preview locally and does nothing else.
 
 The hand-off is disabled, with a plain-text reason, when the slot is not validated, the cached
-`crew status` source did not run, failed or is malformed, the selected row is missing, not
-present or unreadable, worktree membership is unavailable, or the claim has no readable issue
-reference that the slot can own. A GitHub reference is accepted only when its numeric id and
-`gh-<id>` key agree; a local reference is accepted from that slot's own registry. Any other
-provider, such as Jira, is unsupported. Ownership is never inferred from the claim key.
-Liveness and the snapshot time are shown as facts and do not by themselves disable the
-hand-off, but nothing is revalidated or refreshed.
+`crew status` source did not run, failed or is malformed, the slot has no registered claims,
+the selected row is missing, not present or unreadable, worktree membership is unavailable,
+or the claim has no readable issue reference that the slot can own. A GitHub reference is
+accepted only when its numeric id and `gh-<id>` key agree and its repository matches the
+slot's configured `owner/repo` (case-insensitive). The snapshot carries only that parsed
+`owner/repo`, never the issue URL, its credentials, query or fragment. A GitHub claim with no
+URL is a bare-number reference that the CLI resolved against the slot's own remote, so its
+repository is `null` and the page trusts it as that slot's issue. A GitHub URL that does not
+name a GitHub repository disables the hand-off instead. A local reference is accepted from
+that slot's own registry. Any other provider, such as Jira, is unsupported. Ownership is
+never inferred from the claim key. Liveness and the snapshot time are shown as facts and do
+not by themselves disable the hand-off, but nothing is revalidated or refreshed.
+
+Eligibility refusals are written to the panel reason and announced through the panel's polite
+status region, and both **Preview** and **Copy prompt** are described by that reason. A
+successful preview announces that the preview is ready and prompts you to choose **Copy
+prompt**; it never claims anything was copied.
 
 The prompt is plain text with ids and paths only. It tells OpenCode to read `.anvil/ticket.md`
 for the task, acceptance criteria and verify commands, and to read the repository `AGENTS.md`

@@ -121,7 +121,7 @@ interface CrewMember {
   statusProbe?: 'ok' | 'unavailable'
   statusReadOk?: boolean
   uncommitted?: number | null
-  ticketRef?: { provider: string; id: string; key: string } | null
+  ticketRef?: { provider: string; id: string; key: string; repository?: string | null } | null
   ticketRefReason?: string | null
 }
 
@@ -492,7 +492,7 @@ describe('portfolio claim membership through crew status', () => {
 })
 
 describe('portfolio ticket references in crew status', () => {
-  test('a portfolio row carries the bounded registry ticket reference without its URL', () => {
+  test('a portfolio row carries the bounded registry repository, never the URL or its credentials', () => {
     const { env, git } = isolated()
     const root = temp('anvil-ticket-ref-')
     const repo = makeRepo(git, join(root, 'repo'))
@@ -502,14 +502,70 @@ describe('portfolio ticket references in crew status', () => {
         provider: 'github',
         id: '42',
         key: 'gh-42',
-        url: 'https://user:secret@github.com/tecruz/anvil/issues/42',
+        url: 'https://user:secret@github.com/tecruz/anvil/issues/42?token=hidden#fragment',
       },
     })
 
     const { member } = successful(repo, portfolioEnv(env))
-    assert.deepEqual(member.ticketRef, { provider: 'github', id: '42', key: 'gh-42' })
+    assert.deepEqual(member.ticketRef, {
+      provider: 'github',
+      id: '42',
+      key: 'gh-42',
+      repository: 'tecruz/anvil',
+    })
     assert.equal(member.ticketRefReason, null)
     assert.equal('url' in (member.ticketRef ?? {}), false)
+    const serialized = JSON.stringify(member.ticketRef)
+    assert.doesNotMatch(serialized, /secret|token=hidden|fragment|https?:|github\.com/)
+  })
+
+  test('a foreign-repository URL is emitted as its owner/repo, not presented as the slot', () => {
+    const { env, git } = isolated()
+    const root = temp('anvil-ticket-ref-foreign-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    const worktree = addWorktree(git, repo, root)
+    writeClaim(repo, worktree, {
+      ticket: {
+        provider: 'github',
+        id: '42',
+        key: 'gh-42',
+        url: 'https://github.com/other/repo/issues/42',
+      },
+    })
+
+    const { member } = successful(repo, portfolioEnv(env))
+    assert.equal(member.ticketRef?.repository, 'other/repo')
+    assert.equal(member.ticketRefReason, null)
+  })
+
+  test('a bare-number GitHub reference carries a null repository', () => {
+    const { env, git } = isolated()
+    const root = temp('anvil-ticket-ref-bare-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    const worktree = addWorktree(git, repo, root)
+    writeClaim(repo, worktree, {
+      ticket: { provider: 'github', id: '42', key: 'gh-42' },
+    })
+
+    const { member } = successful(repo, portfolioEnv(env))
+    assert.equal(member.ticketRef?.repository, null)
+    assert.equal(member.ticketRefReason, null)
+  })
+
+  test('an unparseable GitHub URL is refused instead of being passed through', () => {
+    const { env, git } = isolated()
+    const root = temp('anvil-ticket-ref-unparseable-')
+    const repo = makeRepo(git, join(root, 'repo'))
+    const worktree = addWorktree(git, repo, root)
+    const cases = ['https://gitlab.com/tecruz/anvil/-/issues/42', 'https://github.com/tecruz/anvil', 'not a URL']
+    for (const url of cases) {
+      writeClaim(repo, worktree, {
+        ticket: { provider: 'github', id: '42', key: 'gh-42', url },
+      })
+      const { member } = successful(repo, portfolioEnv(env))
+      assert.equal(member.ticketRef, null, url)
+      assert.match(member.ticketRefReason ?? '', /does not name a GitHub repository/, url)
+    }
   })
 
   test('the reference is refused with a reason instead of being emitted partially', () => {
