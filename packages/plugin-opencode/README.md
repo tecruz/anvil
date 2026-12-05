@@ -83,6 +83,37 @@ worktree directly, in the plugin process. It needs no `anvil` on `PATH`, fails w
 same "no ticket context" message whether the CLI is installed or not, and never runs a
 command, so it cannot bill or fetch anything.
 
+`anvil_doctor`, `anvil_plan` and `anvil_status` honour the host's abort. Cancelling a
+tool stops the CLI and its descendants, including after the leader process has already
+exited. On the default path that guarantee is the same on every OS; on Windows the
+fallback described below is the exception. `anvil_ticket` is not on this path: it
+does not start a process.
+
+On Windows the default is a small helper, compiled once per user account from source embedded
+in anvil with the in-box .NET Framework `csc.exe`, cached under
+`%LOCALAPPDATA%\anvil\helpers` (or `<ANVIL_CONFIG_HOME>\helpers` when
+`ANVIL_CONFIG_HOME` is set), and verified against the source hash before every use. The first Windows tool
+call after a fresh install, or after the cache is deleted, pays a one-time compile
+that can take tens of seconds; later calls reuse the cache. The
+helper runs the command in a Windows job object. A cancelled or completed run stays open
+until that job is empty, so a descendant that outlives the leader is still part of the
+result or of the abort.
+
+If the helper cannot be used — a missing `csc.exe`, an unusable cache, a helper directory
+inside a git checkout, or antivirus or SmartScreen blocking the freshly compiled unsigned
+executable — that run falls back to the previous bounded `taskkill /T` and anvil emits a
+one-time warning that names the reason. `taskkill /T` cannot reach descendants after the
+leader has exited. Set `ANVIL_WINDOWS_TREE_KILL=taskkill` in the environment OpenCode itself
+runs in to select that fallback deliberately; it does not warn, and the plugin does
+not forward the variable into the agent's shell.
+
+A helper compiled from an elevated process is owned by Administrators. A later
+non-elevated run will refuse it, warn once, and use `taskkill /T` until you delete the
+`helpers` directory and let anvil compile it again as the current user.
+
+See [Tool cancellation](../../docs/USAGE.md#tool-cancellation) and
+[ADR-0031](../../docs/adr/0031-windows-job-object-shepherd.md).
+
 ## The hooks
 
 Three, and each one exists because of a failure mode it prevents:
@@ -120,6 +151,19 @@ check that the host actually registered it.
 **A tool says `anvil doctor failed: ...`.** The CLI is not on the `PATH` the agent
 runs with, or the command exited non-zero. Run the same command in the same directory
 to see the real error; the tool surfaces the CLI's message, not a summary of it.
+
+**A one-time warning says Windows cancellation is using `taskkill /T`.** The job-object
+helper could not be used in this process. The warning names the reason. Antivirus or
+SmartScreen may have blocked the freshly compiled unsigned helper; a helper compiled
+while elevated will also be refused until you delete the `helpers` directory
+(`%LOCALAPPDATA%\anvil\helpers`, or `<ANVIL_CONFIG_HOME>\helpers`) and let a
+non-elevated run compile it again. Cancellation still stops the direct child, but
+descendants that outlive the leader may be left running. See
+[Tool cancellation](../../docs/USAGE.md#tool-cancellation).
+
+**A cancelled Windows tool seems to wait after the main process has exited.** When the
+job-object helper is in use, the run stays open until every process in the job has
+exited. That is the guarantee, not a hang.
 
 **`anvil_ticket` says there is no ticket context.** The directory is not an anvil claim,
 or `anvil issue pull` has not been run in it. A claim writes `.anvil/ticket.md` into its
