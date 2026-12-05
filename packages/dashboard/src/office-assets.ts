@@ -632,6 +632,14 @@ ${spriteRules()}
 @media (max-width: 48rem) {
   .office-details-rail { grid-template-columns: minmax(0, 1fr); }
 }
+/* Two forms side by side from 64rem so the floor starts near the fold. The DOM order is
+   unchanged (questions, hand-off, floor, list), so keyboard and screen-reader order are too;
+   below 64rem nothing changes and the sections stack in that same order. */
+@media (min-width: 64rem) {
+  main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1rem; align-items: start; }
+  .office-handoff { margin-top: 1rem; }
+  .office-scene, .office-list { grid-column: 1 / -1; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.001ms !important;
