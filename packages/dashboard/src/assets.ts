@@ -142,6 +142,7 @@ li { margin: 0.2rem 0; }
 .mapcolumn { border: 1px solid #8884; border-radius: 4px; padding: 0.5rem; }
 .mapnode { display: block; width: 100%; min-height: var(--control-h); text-align: left; margin: 0.25rem 0; padding: 0.35rem 0.5rem; border: 1px solid var(--control-border); border-radius: 4px; background: transparent; color: inherit; font-weight: normal; overflow-wrap: anywhere; }
 .mapnode.selected { outline: 2px solid var(--ok); }
+.mapnode.selected:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .mapnode.unknown { border-style: dashed; }
 .mapedge { padding: 0.2rem 0; border-top: 1px solid #8884; overflow-wrap: anywhere; }
 `

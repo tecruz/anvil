@@ -84,6 +84,11 @@ describe('Dashboard contrast', () => {
     assert.match(CSS, /\.badge\.unknown[^{]*{\s*color:\s*var\(--muted\)/)
     assert.match(CSS, /\.badge\.ok[^{]*{\s*color:\s*var\(--ok\)/)
     assert.match(CSS, /\.muted\s*{[^}]*color:\s*var\(--muted\)/)
+    for (const selector of ['#scope', '#stamp', '\\.notes']) {
+      assert.match(CSS, new RegExp(`^${selector}\\s*{[^}]*color:\\s*var\\(--muted\\)`, 'm'), selector)
+    }
+    assert.doesNotMatch(CSS, /(?:^|[;{]\s*)(?:color|background):\s*#[0-9a-f]{4}(?![0-9a-f])/im)
+    assert.match(CSS, /\.mapnode\.selected:focus-visible\s*{[^}]*outline:\s*3px solid var\(--accent\)/)
     assert.match(CSS, /\.error\s*{[^}]*background:\s*var\(--danger-bg\)/)
   })
 })
