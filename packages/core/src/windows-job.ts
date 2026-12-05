@@ -388,6 +388,10 @@ internal static class Program
             return Fail(nonce, "create-process", Marshal.GetLastWin32Error());
         }
 
+        // If this shepherd is terminated between CreateProcessW(CREATE_SUSPENDED) above and
+        // AssignProcessToJobObject below, the suspended target is orphaned: it never runs, but
+        // it holds inherited pipe handles until it is cleaned up. This is an accepted
+        // micro-window inherent to a user-mode shepherd.
         IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
         if (job == IntPtr.Zero)
         {
@@ -767,7 +771,14 @@ export interface WindowsSddlAce {
   sid: string
 }
 
-/** The FILE meaning of the generic SDDL access tokens (per the brief and winnt.h). */
+/**
+ * The FILE meaning of the generic SDDL access tokens (per the brief and winnt.h).
+ *
+ * The two-letter generic tokens (RP/WP/DT/LO/CR) are the directory-service names that share
+ * these bit positions; the table deliberately interprets them with their FILE values. Any
+ * unknown token is treated as all rights (SDDL_ALL_RIGHTS), so it fails closed rather than
+ * silently ignoring a right.
+ */
 const SDDL_RIGHT_BITS: Readonly<Record<string, number>> = {
   CC: 0x1,
   DC: 0x2,
@@ -1069,6 +1080,18 @@ interface CompileRequest {
   timeoutMs: number
 }
 
+interface CompiledShepherd {
+  ok: boolean
+  exePath?: string
+  reason?: string
+  /**
+   * sha256 of the executable this process wrote and installed. Absent when the compile lost a
+   * race and accepted another process's already-installed pair, which still needs vetting on a
+   * custom base.
+   */
+  compiledSha256?: string
+}
+
 /**
  * Test seams for the cancellation failure branches and the Windows helper.
  *
@@ -1096,8 +1119,12 @@ export const cancellationHooks: {
   compileWindowsShepherd?: (request: CompileRequest) => Promise<void>
   /** Test seam: locate csc.exe. Defaults to the SystemRoot Framework paths. */
   windowsCscPath?: (env: NodeJS.ProcessEnv) => string | null
-  /** Test seam: the verified helper's own `--check-dir` run. */
-  checkWindowsHelperDir?: (exePath: string, dir: string) => Promise<boolean>
+  /**
+   * Test seam: run `executable --check-dir dir targetExe`. The executable is the cached helper
+   * (default base or a helper this process compiled) or a freshly compiled vetter (custom base
+   * with a pre-existing cache).
+   */
+  checkWindowsHelperDir?: (executable: string, dir: string, targetExe: string) => Promise<boolean>
   /** Test seam: apply the owner-only ACL to the helper directory. */
   applyWindowsHelperDirAcl?: (dir: string) => Promise<void>
   /** Test seam: environment used for the helper directory and compiler resolution. */
@@ -1118,7 +1145,13 @@ const warned = new Set<string>()
 const checkedHelperDirs = new Set<string>()
 const privateHelperDirs = new Set<string>()
 const helperInCheckoutForUse = new Map<string, boolean>()
-const compilesInFlight = new Map<string, Promise<void>>()
+const compilesInFlight = new Map<string, Promise<string | undefined>>()
+/** Helper executables this process compiled and installed, keyed by dir + sha256. */
+const compiledHelperShas = new Set<string>()
+/** Cached executables a custom-base vetter accepted, keyed by dir + sha256. */
+const vettedHelperShas = new Set<string>()
+/** In-flight vetter preparation, shared by concurrent callers for one helper directory. */
+const vettersInFlight = new Map<string, Promise<HelperVettingResult>>()
 
 /**
  * The last Windows spawn-time decision. Read-only diagnostics for tests and support.
@@ -1141,6 +1174,9 @@ export function resetWindowsJobStateForTests(): void {
   privateHelperDirs.clear()
   helperInCheckoutForUse.clear()
   compilesInFlight.clear()
+  compiledHelperShas.clear()
+  vettedHelperShas.clear()
+  vettersInFlight.clear()
   lastMode = { mode: 'taskkill', reason: 'undecided' }
 }
 
@@ -1191,6 +1227,41 @@ function appendPath(base: string, ...parts: string[]): string {
 function resolveHelperBase(override: string): string {
   if (isWindowsStylePath(override) || process.platform === 'win32') return win32.resolve(override)
   return resolve(override)
+}
+
+export type WindowsHelperBaseKind = 'default' | 'custom'
+
+function comparableWindowsPath(path: string): string {
+  const normalised = win32.resolve(path)
+  // Keep a drive root's trailing separator so the boundary test below still works.
+  const trimmed = normalised.length > 3 ? normalised.replace(/[\\/]+$/, '') : normalised
+  return trimmed.toLowerCase()
+}
+
+function isWindowsPathWithin(child: string, parent: string): boolean {
+  const childPath = comparableWindowsPath(child)
+  const parentPath = comparableWindowsPath(parent)
+  if (childPath === parentPath) return true
+  const boundary = parentPath.endsWith('\\') ? parentPath : `${parentPath}\\`
+  return childPath.startsWith(boundary)
+}
+
+/**
+ * Whether the helper base is the default per-user location or an explicit custom one.
+ *
+ * The default base is %LOCALAPPDATA% when it lies inside %USERPROFILE%. The user profile is
+ * created by the system for this user, and the privacy gate has verified its DACL is private,
+ * so no other account could have created a component or planted a file inside it. A custom
+ * base (ANVIL_CONFIG_HOME set, LOCALAPPDATA outside the profile, or USERPROFILE missing) may
+ * be a directory another account created, whose owner `icacls /save` cannot report.
+ */
+export function windowsHelperBaseKind(env: NodeJS.ProcessEnv = process.env): WindowsHelperBaseKind {
+  const override = env.ANVIL_CONFIG_HOME
+  if (override !== undefined && override !== '') return 'custom'
+  const localAppData = env.LOCALAPPDATA ?? ''
+  const userProfile = env.USERPROFILE ?? ''
+  if (!/^[A-Za-z]:[\\/]/.test(localAppData) || !/^[A-Za-z]:[\\/]/.test(userProfile)) return 'custom'
+  return isWindowsPathWithin(localAppData, userProfile) ? 'default' : 'custom'
 }
 
 /** The helper base and directory, or a named fallback reason. */
@@ -1348,15 +1419,15 @@ async function saveWindowsAcl(path: string, env: NodeJS.ProcessEnv): Promise<Win
  *
  * This runs before anything in the helper location is created, ACL-rewritten or executed.
  * It walks the existing chain from the volume root to the helper directory, plus the exe and
- * sidecar when present, refuses symlinks/junctions below the base, and reads every DACL with
- * `icacls /save` (never by running the helper). The returned string is a fallback reason, or
- * null when the location is acceptable.
+ * sidecar when present, refuses symlinks/junctions at and below the base, and reads every DACL
+ * with `icacls /save` (never by running the helper). The returned string is a fallback reason,
+ * or null when the location is acceptable.
  *
- * Residuals (also named in the CHANGELOG): a same-user writer is accepted by ADR-0031, and a
- * pre-existing component created by ANOTHER account whose DACL grants that account nothing is
- * invisible to `icacls /save` because it does not report the owner; the owner check is the
- * C# `--check-dir`, which runs after this gate but executes the cached helper. That requires
- * the user to point ANVIL_CONFIG_HOME/LOCALAPPDATA at a location another account created.
+ * Residual (also named in the CHANGELOG): a same-user writer is accepted by ADR-0031. The gate
+ * cannot report an object's owner, so a pre-existing tree created by another account can pass
+ * it. A custom helper base is closed for that case before first use by the vetter in
+ * `ensureWindowsShepherd`; a default base is inside the system-created, gate-verified user
+ * profile.
  */
 export async function checkWindowsHelperPrivacy(
   base: string,
@@ -1660,18 +1731,23 @@ function installFile(temp: string, destination: string): boolean {
   }
 }
 
-function defaultApplyAcl(dir: string): Promise<void> {
+function defaultApplyAcl(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
   if (process.platform !== 'win32') return Promise.resolve()
   return (async () => {
-    const icacls = `${systemRootPath(process.env)}\\System32\\icacls.exe`
-    const sid = await currentWindowsUserSid(process.env)
+    const icacls = `${systemRootPath(env)}\\System32\\icacls.exe`
+    const sid = await currentWindowsUserSid(env)
     await runWindowsTool(icacls, [dir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F'])
   })()
 }
 
-function defaultCheckHelperDir(exePath: string, dir: string): Promise<boolean> {
+function defaultCheckHelperDir(
+  executable: string,
+  dir: string,
+  targetExe: string,
+  _env: NodeJS.ProcessEnv,
+): Promise<boolean> {
   if (process.platform !== 'win32') return Promise.resolve(true)
-  return execFileAsync(exePath, ['--check-dir', dir, exePath], {
+  return execFileAsync(executable, ['--check-dir', dir, targetExe], {
     windowsHide: true,
     shell: false,
     timeout: WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS,
@@ -1688,14 +1764,24 @@ function defaultCheckHelperDir(exePath: string, dir: string): Promise<boolean> {
   )
 }
 
-async function applyHelperAcl(dir: string): Promise<void> {
-  const apply = cancellationHooks.applyWindowsHelperDirAcl ?? defaultApplyAcl
-  await apply(dir)
+async function applyHelperAcl(dir: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const hook = cancellationHooks.applyWindowsHelperDirAcl
+  if (hook !== undefined) {
+    await hook(dir)
+    return
+  }
+  await defaultApplyAcl(dir, env)
 }
 
-async function checkHelperDir(exePath: string, dir: string): Promise<boolean> {
-  const check = cancellationHooks.checkWindowsHelperDir ?? defaultCheckHelperDir
-  return check(exePath, dir)
+async function checkHelperDir(
+  executable: string,
+  dir: string,
+  targetExe: string,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const hook = cancellationHooks.checkWindowsHelperDir
+  if (hook !== undefined) return hook(executable, dir, targetExe)
+  return defaultCheckHelperDir(executable, dir, targetExe, env)
 }
 
 async function compileShepherd(
@@ -1703,18 +1789,18 @@ async function compileShepherd(
   dir: string,
   exePath: string,
   sidecarPath: string,
-): Promise<WindowsShepherdResult> {
+): Promise<CompiledShepherd> {
   const existing = compilesInFlight.get(exePath)
   if (existing !== undefined) {
     try {
-      await existing
-      return { ok: true, exePath }
+      const compiledSha256 = await existing
+      return compiledSha256 === undefined ? { ok: true, exePath } : { ok: true, exePath, compiledSha256 }
     } catch (err) {
       return { ok: false, reason: (err as { reason?: string }).reason ?? 'compile-failed' }
     }
   }
 
-  const run = async (): Promise<void> => {
+  const run = async (): Promise<string | undefined> => {
     // The in-checkout check is deliberately repeated for every compile, not just once per
     // process: ANVIL_CONFIG_HOME can be moved between runs.
     if (isInsideGitCheckout(dir))
@@ -1747,8 +1833,11 @@ async function compileShepherd(
       }
 
       // Install the executable first. Another process may have won the race, in which case
-      // its complete pair is just as good as ours: verify it instead of replacing it.
+      // its complete pair is just as good as ours: verify it instead of replacing it. Track
+      // whether the final file is the exact one this process wrote, because only that file
+      // may skip the custom-base vetter below.
       let installed = installFile(tempExe, finalExe)
+      let compiledHere = installed
       if (!installed) {
         const accepted = verifyWindowsShepherd(finalExe, finalSidecar)
         if (accepted.ok) {
@@ -1759,6 +1848,7 @@ async function compileShepherd(
           try {
             rmSync(finalExe, { force: true })
             installed = installFile(tempExe, finalExe)
+            compiledHere = installed
           } catch {
             installed = false
           }
@@ -1794,6 +1884,7 @@ async function compileShepherd(
           reason: 'helper-verify-failed',
         })
       }
+      return compiledHere ? installedSha : undefined
     } finally {
       rmSync(sourcePath, { force: true })
       rmSync(tempExe, { force: true })
@@ -1804,12 +1895,94 @@ async function compileShepherd(
   const promise = run()
   compilesInFlight.set(exePath, promise)
   try {
-    await promise
-    return { ok: true, exePath }
+    const compiledSha256 = await promise
+    return compiledSha256 === undefined ? { ok: true, exePath } : { ok: true, exePath, compiledSha256 }
   } catch (err) {
     return { ok: false, reason: (err as { reason?: string }).reason ?? 'compile-failed' }
   } finally {
     if (compilesInFlight.get(exePath) === promise) compilesInFlight.delete(exePath)
+  }
+}
+
+interface HelperVettingResult {
+  ok: boolean
+  reason?: 'helper-dir-not-private' | 'helper-vetter-failed'
+}
+
+/**
+ * Compile a fresh vetter in a private temp directory and use it to check a cached helper.
+ *
+ * The vetter is created by this process, so it is owned by this process regardless of who
+ * created the custom helper base. It checks the owner and DACL of the helper directory and
+ * the cached executable without ever executing the cached executable first.
+ */
+async function runVetter(env: NodeJS.ProcessEnv, dir: string, exePath: string): Promise<HelperVettingResult> {
+  let vetterDir: string | undefined
+  try {
+    const tempBase = tmpdir()
+    vetterDir = mkdtempSync(join(tempBase, 'anvil-vetter-'))
+    const vetterExe = join(vetterDir, 'anvil-vetter.exe')
+    const vetterSidecar = join(vetterDir, 'anvil-vetter.json')
+
+    lastPrivacyDetail = null
+    const gateReason = await checkWindowsHelperPrivacy(tempBase, vetterDir, vetterExe, vetterSidecar, env)
+    if (gateReason !== null) {
+      lastPrivacyDetail = null
+      return { ok: false, reason: 'helper-vetter-failed' }
+    }
+    await applyHelperAcl(vetterDir, env)
+
+    const compiled = await compileShepherd(env, vetterDir, vetterExe, vetterSidecar)
+    if (!compiled.ok || compiled.exePath === undefined) {
+      return { ok: false, reason: 'helper-vetter-failed' }
+    }
+    let vetterSha: string
+    try {
+      vetterSha = sha256File(vetterExe)
+    } catch {
+      return { ok: false, reason: 'helper-vetter-failed' }
+    }
+    if (compiled.compiledSha256 !== undefined && compiled.compiledSha256 !== vetterSha) {
+      return { ok: false, reason: 'helper-vetter-failed' }
+    }
+
+    lastPrivacyDetail = null
+    let accepted: boolean
+    try {
+      accepted = await checkHelperDir(vetterExe, dir, exePath, env)
+    } catch (err) {
+      const e = err as { stderr?: unknown; message?: unknown }
+      const token = typeof e.stderr === 'string' ? e.stderr.trim().split(/\r?\n/)[0] : ''
+      lastPrivacyDetail = `--check-dir: ${token !== '' ? token : String(e.message ?? err)}`
+      return { ok: false, reason: 'helper-dir-not-private' }
+    }
+    if (!accepted) {
+      if (lastPrivacyDetail === null) lastPrivacyDetail = '--check-dir: vetter-refused'
+      return { ok: false, reason: 'helper-dir-not-private' }
+    }
+    return { ok: true }
+  } catch {
+    return { ok: false, reason: 'helper-vetter-failed' }
+  } finally {
+    if (vetterDir !== undefined) {
+      try {
+        rmSync(vetterDir, { recursive: true, force: true })
+      } catch {
+        // Best effort: the directory lives in the OS temp directory.
+      }
+    }
+  }
+}
+
+async function vetCachedHelper(env: NodeJS.ProcessEnv, dir: string, exePath: string): Promise<HelperVettingResult> {
+  const existing = vettersInFlight.get(dir)
+  if (existing !== undefined) return existing
+  const promise = runVetter(env, dir, exePath)
+  vettersInFlight.set(dir, promise)
+  try {
+    return await promise
+  } finally {
+    if (vettersInFlight.get(dir) === promise) vettersInFlight.delete(dir)
   }
 }
 
@@ -1821,12 +1994,17 @@ async function compileShepherd(
  * after the gate accepts the location. Verification of the exe bytes happens immediately
  * before returning; the caller only has to await the `spawn` that follows.
  *
- * Residuals (also named in the CHANGELOG): a same-user writer is accepted by ADR-0031, and a
- * pre-existing component created by ANOTHER account whose DACL grants that account nothing is
- * invisible to `icacls /save` because it does not report the owner. That owner is checked by
- * the C# `--check-dir`, after this Node-side gate but by executing the cached helper, and only
- * matters if the user points ANVIL_CONFIG_HOME/LOCALAPPDATA at a location another account
- * created.
+ * Residuals (also named in the CHANGELOG): a same-user writer is accepted by ADR-0031. The
+ * Node gate cannot report an object's owner, so a pre-existing tree created by another account
+ * can pass it. A custom base (ANVIL_CONFIG_HOME, or LOCALAPPDATA outside the user profile) is
+ * therefore vetted before its cached executable first runs: this process compiles a fresh
+ * vetter in a private temp directory (one extra compile per process) and uses it to check the
+ * owner and DACL of both the helper directory and the cached exe. A default base is inside the
+ * system-created user profile, whose private DACL the gate has verified, so no other account
+ * could have created a component or planted a file there. A cache created while elevated is
+ * owned by Administrators and is refused for later non-elevated runs (a loud taskkill fallback)
+ * until the helpers directory is deleted. A shepherd terminated between CREATE_SUSPENDED and
+ * job assignment leaves the suspended target orphaned; it never runs.
  */
 export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env): Promise<WindowsShepherdResult> {
   const prepared = cancellationHooks.prepareWindowsShepherd
@@ -1835,6 +2013,7 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
   const location = windowsHelperLocation(env)
   if (!location.ok) return { ok: false, reason: location.reason }
   const { base, dir } = location
+  const baseKind = windowsHelperBaseKind(env)
 
   // Refuse before creating anything: an ANVIL_CONFIG_HOME inside a repository must not
   // acquire an `helpers` directory there, even transiently.
@@ -1883,7 +2062,7 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
   // pre-existing directory that was writable by another account.
   if (!checkedHelperDirs.has(dir)) {
     try {
-      await applyHelperAcl(dir)
+      await applyHelperAcl(dir, env)
     } catch {
       return { ok: false, reason: 'helper-dir-not-private' }
     }
@@ -1900,6 +2079,9 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
     if (!verification.ok) {
       const compiled = await compileShepherd(env, dir, exePath, sidecarPath)
       if (!compiled.ok) return compiled
+      if (compiled.compiledSha256 !== undefined) {
+        compiledHelperShas.add(`${dir}\0${compiled.compiledSha256}`)
+      }
     }
     // (c): re-vet the exe and sidecar DACLs after compiling, before first execution.
     const afterCompile = await vetPrivacy(true)
@@ -1908,19 +2090,50 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
     if (!verification.ok) return { ok: false, reason: 'helper-verify-failed' }
   }
 
-  if (!checkedHelperDirs.has(dir)) {
-    // Second, owner-focused check. It runs only after the Node-side gate above.
-    const privateDir = await checkHelperDir(exePath, dir)
-    if (!privateDir) return { ok: false, reason: 'helper-dir-not-private' }
-    checkedHelperDirs.add(dir)
+  const trustedKey =
+    baseKind === 'custom'
+      ? (() => {
+          try {
+            return `${dir}\0${sha256File(exePath)}`
+          } catch {
+            return null
+          }
+        })()
+      : null
+  if (baseKind === 'custom' && trustedKey === null) {
+    return { ok: false, reason: 'helper-verify-failed' }
+  }
+
+  if (baseKind === 'default' || (trustedKey !== null && compiledHelperShas.has(trustedKey))) {
+    // Default base, or an executable this process just wrote and verified: its own
+    // `--check-dir` is acceptable.
+    if (!checkedHelperDirs.has(dir)) {
+      const privateDir = await checkHelperDir(exePath, dir, exePath, env)
+      if (!privateDir) return { ok: false, reason: 'helper-dir-not-private' }
+      checkedHelperDirs.add(dir)
+    }
+  } else {
+    // Custom base with a pre-existing cache: never execute the cached exe before a fresh,
+    // privately compiled vetter has checked its owner and DACL.
+    if (trustedKey === null || !vettedHelperShas.has(trustedKey)) {
+      const vetted = await vetCachedHelper(env, dir, exePath)
+      if (!vetted.ok) {
+        return { ok: false, reason: vetted.reason ?? 'helper-vetter-failed' }
+      }
+      if (trustedKey !== null) vettedHelperShas.add(trustedKey)
+      checkedHelperDirs.add(dir)
+    }
   }
 
   return { ok: true, exePath }
 }
 
+function isAbsoluteWindowsApplicationPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || /^[\\/]{2}/.test(path)
+}
+
 function resolveApplicationPath(
   target: WindowsShepherdTarget,
-  cwd: string | undefined,
 ): { ok: true; path: string } | { ok: false; reason: string } {
   const candidate = target.isShim ? target.file : target.resolvedPath
   if (target.isShim) {
@@ -1932,11 +2145,13 @@ function resolveApplicationPath(
     return { ok: true, path: candidate }
   }
   if (candidate.includes('"')) return { ok: false, reason: 'app-path-contains-quote' }
-  if (win32.isAbsolute(candidate)) return { ok: true, path: candidate }
-  if (candidate.includes('/') || candidate.includes('\\')) {
-    const resolved = win32.resolve(cwd ?? process.cwd(), candidate)
-    return win32.isAbsolute(resolved) ? { ok: true, path: resolved } : { ok: false, reason: 'app-path-not-absolute' }
-  }
+  // CreateProcessW resolves a relative lpApplicationName against the parent's current
+  // directory, not options.cwd, so following the shepherd path would sometimes run a different
+  // executable than the direct/taskkill paths. Refuse relative application paths instead.
+  if (isAbsoluteWindowsApplicationPath(candidate)) return { ok: true, path: candidate }
+  // Cross-OS tests drive this decision with process.execPath on a POSIX host. A real POSIX
+  // absolute path is not relative; accept it only there. Production Windows never reaches this.
+  if (process.platform !== 'win32' && isAbsolute(candidate)) return { ok: true, path: candidate }
   return { ok: false, reason: 'app-path-not-absolute' }
 }
 
@@ -1973,11 +2188,16 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
  *
  * `ANVIL_WINDOWS_TREE_KILL=taskkill` deliberately selects the fallback with no warning; any
  * other non-empty value is ignored (default behaviour) and warned about once.
+ *
+ * `_targetEnv` and `_cwd` are kept so the call site reads the same as the rest of the Windows
+ * path. The kill-switch/helper environment intentionally comes from `process.env` (via the
+ * test hook), and `_cwd` is unused because a relative application path is refused rather than
+ * resolved against it.
  */
 export async function decideWindowsTreeKill(
   target: WindowsShepherdTarget,
   _targetEnv: NodeJS.ProcessEnv,
-  cwd: string | undefined,
+  _cwd: string | undefined,
   signal: AbortSignal,
 ): Promise<WindowsRunPlan> {
   const helperEnv = cancellationHooks.windowsEnv ?? process.env
@@ -1988,7 +2208,7 @@ export async function decideWindowsTreeKill(
   }
   if (killSwitch !== undefined && killSwitch !== '') warnUnknownKillSwitch(killSwitch)
 
-  const application = resolveApplicationPath(target, cwd)
+  const application = resolveApplicationPath(target)
   if (!application.ok) {
     warnWindowsTreeKillFallback(application.reason)
     setLastMode('taskkill', application.reason)

@@ -14,7 +14,7 @@ import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { promisify } from 'node:util'
@@ -45,6 +45,7 @@ import {
   type WindowsShepherdTarget,
   windowsCommandLine,
   windowsCscCandidates,
+  windowsHelperBaseKind,
   windowsHelperDir,
   windowsHelperLocation,
   windowsHelperPrivacyDetail,
@@ -396,6 +397,25 @@ describe('Windows job shepherd: capability decision', () => {
 
     assert.equal(prepared, false, 'an unusable application path must not compile the helper')
     assert.equal(warnings.length, 2, 'each distinct reason warns once')
+  })
+
+  test('a relative application path is refused instead of resolved against options.cwd', async () => {
+    let prepared = false
+    cancellationHooks.warn = () => {}
+    cancellationHooks.prepareWindowsShepherd = async () => {
+      prepared = true
+      return { ok: true, exePath: 'C:\\helpers\\shepherd.exe' }
+    }
+
+    const relative = await decideWindowsTreeKill(
+      target({ file: '.\\build\\tool.exe', resolvedPath: '.\\build\\tool.exe' }),
+      {},
+      'C:\\other',
+      abortSignal(),
+    )
+    assert.equal(relative.mode, 'taskkill')
+    assert.equal(relative.reason, 'app-path-not-absolute')
+    assert.equal(prepared, false, 'a relative application path must not compile the helper')
   })
 
   test('every helper-preparation failure reason falls back and warns once per reason', async () => {
@@ -950,13 +970,13 @@ describe('Windows job shepherd: cache and integrity', () => {
     resetWindowsJobStateForTests()
     const second = await ensureWindowsShepherd(env)
     assert.equal(second.ok, true)
-    assert.equal(compiles(), 1, 'a verified cache is reused, not recompiled')
+    assert.equal(compiles(), 2, 'a verified cache is reused; the custom base compiles one vetter')
 
     writeFileSync(firstExe, 'corrupted', 'utf8')
     resetWindowsJobStateForTests()
     const third = await ensureWindowsShepherd(env)
     assert.equal(third.ok, true)
-    assert.equal(compiles(), 2, 'a mismatched executable is recompiled')
+    assert.equal(compiles(), 3, 'a mismatched executable is recompiled, then checked by itself')
   })
 
   test('a sidecar schema or source mismatch recompiles instead of trusting the cache', async () => {
@@ -1073,6 +1093,174 @@ describe('Windows job shepherd: cache and integrity', () => {
       'D:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
       'D:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe',
     ])
+  })
+})
+
+describe('Windows job shepherd: custom-base vetter', () => {
+  test('classifies a default profile base and every custom variant', () => {
+    const profile = 'C:\\Users\\me'
+    const local = 'C:\\Users\\me\\AppData\\Local'
+    assert.equal(windowsHelperBaseKind({ LOCALAPPDATA: local, USERPROFILE: profile }), 'default')
+    assert.equal(
+      windowsHelperBaseKind({ LOCALAPPDATA: 'c:\\users\\ME\\appdata\\local', USERPROFILE: 'C:\\USERS\\ME' }),
+      'default',
+      'the comparison is case-insensitive',
+    )
+    assert.equal(
+      windowsHelperBaseKind({ ANVIL_CONFIG_HOME: '', LOCALAPPDATA: local, USERPROFILE: profile }),
+      'default',
+      'an empty ANVIL_CONFIG_HOME is unset',
+    )
+    assert.equal(
+      windowsHelperBaseKind({ LOCALAPPDATA: 'C:\\Users\\bobby\\AppData\\Local', USERPROFILE: 'C:\\Users\\bob' }),
+      'custom',
+      'a prefix that is not a path-separator boundary is not inside the profile',
+    )
+    assert.equal(windowsHelperBaseKind({ LOCALAPPDATA: local }), 'custom', 'a missing USERPROFILE is custom')
+    assert.equal(
+      windowsHelperBaseKind({ LOCALAPPDATA: local, USERPROFILE: 'D:\\Users\\me' }),
+      'custom',
+      'LOCALAPPDATA outside the profile is custom',
+    )
+    assert.equal(
+      windowsHelperBaseKind({ LOCALAPPDATA: 'relative\\Local', USERPROFILE: profile }),
+      'custom',
+      'a relative LOCALAPPDATA is custom',
+    )
+    assert.equal(
+      windowsHelperBaseKind({ ANVIL_CONFIG_HOME: 'C:\\cfg', LOCALAPPDATA: local, USERPROFILE: profile }),
+      'custom',
+      'a set ANVIL_CONFIG_HOME is custom',
+    )
+  })
+
+  test('a custom base vets a pre-existing cache before the cached exe is ever executed', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    const compiles = stubCache()
+    const first = await ensureWindowsShepherd(env)
+    assert.equal(first.ok, true)
+    const cachedExe = first.exePath
+    assert.ok(cachedExe !== undefined)
+    assert.equal(compiles(), 1)
+
+    const checks: { executable: string; dir: string; targetExe: string }[] = []
+    cancellationHooks.checkWindowsHelperDir = async (executable, dir, targetExe) => {
+      checks.push({ executable, dir, targetExe })
+      return true
+    }
+    resetWindowsJobStateForTests()
+
+    const second = await ensureWindowsShepherd(env)
+    assert.equal(second.ok, true)
+    assert.equal(compiles(), 2, 'the helper is reused and one vetter is compiled')
+    const location = windowsHelperDir(env)
+    assert.equal(location.ok, true)
+    const vetter = checks.find((check) => check.executable !== cachedExe)
+    assert.ok(vetter !== undefined, 'the check must run through a vetter, not the cached exe')
+    assert.equal(vetter.dir, location.ok ? location.dir : '')
+    assert.equal(vetter.targetExe, cachedExe)
+    assert.match(basename(vetter.executable), /^anvil-vetter\.exe$/)
+    assert.equal(
+      checks.some((check) => check.executable === cachedExe),
+      false,
+      'the cached exe must never be the executable before vetting succeeds',
+    )
+    assert.equal(existsSync(dirname(vetter.executable)), false, 'the vetter directory is removed')
+  })
+
+  test('a vetter refusal is helper-dir-not-private with the vetter token as detail', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    stubCache()
+    const first = await ensureWindowsShepherd(env)
+    assert.equal(first.ok, true)
+    resetWindowsJobStateForTests()
+
+    cancellationHooks.checkWindowsHelperDir = async (executable) => {
+      if (basename(executable) === 'anvil-vetter.exe') {
+        throw Object.assign(new Error('refused'), { stderr: 'check-dir-exe-owner\n' })
+      }
+      return true
+    }
+    const result = await ensureWindowsShepherd(env)
+    assert.deepEqual(result, { ok: false, reason: 'helper-dir-not-private' })
+    assert.match(windowsHelperPrivacyDetail() ?? '', /check-dir-exe-owner/)
+  })
+
+  test('a vetter compile failure falls back as helper-vetter-failed', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    stubCache()
+    const first = await ensureWindowsShepherd(env)
+    assert.equal(first.ok, true)
+    resetWindowsJobStateForTests()
+
+    cancellationHooks.compileWindowsShepherd = async () => {
+      throw Object.assign(new Error('denied'), { code: 'EACCES' })
+    }
+    const result = await ensureWindowsShepherd(env)
+    assert.deepEqual(result, { ok: false, reason: 'helper-vetter-failed' })
+  })
+
+  test('an executable this process compiled skips the vetter', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    const compiles = stubCache()
+    const executables: string[] = []
+    cancellationHooks.checkWindowsHelperDir = async (executable) => {
+      executables.push(executable)
+      return true
+    }
+
+    const first = await ensureWindowsShepherd(env)
+    assert.equal(first.ok, true)
+    const exe = first.exePath
+    assert.ok(exe !== undefined)
+    assert.equal(compiles(), 1)
+    assert.deepEqual(executables, [exe])
+
+    const second = await ensureWindowsShepherd(env)
+    assert.equal(second.ok, true)
+    assert.equal(compiles(), 1, 'a self-compiled helper is never vetted again')
+    assert.deepEqual(executables, [exe])
+  })
+
+  test('concurrent custom-base preparations share one vetter compile', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    const compiles = stubCache()
+    const first = await ensureWindowsShepherd(env)
+    assert.equal(first.ok, true)
+    resetWindowsJobStateForTests()
+
+    const [a, b] = await Promise.all([ensureWindowsShepherd(env), ensureWindowsShepherd(env)])
+    assert.equal(a.ok, true)
+    assert.equal(b.ok, true)
+    assert.equal(compiles(), 2, 'one cached helper compile plus one shared vetter compile')
+  })
+
+  test('a default base keeps the cached helper check and never compiles a vetter', async () => {
+    const previousCwd = process.cwd()
+    process.chdir(tempDir())
+    try {
+      const env = { LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local', USERPROFILE: 'C:\\Users\\me' }
+      const compiles = stubCache()
+      const executables: string[] = []
+      cancellationHooks.checkWindowsHelperDir = async (executable) => {
+        executables.push(executable)
+        return true
+      }
+
+      const result = await ensureWindowsShepherd(env)
+      assert.equal(result.ok, true, result.ok ? '' : String(result.reason))
+      const exe = result.exePath
+      assert.ok(exe !== undefined)
+      assert.equal(compiles(), 1)
+      assert.deepEqual(executables, [exe], 'the cached helper checks itself, with no vetter')
+    } finally {
+      process.chdir(previousCwd)
+    }
   })
 })
 
@@ -1520,6 +1708,33 @@ describe('Windows job shepherd: real helper', () => {
       assert.deepEqual(throughShepherd, { stdout: '', stderr: '', exitCode: direct.exitCode })
     } finally {
       delete cancellationHooks.windowsEnv
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('a custom base compiles once, then vetting a pre-existing cache succeeds', {
+    skip: process.platform !== 'win32',
+    timeout: 120_000,
+  }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'anvil-job-vetter-'))
+    const env = { ...process.env, ANVIL_CONFIG_HOME: root }
+    try {
+      const first = await ensureWindowsShepherd(env)
+      assert.equal(first.ok, true, first.ok ? '' : String(first.reason))
+      const firstExe = first.exePath
+      assert.ok(firstExe !== undefined)
+
+      // Reset process memoisation so the cached helper looks pre-existing, as it would in a
+      // later anvil process. The custom base must now be checked by a fresh vetter.
+      resetWindowsJobStateForTests()
+      const started = Date.now()
+      const second = await ensureWindowsShepherd(env)
+      const vetterMs = Date.now() - started
+      console.log(`ANVIL_JOB_VETTER_MS ${vetterMs}`)
+      assert.equal(second.ok, true, second.ok ? '' : String(second.reason))
+      assert.equal(second.exePath, firstExe)
+    } finally {
+      resetWindowsJobStateForTests()
       rmSync(root, { recursive: true, force: true })
     }
   })
