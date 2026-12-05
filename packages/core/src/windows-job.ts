@@ -984,13 +984,6 @@ export interface WindowsDaclEntry {
 }
 
 /**
- * Decide whether the DACLs collected for a helper path are private enough.
- *
- * Deny ACEs never grant anything, inherit-only ACEs apply to children rather than the object
- * itself, and the current user/System/Administrators are trusted. Any other allow ACE with a
- * forbidden right refuses the location.
- */
-/**
  * SDDL aliases trusted alongside the current user, System and Administrators.
  *
  * `LA` is the machine's built-in Administrator account (RID 500). icacls reports it by alias
@@ -1013,6 +1006,13 @@ function refusePrivacy(detail: string): 'helper-dir-not-private' {
   return 'helper-dir-not-private'
 }
 
+/**
+ * Decide whether the DACLs collected for a helper path are private enough.
+ *
+ * Deny ACEs never grant anything, inherit-only ACEs apply to children rather than the object
+ * itself, and the current user/System/Administrators are trusted. Any other allow ACE with a
+ * forbidden right refuses the location.
+ */
 export function evaluateWindowsHelperDacls(
   entries: readonly WindowsDaclEntry[],
   trustedSids: readonly string[],
@@ -1198,6 +1198,11 @@ export function windowsHelperLocation(
   env: NodeJS.ProcessEnv = process.env,
 ): { ok: true; base: string; dir: string } | { ok: false; reason: string } {
   const override = env.ANVIL_CONFIG_HOME
+  // A quote cannot appear in a Windows path, and it would break the shepherd's own parse of
+  // its command line, so refuse it here with a named reason.
+  if (override?.includes('"') === true || env.LOCALAPPDATA?.includes('"') === true) {
+    return { ok: false, reason: 'helper-dir-invalid' }
+  }
   if (override !== undefined && override !== '') {
     const base = resolveHelperBase(override)
     return { ok: true, base, dir: appendPath(base, 'helpers') }
@@ -1672,7 +1677,14 @@ function defaultCheckHelperDir(exePath: string, dir: string): Promise<boolean> {
     timeout: WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS,
   }).then(
     () => true,
-    () => false,
+    (err: unknown) => {
+      // Name the cause in the one-time warning: the helper's own reason token, or why it
+      // could not run (timeout, launch failure).
+      const e = err as { stderr?: unknown; message?: unknown }
+      const token = typeof e.stderr === 'string' ? e.stderr.trim().split(/\r?\n/)[0] : ''
+      lastPrivacyDetail = `--check-dir: ${token !== '' ? token : String(e.message ?? err)}`
+      return false
+    },
   )
 }
 

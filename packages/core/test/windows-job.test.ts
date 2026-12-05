@@ -38,6 +38,7 @@ import {
   WINDOWS_SHEPHERD_COMPILE_TIMEOUT_MS,
   WINDOWS_SHEPHERD_EXIT_CODE,
   WINDOWS_SHEPHERD_MARKER,
+  WINDOWS_SHEPHERD_SOURCE,
   WINDOWS_SHEPHERD_SOURCE_SHA256,
   type WindowsDaclEntry,
   type WindowsShepherdResult,
@@ -1076,6 +1077,13 @@ describe('Windows job shepherd: cache and integrity', () => {
 })
 
 describe('Windows job shepherd: protocol', () => {
+  test('the C# source carries the same reserved exit code and marker as TypeScript', () => {
+    const code = /RESERVED_EXIT_CODE\s*=\s*unchecked\(\(int\)(0x[0-9A-Fa-f]+)\)/.exec(WINDOWS_SHEPHERD_SOURCE)
+    assert.ok(code !== null, 'the C# reserved exit code constant is present')
+    assert.equal(Number.parseInt(code[1] ?? '', 16), WINDOWS_SHEPHERD_EXIT_CODE)
+    assert.ok(WINDOWS_SHEPHERD_SOURCE.includes(`"${WINDOWS_SHEPHERD_MARKER} "`), 'the C# marker matches')
+  })
+
   test('the marker is the reserved shape and carries the nonce', () => {
     assert.equal(
       windowsShepherdMarker('0123456789abcdef0123456789abcdef', 'job-assign', 5),
@@ -1507,6 +1515,7 @@ describe('Windows job shepherd: real helper', () => {
         signal: new AbortController().signal,
         env,
       })
+      assert.equal(windowsTreeKillMode().mode, 'shepherd', String(windowsTreeKillMode().reason))
       assert.equal(direct.exitCode, throughShepherd.exitCode)
       assert.deepEqual(throughShepherd, { stdout: '', stderr: '', exitCode: direct.exitCode })
     } finally {
