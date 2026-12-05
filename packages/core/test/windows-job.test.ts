@@ -1315,10 +1315,10 @@ describe('Windows job shepherd: privacy-gate budget', () => {
   test('a budget that expires mid-chain refuses the next call before it starts', async () => {
     const env = { ANVIL_CONFIG_HOME: tempDir() }
     const calls: { file: string; args: string[] }[] = []
-    cancellationHooks.privacyGateBudgetMs = 10
+    cancellationHooks.privacyGateBudgetMs = 50
     cancellationHooks.runWindowsTool = async (file, args) => {
       calls.push({ file, args })
-      await sleep(25)
+      await sleep(250)
       return { stdout: `"DOMAIN\\user","${TEST_USER_SID}"\r\n`, stderr: '' }
     }
 
@@ -1327,7 +1327,7 @@ describe('Windows job shepherd: privacy-gate budget', () => {
     assert.equal(calls.length, 1, 'the sleeping first call runs; the second is refused')
     assert.match(calls[0]?.file ?? '', /whoami\.exe$/i)
     const detail = windowsHelperPrivacyDetail() ?? ''
-    assert.match(detail, /gate budget of 10 ms exhausted before icacls \/save /)
+    assert.match(detail, /gate budget of 50 ms exhausted before icacls \/save /)
     assert.match(detail, /\(after \d+ ms\)/)
   })
 
@@ -1413,7 +1413,7 @@ describe('Windows job shepherd: privacy-gate budget', () => {
     assert.equal(toolCalls, 0)
   })
 
-  test('a custom-base vetter is bounded and does not compile on an exhausted budget', async () => {
+  test('a pre-existing custom-base cache is refused before the vetter on an exhausted budget', async () => {
     const env = { ANVIL_CONFIG_HOME: tempDir() }
     const compiles = stubCache()
     stubWindowsTool()
