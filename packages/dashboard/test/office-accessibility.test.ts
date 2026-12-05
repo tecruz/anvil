@@ -312,6 +312,17 @@ describe('Office layout', () => {
     const outside = OFFICE_CSS.replace(/@media\s*\(min-width:\s*64rem\)\s*{[^@]*?\n}/, '')
     assert.doesNotMatch(outside, /^main\s*{[^}]*display:\s*grid/m)
     assert.doesNotMatch(outside, /\.office-header\s*{[^}]*padding:\s*0\.35rem 0/)
+    assert.doesNotMatch(outside, /\.office-room-nav\s*{[^}]*padding:\s*0\.25rem 0/)
     assert.doesNotMatch(outside, /\.office-questions,\s*\.office-handoff\s*{[^}]*margin:\s*0\.35rem 0 0\.25rem/)
+    assert.doesNotMatch(outside, /\.office-questions-form,\s*\.office-handoff-form\s*{[^}]*padding:\s*0\.35rem 0\.5rem/)
+    assert.doesNotMatch(outside, /\.office-question-field,\s*\.office-handoff-field\s*{[^}]*margin:\s*0\.3rem/)
+    assert.doesNotMatch(
+      outside,
+      /\.office-questions-note,\s*\.office-questions-version,\s*\.office-handoff-note,\s*\.office-handoff-version,\s*\.office-handoff-clipboard-note\s*{[^}]*margin:\s*0\.15rem 0/,
+    )
+    assert.doesNotMatch(outside, /\.office-scene\s*{[^}]*margin:\s*0\.35rem 0 1rem/)
+    assert.doesNotMatch(outside, /#office-scene-heading\s*{[^}]*font-size:\s*1\.1rem/)
+    assert.doesNotMatch(outside, /#office-scene > \.office-ci-label\s*{[^}]*padding:\s*0\.25rem 0\.5rem/)
+    assert.doesNotMatch(outside, /\.office-legend\s*{[^}]*padding:\s*0\.25rem 0\.5rem;\s*margin:\s*0 0 0\.15rem/)
   })
 })
