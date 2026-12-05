@@ -1216,6 +1216,22 @@ describe('Office view model', () => {
     assert.equal(cleanItem.degraded, false)
   })
 
+  test('blank degraded and warning entries keep the existing room/list behaviour', () => {
+    const view = buildOfficeViewModel(
+      snapshot([
+        slot('anvil', {
+          doctor: result({ grade: 'A', degraded: [''] }),
+          plan: result({ warnings: [''], suggestions: [] }),
+        }),
+      ]),
+    )
+    const item = officeCardsForRoom(view, 'presidency')[0]
+    assert.ok(item)
+    assert.match(itemsText([item]), /Doctor grade: A/)
+    assert.doesNotMatch(itemsText([item]), /Audit incomplete/)
+    assert.equal(item.planState, 'complete-empty')
+  })
+
   test('Youth academy contains only explicitly marked slots', () => {
     const view = buildOfficeViewModel(fixture())
     assert.deepEqual(

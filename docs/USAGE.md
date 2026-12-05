@@ -898,6 +898,27 @@ page's refresh to revalidate the pinned roots and re-read the three read-only so
 (`doctor`, `plan --offline` and `crew status`). A source failure stays beside the others.
 Stop it with Ctrl+C. It never opens a browser for you.
 
+#### Ask the office
+
+The page also has a semantic **Ask the office** panel above the decorative scene. It answers a
+closed list of four questions from the snapshot already on screen: which slots have an
+incomplete doctor audit, which slot plans are partial, which registered claims are marked
+orphaned, and which claims have unknown recorded-PID liveness. Choose one question and either
+all slots or one fixed slot, then select **Ask**. **Clear** removes the answer.
+
+Asking is local to the page. It does not refresh the snapshot, run a CLI command, start a
+process or call a model. Each slot's answer names the snapshot time, the captured source
+command and the validated root when available; otherwise it says that no validated root is
+available. It keeps the fixed slot and source order. Missing, failed or
+malformed source data is shown as unknown, never as an empty list or a zero; a partial claim
+list reports the readable findings and marks the unreadable remainder unknown. A complete
+"none" answer is offered only when every relevant source of every scoped slot is complete.
+Asking or clearing never changes the snapshot.
+
+Answers are English only and are text, not colour. The panel also notes that Anvil's launcher
+target is OpenCode v2.3.0 and that the Office does not detect or launch OpenCode. Copying a
+hand-off prompt is a later slice; this panel only answers the four questions above.
+
 Each validated card shows its canonical root separately, labelled **validated at snapshot
 time**, and the official `anvil dashboard --repo <root>` command with the root kept as one
 argument. Windows shows both a PowerShell and a cmd.exe form because the operator's shell is

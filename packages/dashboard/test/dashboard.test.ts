@@ -1296,6 +1296,49 @@ describe('the dashboard page', () => {
     assert.equal((claim as unknown as { maxLength: number }).maxLength, 500)
   })
 
+  test('the Work view keeps exactly Claim, Verify crew and Ship with verification', () => {
+    const nodes = new Map<string, FakeElement>(
+      ['work', 'refresh', 'task-submit'].map((id) => [`#${id}`, new FakeElement('section')]),
+    )
+    const document = {
+      createElement: (tag: string) => new FakeElement(tag),
+      querySelector: (id: string) => nodes.get(id),
+      querySelectorAll: () => [],
+    }
+    const source = <T>(data: T) => ({ ok: true, data, error: null, fetchedAt: 'now', command: 'anvil fake' })
+    const snapshot = {
+      schemaVersion: 1 as const,
+      fetchedAt: 'now',
+      repository: { doctor: source({}), ready: source({}), plan: source({}), profile: source({}) },
+      context: { brief: source({}), staged: source({}) },
+      work: { crew: source({ crew: [{ key: 'claim-1' }] }) },
+      verification: {
+        status: 'unavailable' as const,
+        reason: 'unavailable',
+        currentRevision: null,
+        incompleteCount: 0,
+        evidence: [],
+      },
+      notes: [],
+    }
+    const context = createContext({ document, console, window: { confirm: () => true } })
+    runInContext(JS.replace('load(false);', ''), context)
+    ;(context as unknown as { __snapshot: DashboardSnapshot }).__snapshot = snapshot as unknown as DashboardSnapshot
+    runInContext('state.snapshot = __snapshot; renderWork(document, __snapshot);', context)
+
+    const work = nodes.get('#work')?.text() ?? ''
+    assert.match(work, /Claim/)
+    assert.match(work, /Verify crew/)
+    assert.match(work, /Ship \(with verification\)/)
+    const actions = nodes.get('#work')?.querySelectorAll('button') ?? []
+    assert.deepEqual(
+      actions.map((button) => button.textContent),
+      ['Claim', 'Ship (with verification)', 'Verify crew'],
+      'the Work view must render exactly its three actions',
+    )
+    assert.doesNotMatch(work, /Ask the office|snapshot already shown|OpenCode v2\.3\.0/)
+  })
+
   test('status badges are matched exactly, not by substring', () => {
     const context = createContext({
       document: {

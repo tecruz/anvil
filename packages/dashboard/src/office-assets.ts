@@ -12,6 +12,7 @@ import {
   OFFICE_FLOOR_COLUMNS,
   OFFICE_FLOOR_ROWS,
   OFFICE_GEOMETRY,
+  OFFICE_QUESTIONS,
   OFFICE_ROOM_FLOOR_SLOTS,
   OFFICE_ROOM_KEYS,
   type OfficeRoomKey,
@@ -21,6 +22,7 @@ import {
   officeTileClass,
   officeZoneOfTile,
 } from './office-client.ts'
+import { OFFICE_SLOT_NAMES } from './office-snapshot.ts'
 import {
   OFFICE_ATLAS_CELL_SIZE,
   OFFICE_ATLAS_COLUMNS,
@@ -173,6 +175,32 @@ export const OFFICE_HTML = `<!doctype html>
   <a href="#list-room-youthAcademy">Youth academy</a>
 </nav>
 <main>
+  <section id="office-questions" class="office-questions" aria-labelledby="office-questions-heading">
+    <h2 id="office-questions-heading">Ask the office</h2>
+    <p class="office-questions-note">Answers come from the snapshot already shown. Asking does not refresh, run a command or call a model.</p>
+    <p class="office-questions-version">Anvil's launcher target is OpenCode v2.3.0. This Office does not detect or launch OpenCode.</p>
+    <fieldset class="office-questions-form">
+      <legend>Choose a question</legend>
+      <p class="office-question-field">
+        <label for="office-question">Question</label>
+        <select id="office-question">
+${OFFICE_QUESTIONS.map((question) => `          <option value="${question.id}">${question.text}</option>`).join('\n')}
+        </select>
+      </p>
+      <p class="office-question-field">
+        <label for="office-question-scope">Scope</label>
+        <select id="office-question-scope">
+          <option value="all">All slots</option>
+${OFFICE_SLOT_NAMES.map((name) => `          <option value="${name}">${name}</option>`).join('\n')}
+        </select>
+      </p>
+      <div class="office-question-actions">
+        <button id="office-question-ask" type="button">Ask</button>
+        <button id="office-question-clear" type="button">Clear</button>
+      </div>
+    </fieldset>
+    <div id="office-question-result" class="office-question-result" role="status" aria-live="polite"></div>
+  </section>
   <section id="office-scene" class="office-scene" aria-labelledby="office-scene-heading" hidden>
     <h2 id="office-scene-heading">Office</h2>
     <p class="office-scene-note">Decorative sprites. Every fact is also in the text list below.</p>
@@ -252,7 +280,7 @@ button {
   padding: 0.3rem 0.7rem;
   font: inherit;
 }
-a:focus, a:focus-visible, button:focus, button:focus-visible {
+a:focus, a:focus-visible, button:focus, button:focus-visible, select:focus, select:focus-visible {
   outline: 3px solid var(--office-focus);
   outline-offset: 2px;
 }
@@ -275,6 +303,54 @@ a:focus, a:focus-visible, button:focus, button:focus-visible {
 .office-notices { background: var(--office-panel); border: 1px solid var(--office-border); border-radius: 0.5rem; padding: 0.5rem 0.75rem; margin: 0.75rem 0; }
 .office-notices-heading { margin: 0 0 0.25rem; font-size: 1rem; }
 .office-notice-list { margin: 0; padding-left: 1.25rem; color: var(--office-muted); }
+.office-questions {
+  background: var(--office-panel);
+  border: 1px solid var(--office-border);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+  margin: 1rem 0 1.5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#office-questions-heading { margin: 0 0 0.35rem; font-size: 1.2rem; }
+.office-questions-note, .office-questions-version { color: var(--office-muted); font-size: 0.875rem; margin: 0.35rem 0; }
+.office-questions-form {
+  border: 1px solid var(--office-border);
+  border-radius: 0.5rem;
+  margin: 0.75rem 0 0;
+  padding: 0.5rem 0.75rem 0.75rem;
+  min-width: 0;
+}
+.office-questions-form legend { font-weight: 700; padding: 0 0.25rem; }
+.office-question-field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.5rem 0;
+  min-width: 0;
+}
+.office-question-field label { font-weight: 600; }
+.office-question-field select {
+  font: inherit;
+  color: var(--office-text);
+  background: var(--office-panel);
+  border: 1px solid var(--office-border);
+  border-radius: 0.3rem;
+  padding: 0.3rem 0.4rem;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+.office-question-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.office-question-result { margin-top: 0.75rem; min-width: 0; overflow-wrap: anywhere; }
+.office-question-result:empty { display: none; }
+.office-question-answer-heading { margin: 0 0 0.25rem; font-size: 1rem; }
+.office-question-meta, .office-question-provenance, .office-question-none { color: var(--office-muted); font-size: 0.875rem; }
+.office-question-summary { font-weight: 600; }
+.office-question-slot { border-top: 1px solid var(--office-border); margin-top: 0.5rem; padding-top: 0.5rem; min-width: 0; }
+.office-question-slot-heading { margin: 0 0 0.25rem; font-size: 0.95rem; }
+.office-question-findings { margin: 0.25rem 0; padding-left: 1.25rem; }
 main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
 .office-scene { margin: 1rem 0 1.5rem; min-width: 0; }
 .office-scene-note, .office-canonical-note, .office-meta, .office-empty { color: var(--office-muted); font-size: 0.875rem; }
