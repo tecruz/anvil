@@ -797,6 +797,8 @@ const SDDL_ALL_RIGHTS = 0xffffffff
 
 /** Well-known SDDL aliases. An unmapped alias is intentionally left as-is (untrusted). */
 const SDDL_SID_ALIASES: Readonly<Record<string, string>> = {
+  // LA is the machine's built-in Administrator (RID 500). Its SID depends on the machine, so
+  // it stays the alias `LA`; see WINDOWS_TRUSTED_ALIAS_SIDS for why it is trusted.
   AC: 'S-1-15-2-1',
   AN: 'S-1-5-7',
   AO: 'S-1-5-32-548',
@@ -877,8 +879,25 @@ export function parseWindowsSddlAce(ace: string): WindowsSddlAce | null {
 export function parseWindowsDaclSddl(sddl: string): WindowsSddlAce[] | null {
   const trimmed = sddl.trim()
   if (!/^D:/i.test(trimmed)) return null
+  // `icacls /save` can append a SACL part (`S:PAI(ML;...)` for a mandatory label, or
+  // `S:AINO_ACCESS_CONTROL`). It grants nothing, so the DACL ends at the first `S:` that is
+  // outside an ACE. Its ACE types (ML, AU, ...) are not DACL types and must not be parsed as
+  // such.
+  let depth = 0
+  let end = trimmed.length
+  for (let index = 2; index < trimmed.length; index++) {
+    const char = trimmed[index]
+    if (char === '(') depth++
+    else if (char === ')') depth--
+    else if (depth === 0 && (char === 'S' || char === 's') && trimmed[index + 1] === ':') {
+      end = index
+      break
+    }
+  }
+  const dacl = trimmed.slice(0, end)
+  if (depth < 0 || /\([^()]*$/.test(dacl)) return null
   const aces: WindowsSddlAce[] = []
-  for (const match of trimmed.matchAll(/\(([^()]*)\)/g)) {
+  for (const match of dacl.matchAll(/\(([^()]*)\)/g)) {
     const ace = parseWindowsSddlAce(match[1] ?? '')
     if (ace === null) return null
     aces.push(ace)
@@ -971,6 +990,17 @@ export interface WindowsDaclEntry {
  * itself, and the current user/System/Administrators are trusted. Any other allow ACE with a
  * forbidden right refuses the location.
  */
+/**
+ * SDDL aliases trusted alongside the current user, System and Administrators.
+ *
+ * `LA` is the machine's built-in Administrator account (RID 500). icacls reports it by alias
+ * rather than SID, and on hosts where anvil runs as that account (GitHub's Windows runners run
+ * as it) every profile directory is granted to `LA`. That account is a member of
+ * BUILTIN\Administrators, which is already trusted and can take ownership of any object, so
+ * trusting it adds no principal with more power than one the gate already trusts.
+ */
+const WINDOWS_TRUSTED_ALIAS_SIDS: readonly string[] = ['LA']
+
 let lastPrivacyDetail: string | null = null
 
 /** Why the last helper-location privacy check refused, for the warning and diagnostics. */
@@ -1355,7 +1385,7 @@ export async function checkWindowsHelperPrivacy(
     }
     if (exe.exists !== true || sidecar.exists !== true) preCreateParents.add(states.length - 1)
 
-    const trusted = [await currentWindowsUserSid(env), 'S-1-5-18', 'S-1-5-32-544']
+    const trusted = [await currentWindowsUserSid(env), 'S-1-5-18', 'S-1-5-32-544', ...WINDOWS_TRUSTED_ALIAS_SIDS]
     const entries: WindowsDaclEntry[] = []
     for (let index = 0; index < states.length; index++) {
       const state = states[index]

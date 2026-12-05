@@ -444,6 +444,67 @@ describe('Windows job shepherd: capability decision', () => {
 })
 
 describe('Windows job shepherd: helper-directory privacy', () => {
+  // Recorded verbatim from the windows-latest runner (CI run 47543127909, ANVIL_ACL_PROBE).
+  const RUNNER_CHAIN: { path: string; sddl: string }[] = [
+    {
+      path: 'C:\\',
+      sddl: 'D:AI(A;;0x1000a1;;;S-1-15-3-65536-1888954469-739942743-1668119174-2468466756-4239452838-1296943325-355587736-700089176)(A;;LC;;;AU)(A;OICIIO;SDGXGWGR;;;AU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)S:PAI(ML;OINPIO;NW;;;HI)',
+    },
+    {
+      path: 'C:\\Users',
+      sddl: 'D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;BU)(A;OICIIO;GXGR;;;BU)(A;;0x1200a9;;;WD)(A;OICIIO;GXGR;;;WD)(A;;0x100021;;;S-1-15-3-65536-4045685566-1323397456-4055816110-285687253-194181-4019357623-1925838800-191844675)S:AINO_ACCESS_CONTROL',
+    },
+    {
+      path: 'C:\\Users\\RUNNER~1',
+      sddl: 'D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)(A;;0x100020;;;S-1-15-3-65536-599108337-2355189375-1353122160-3480128286-3345335107-485756383-4087318168-230526575)',
+    },
+    { path: 'C:\\Users\\RUNNER~1\\AppData', sddl: 'D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)' },
+    { path: 'C:\\Users\\RUNNER~1\\AppData\\Local', sddl: 'D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)' },
+    { path: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp', sddl: 'D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)' },
+    {
+      path: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\anvil-job-acl-x',
+      sddl: 'D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)',
+    },
+  ]
+  const RUNNER_TRUSTED = ['S-1-5-21-1-2-3-500', 'S-1-5-18', 'S-1-5-32-544', 'LA']
+
+  test('a SACL suffix ends the DACL and its ACE types are not parsed as DACL entries', () => {
+    const root = parseWindowsDaclSddl(RUNNER_CHAIN[0]?.sddl ?? '')
+    assert.ok(root !== null)
+    assert.equal(root.length, 6)
+    assert.ok(root.every((ace) => ace.type === 'allow'))
+    const users = parseWindowsDaclSddl(RUNNER_CHAIN[1]?.sddl ?? '')
+    assert.ok(users !== null)
+    assert.equal(users.length, 7)
+    assert.equal(parseWindowsDaclSddl('D:(A;;FA;;;SY'), null, 'an unterminated ACE is unreadable')
+  })
+
+  test('the recorded GitHub runner chain is private when the base is the temp directory', () => {
+    const entries: WindowsDaclEntry[] = RUNNER_CHAIN.map(({ path, sddl }, index) => ({
+      path,
+      protected: index >= RUNNER_CHAIN.length - 2,
+      preCreateParent: index === RUNNER_CHAIN.length - 1,
+      aces: parseWindowsDaclSddl(sddl),
+    }))
+    assert.equal(evaluateWindowsHelperDacls(entries, RUNNER_TRUSTED), null)
+  })
+
+  test('the built-in Administrator alias is the only alias trusted; Everyone write is still refused', () => {
+    const dirty: WindowsDaclEntry[] = [
+      {
+        path: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp',
+        protected: true,
+        preCreateParent: true,
+        aces: parseWindowsDaclSddl('D:(A;OICI;FA;;;LA)(A;OICI;0x1301bf;;;WD)'),
+      },
+    ]
+    assert.equal(evaluateWindowsHelperDacls(dirty, RUNNER_TRUSTED), 'helper-dir-not-private')
+    const guest: WindowsDaclEntry[] = [
+      { path: 'C:\\x', protected: true, preCreateParent: false, aces: parseWindowsDaclSddl('D:(A;;FA;;;LG)') },
+    ]
+    assert.equal(evaluateWindowsHelperDacls(guest, RUNNER_TRUSTED), 'helper-dir-not-private')
+  })
+
   test('parses the real default C:\\ DACL', () => {
     const aces = parseWindowsDaclSddl(
       'D:PAI(A;OICIIO;SDGXGWGR;;;AU)(A;;LC;;;AU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)',
