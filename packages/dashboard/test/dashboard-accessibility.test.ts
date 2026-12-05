@@ -1,0 +1,124 @@
+/**
+ * Dependency-free accessibility checks for the single-repo dashboard stylesheet: WCAG contrast
+ * for every text, status and control colour (light and dark), the 36px control floor, line
+ * height and the heading scale. The pairs are read from the shipped CSS itself, so a colour
+ * edited there without re-checking the ratio fails here.
+ */
+
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+import { CSS } from '@anvil/dashboard'
+
+function channel(value: number): number {
+  const normalized = value / 255
+  return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4
+}
+
+function luminance(hex: string): number {
+  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex)
+  assert.ok(match, `expected a six-digit hex colour, got ${hex}`)
+  return (
+    0.2126 * channel(Number.parseInt(match[1] ?? '00', 16)) +
+    0.7152 * channel(Number.parseInt(match[2] ?? '00', 16)) +
+    0.0722 * channel(Number.parseInt(match[3] ?? '00', 16))
+  )
+}
+
+function contrast(left: string, right: string): number {
+  const a = luminance(left)
+  const b = luminance(right)
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+}
+
+type Tokens = Record<string, string>
+
+function declarations(block: string): Tokens {
+  const tokens: Tokens = {}
+  for (const match of block.matchAll(/--([a-z-]+):\s*([^;]+);/g)) tokens[match[1] ?? ''] = (match[2] ?? '').trim()
+  return tokens
+}
+
+const rootBlock = /^:root\s*{([^}]*)}/m.exec(CSS)
+const darkBlock = /@media\s*\(prefers-color-scheme:\s*dark\)\s*{\s*:root\s*{([^}]*)}/.exec(CSS)
+assert.ok(rootBlock, 'the dashboard CSS must define its tokens on :root')
+assert.ok(darkBlock, 'the dashboard CSS must define a dark token set')
+const LIGHT: Tokens = declarations(rootBlock[1] ?? '')
+const DARK: Tokens = { ...LIGHT, ...declarations(darkBlock[1] ?? '') }
+
+const schemes = [
+  ['light', LIGHT],
+  ['dark', DARK],
+] as const
+
+describe('Dashboard contrast', () => {
+  for (const [name, tokens] of schemes) {
+    test(`${name}: text, secondary text and status colours meet AA on the page background`, () => {
+      const bg = tokens.bg ?? ''
+      for (const key of ['text', 'muted', 'ok', 'warn', 'danger']) {
+        const ratio = contrast(tokens[key] ?? '', bg)
+        assert.ok(ratio >= 4.5, `${name} --${key} on --bg is ${ratio.toFixed(2)}:1`)
+      }
+    })
+
+    test(`${name}: text on the error block and on the accent button meets AA`, () => {
+      const onError = contrast(tokens.text ?? '', tokens['danger-bg'] ?? '')
+      assert.ok(onError >= 4.5, `${name} text on --danger-bg is ${onError.toFixed(2)}:1`)
+      const onAccent = contrast(tokens['on-accent'] ?? '', tokens.accent ?? '')
+      assert.ok(onAccent >= 4.5, `${name} --on-accent on --accent is ${onAccent.toFixed(2)}:1`)
+    })
+
+    test(`${name}: control borders and the focus ring meet 3:1 non-text contrast`, () => {
+      const border = contrast(tokens['control-border'] ?? '', tokens.bg ?? '')
+      assert.ok(border >= 3, `${name} --control-border on --bg is ${border.toFixed(2)}:1`)
+      const ring = contrast(tokens.accent ?? '', tokens.bg ?? '')
+      assert.ok(ring >= 3, `${name} focus ring (--accent) on --bg is ${ring.toFixed(2)}:1`)
+    })
+  }
+
+  test('no failing literal colour survives and every status badge uses a tested token', () => {
+    assert.doesNotMatch(CSS, /#888(?![0-9a-f])/i)
+    assert.doesNotMatch(CSS, /#c33110/i)
+    assert.doesNotMatch(CSS, /#(?:c33|a60|282)(?![0-9a-f])/i)
+    assert.doesNotMatch(CSS, /(?:^|[;{]\s*)color:\s*#[0-9a-f]/im)
+    assert.match(CSS, /\.badge\.unknown, \.badge\.na, \.badge\.muted\s*{\s*color:\s*var\(--muted\)/)
+    assert.match(CSS, /#refresh:not\(:disabled\)[^{]*{[^}]*background:\s*var\(--accent\)/)
+    assert.match(CSS, /\.mapnode\.selected\s*{[^}]*border-color:\s*var\(--ok\)/)
+    assert.match(CSS, /\.badge\.fail[^{]*{\s*color:\s*var\(--danger\)/)
+    assert.match(CSS, /\.badge\.warn[^{]*{\s*color:\s*var\(--warn\)/)
+    assert.match(CSS, /\.badge\.unknown[^{]*{\s*color:\s*var\(--muted\)/)
+    assert.match(CSS, /\.badge\.ok[^{]*{\s*color:\s*var\(--ok\)/)
+    assert.match(CSS, /\.muted\s*{[^}]*color:\s*var\(--muted\)/)
+    for (const selector of ['#scope', '#stamp', '\\.notes']) {
+      assert.match(CSS, new RegExp(`^${selector}\\s*{[^}]*color:\\s*var\\(--muted\\)`, 'm'), selector)
+    }
+    assert.doesNotMatch(CSS, /(?:^|[;{]\s*)color:\s*#[0-9a-f]{4}(?![0-9a-f])/im)
+    assert.match(CSS, /\.mapnode\.selected:focus-visible\s*{[^}]*outline:\s*3px solid var\(--accent\)/)
+    assert.match(CSS, /\.error\s*{[^}]*background:\s*var\(--danger-bg\)/)
+  })
+})
+
+describe('Dashboard controls and type', () => {
+  test('the control floor is at least 36px and every control uses it', () => {
+    const height = /^([0-9.]+)rem$/.exec(LIGHT['control-h'] ?? '')
+    assert.ok(height, '--control-h must be in rem')
+    assert.ok(Number(height[1]) * 16 >= 36, `--control-h is ${Number(height[1]) * 16}px`)
+    for (const selector of ['button', 'select, input', '\\.mapnode']) {
+      assert.match(CSS, new RegExp(`^${selector}\\s*{[^}]*min-height:\\s*var\\(--control-h\\)`, 'm'), selector)
+    }
+  })
+
+  test('line height and the heading scale give a real hierarchy', () => {
+    const line = /^body\s*{[^}]*line-height:\s*([0-9.]+)/m.exec(CSS)
+    assert.ok(line && Number(line[1]) >= 1.4)
+    const size = (tag: string): number => {
+      const match = new RegExp(`^${tag}\\s*{[^}]*font-size:\\s*([0-9.]+)rem`, 'm').exec(CSS)
+      assert.ok(match, `${tag} needs a rem font size`)
+      return Number(match[1])
+    }
+    assert.ok(size('h1') > size('h2') && size('h2') > size('h3') && size('h3') > 1)
+  })
+
+  test('the stylesheet stays within the CSP: no import, url, font face or inline-only construct', () => {
+    assert.doesNotMatch(CSS, /@import|url\(|@font-face|:hover/)
+  })
+})

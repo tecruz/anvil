@@ -261,3 +261,31 @@ describe('Office keyboard semantics', () => {
     }
   })
 })
+
+describe('Office layout', () => {
+  test('the two forms sit side by side from 64rem while the DOM order is unchanged', () => {
+    const grid = /@media\s*\(min-width:\s*64rem\)\s*{([^@]*?)\n}/.exec(OFFICE_CSS)
+    assert.ok(grid, 'the wide layout must be a min-width: 64rem media block')
+    const block = grid[1] ?? ''
+    assert.match(block, /main\s*{[^}]*display:\s*grid/)
+    assert.match(block, /main\s*{[^}]*align-items:\s*start/)
+    assert.match(block, /main\s*{[^}]*column-gap:\s*1rem/)
+    assert.match(block, /\.office-handoff\s*{[^}]*margin-top:\s*1rem/)
+    assert.match(block, /main\s*{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/)
+    assert.match(block, /\.office-scene,\s*\.office-list\s*{[^}]*grid-column:\s*1\s*\/\s*-1/)
+    assert.doesNotMatch(block, /\border\s*:|grid-template-areas|grid-row/)
+    const order = ['office-questions', 'office-handoff', 'office-scene', 'office-list'].map((id) =>
+      OFFICE_HTML.indexOf(`<section id="${id}"`),
+    )
+    assert.deepEqual(
+      order,
+      [...order].sort((a, b) => a - b),
+    )
+    assert.ok(Math.min(...order) > 0)
+  })
+
+  test('below 64rem the sections still stack: the grid is only declared inside the wide block', () => {
+    const outside = OFFICE_CSS.replace(/@media\s*\(min-width:\s*64rem\)\s*{[^@]*?\n}/, '')
+    assert.doesNotMatch(outside, /^main\s*{[^}]*display:\s*grid/m)
+  })
+})
