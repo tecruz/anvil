@@ -228,7 +228,7 @@ describe('Office keyboard semantics', () => {
     assert.match(panel, /<label for="office-handoff-claim">Claim<\/label>/)
     assert.match(panel, /<select id="office-handoff-slot">/)
     assert.match(panel, /<select id="office-handoff-claim">/)
-    assert.match(panel, /id="office-handoff-reason"/)
+    assert.match(panel, /id="office-handoff-reason"[^>]*role="status"[^>]*aria-live="polite"/)
     assert.match(panel, /id="office-handoff-preview"[^>]*aria-describedby="office-handoff-reason"/)
     assert.match(panel, /id="office-handoff-copy"[^>]*aria-describedby="office-handoff-reason"/)
     assert.match(panel, /id="office-handoff-status"[^>]*role="status"/)

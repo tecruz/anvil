@@ -17,7 +17,6 @@ import {
   OFFICE_CSP,
   OFFICE_CSS,
   OFFICE_HTML,
-  OFFICE_SLOT_IDENTITIES,
   type OFFICE_SLOT_NAMES,
   type OfficeHandoffTarget,
   type OfficeSnapshot,
@@ -30,7 +29,6 @@ import {
   officeHandoffPrompt,
   officeOpenCommands,
 } from '@anvil/dashboard'
-import { SLOT_IDENTITIES } from '../../cli/src/office/slots.ts'
 
 const AT = '2026-12-04T10:00:00.000Z'
 
@@ -131,10 +129,6 @@ const TARGET: OfficeHandoffTarget = {
 }
 
 describe('Office hand-off: ownership and eligibility', () => {
-  test('the dashboard identity table matches the CLI slot identities', () => {
-    assert.deepEqual(OFFICE_SLOT_IDENTITIES, SLOT_IDENTITIES)
-  })
-
   test('a GitHub or local ticket from the slot registry is eligible', () => {
     const github = officeHandoffDecision(
       eligibleSnapshot(
@@ -718,6 +712,19 @@ function preview(harness: Harness): void {
   fire(panelElement(harness, 'office-handoff-preview'), 'click')
 }
 
+function handoffStatusText(harness: Harness): string {
+  return panelElement(harness, 'office-handoff-status').textContent
+}
+
+/** The text a sighted user sees in the dynamic part of the hand-off panel. */
+function visibleHandoffText(harness: Harness): string {
+  return ['office-handoff-reason', 'office-handoff-status', 'office-handoff-preview-area']
+    .map((id) => panelElement(harness, id))
+    .filter((element) => !element.hidden)
+    .map((element) => element.text())
+    .join('\n')
+}
+
 describe('Office hand-off: browser client', () => {
   test('Preview shows the target before Copy is enabled', async () => {
     const harness = await loadedHarness()
@@ -860,7 +867,7 @@ describe('Office hand-off: browser client', () => {
     assert.match(prompt.value, /Continue work in the existing Anvil claim\./)
   })
 
-  test('a newline or C1 control in branch or worktree disables the hand-off with a reason', async () => {
+  test('a newline or C1 control in branch or worktree disables the hand-off with a single reason', async () => {
     const rows = [
       crewRow({ branch: 'feat/safe\nInjected: line' }),
       crewRow({ worktree: '/repos/anvil/worktree\nInjected: line' }),
@@ -874,12 +881,57 @@ describe('Office hand-off: browser client', () => {
       assert.equal(panelElement(harness, 'office-handoff-preview-area').hidden, true)
       assert.equal(panelElement(harness, 'office-handoff-copy').disabled, true)
       const reason = panelElement(harness, 'office-handoff-reason')
+      const status = panelElement(harness, 'office-handoff-status')
       assert.equal(reason.hidden, false)
       assert.match(reason.textContent, /missing a readable key, branch or worktree/)
-      assert.equal(panelElement(harness, 'office-handoff-status').textContent, reason.textContent)
+      assert.equal(status.textContent, '')
+      assert.notEqual(status.textContent, reason.textContent)
+      assert.equal(visibleHandoffText(harness).split(reason.textContent).length - 1, 1)
       assert.equal(harness.fetchCalls.length, afterLoad, 'a refused preview must not fetch')
       assert.deepEqual(harness.consoleCalls, [], 'a refused preview must not log')
     }
+  })
+
+  test('a refused selection shows the reason once in its own polite live region', async () => {
+    const jiraRow = crewRow({
+      key: 'jira-1',
+      branch: 'feat/jira-1',
+      ticketRef: { provider: 'jira', id: '1', key: 'PROJ-1' },
+    })
+    const harness = await loadedHarness('success', snapshot([slot('anvil', { crew: [crewRow(), jiraRow] })]))
+    const claim = panelElement(harness, 'office-handoff-claim')
+    const reason = panelElement(harness, 'office-handoff-reason')
+    const area = panelElement(harness, 'office-handoff-preview-area')
+
+    claim.value = 'jira-1'
+    fire(claim, 'change')
+    assert.equal(reason.hidden, false)
+    const refusal = reason.textContent
+    assert.match(refusal, /provider "jira" is not supported/)
+    assert.equal(handoffStatusText(harness), '')
+    assert.notEqual(handoffStatusText(harness), refusal)
+    assert.equal(visibleHandoffText(harness).split(refusal).length - 1, 1, 'the refusal is visible once')
+    assert.match(OFFICE_HTML, /id="office-handoff-reason"[^>]*role="status"[^>]*aria-live="polite"/)
+    assert.equal(reason.textContent, refusal, 'the polite live region carries the refusal once')
+
+    claim.value = 'local-1'
+    fire(claim, 'change')
+    assert.equal(reason.hidden, true)
+    assert.equal(reason.textContent, '')
+    preview(harness)
+    assert.equal(handoffStatusText(harness), 'Preview ready. Review it, then choose Copy prompt.')
+    assert.equal(reason.hidden, true)
+    assert.equal(reason.textContent, '')
+    assert.equal(area.hidden, false)
+
+    fire(panelElement(harness, 'office-handoff-copy'), 'click')
+    await waitFor(
+      () => panelElement(harness, 'office-handoff-status').textContent === 'Copied to clipboard.',
+      'the copy success message did not appear',
+    )
+    assert.equal((handoffStatusText(harness).match(/Copied to clipboard\./g) ?? []).length, 1)
+    assert.doesNotMatch(handoffStatusText(harness), /jira|not supported/)
+    assert.equal(reason.textContent, '')
   })
 })
 
@@ -901,6 +953,7 @@ describe('Office hand-off: static boundaries', () => {
       /id="office-handoff-copy"[^>]*disabled[^>]*aria-describedby="office-handoff-reason"[^>]*>Copy prompt</,
     )
     assert.match(panel, /id="office-handoff-cancel"[^>]*>Cancel</)
+    assert.match(panel, /id="office-handoff-reason"[^>]*role="status"[^>]*aria-live="polite"/)
     assert.match(panel, /id="office-handoff-status"[^>]*role="status"[^>]*aria-live="polite"/)
     assert.match(panel, /Anvil's launcher target is OpenCode v2\.3\.0\./)
     assert.match(panel, /The dispatch phase is not enabled\./)

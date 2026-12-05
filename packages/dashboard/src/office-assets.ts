@@ -222,7 +222,7 @@ ${OFFICE_SLOT_NAMES.map((name) => `          <option value="${name}">${name}</op
         <button id="office-handoff-copy" type="button" disabled aria-describedby="office-handoff-reason">Copy prompt</button>
         <button id="office-handoff-cancel" type="button">Cancel</button>
       </div>
-      <p id="office-handoff-reason" class="office-handoff-reason" hidden></p>
+      <p id="office-handoff-reason" class="office-handoff-reason" role="status" aria-live="polite" hidden></p>
     </fieldset>
     <div id="office-handoff-preview-area" class="office-handoff-preview" hidden></div>
     <p id="office-handoff-status" class="office-handoff-status" role="status" aria-live="polite"></p>
