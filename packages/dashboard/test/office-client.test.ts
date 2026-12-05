@@ -564,7 +564,7 @@ describe('Office assets', () => {
     }
     assert.match(OFFICE_CSS, /\.office-walkway\s*{[^}]*background-image:\s*none;/s)
     assert.match(OFFICE_CSS, /\.office-legend\s*{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/s)
-    assert.match(OFFICE_CSS, /@media\s*\(max-width:\s*64rem\)\s*{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s)
+    assert.match(OFFICE_CSS, /@media\s*\(max-width:\s*63\.99rem\)\s*{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s)
     assert.match(OFFICE_CSS, /@media\s*\(max-width:\s*40rem\)\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s)
     const floorWidth = Number(/--office-floor-width: (\d+)px/.exec(OFFICE_CSS)?.[1])
     assert.ok(floorWidth >= OFFICE_MIN_FLOOR_WIDTH, `floor width ${floorWidth} must be at least 1150`)

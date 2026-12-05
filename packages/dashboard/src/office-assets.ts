@@ -623,7 +623,7 @@ ${floorTileSpriteRules()}
 ${legendSwatchRules()}
 ${propRules()}
 ${spriteRules()}
-@media (max-width: 64rem) {
+@media (max-width: 63.99rem) {
   .office-legend { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 40rem) {
@@ -632,14 +632,29 @@ ${spriteRules()}
 @media (max-width: 48rem) {
   .office-details-rail { grid-template-columns: minmax(0, 1fr); }
 }
-/* Two forms side by side from 64rem so the floor starts near the fold. The DOM order is
-   unchanged (questions, hand-off, floor, list), so keyboard and screen-reader order are too;
-   below 64rem nothing changes and the sections stack in that same order. */
+/* Two forms side by side from 64rem, then a tighter vertical rhythm so the
+   floor starts on or just below the fold at 1440x900. The DOM order is
+   unchanged (questions, hand-off, floor, list), so keyboard and screen-reader
+   order are too; below 64rem nothing changes and the sections stack in that
+   same order. Body text stays 1rem and secondary notes stay 0.875rem. */
 @media (min-width: 64rem) {
   main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1rem; align-items: start; }
-  .office-handoff { margin-top: 1rem; }
+  .office-header { padding: 0.35rem 0; }
+  .office-room-nav { padding: 0.25rem 0; gap: 0.4rem; }
+  .office-questions, .office-handoff { padding: 0.4rem; margin: 0.35rem 0 0.25rem; }
+  .office-questions-form, .office-handoff-form { margin: 0.4rem 0 0; padding: 0.35rem 0.5rem 0.5rem; }
+  .office-question-field, .office-handoff-field { margin: 0.3rem 0; }
+  .office-questions-note, .office-questions-version,
+  .office-handoff-note, .office-handoff-version, .office-handoff-clipboard-note { margin: 0.15rem 0; }
+  #office-questions-heading, #office-handoff-heading { margin: 0 0 0.2rem; font-size: 1.05rem; }
+  .office-scene { margin: 0.35rem 0 1rem; }
+  #office-scene-heading { font-size: 1.1rem; margin: 0.15rem 0 0.15rem; }
+  .office-scene-note, #office-scene > .office-ci-label { margin: 0.15rem 0; }
+  #office-scene > .office-ci-label { padding: 0.25rem 0.5rem; }
+  .office-legend { padding: 0.25rem 0.5rem; margin: 0 0 0.15rem; }
   .office-scene, .office-list { grid-column: 1 / -1; }
 }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.001ms !important;
