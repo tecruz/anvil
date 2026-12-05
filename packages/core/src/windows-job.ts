@@ -14,8 +14,19 @@
 import { type ChildProcess, execFile, type SpawnOptions } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { addAbortListener } from 'node:events'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { delimiter, join, resolve, win32 } from 'node:path'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join, resolve, win32 } from 'node:path'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
@@ -252,7 +263,7 @@ internal static class Program
         }
         if (args.Length > 1 && args[0] == "--check-dir")
         {
-            return CheckDir(args[1]);
+            return CheckDir(args[1], args.Length > 2 ? args[2] : null);
         }
         return RunShepherd();
     }
@@ -616,7 +627,7 @@ internal static class Program
         return builder.ToString();
     }
 
-    private static int CheckDir(string directory)
+    private static int CheckDir(string directory, string executable)
     {
         try
         {
@@ -626,61 +637,35 @@ internal static class Program
                 return RESERVED_EXIT_CODE;
             }
 
-            SecurityIdentifier current = WindowsIdentity.GetCurrent().User;
-            DirectorySecurity security = Directory.GetAccessControl(directory);
-            IdentityReference ownerReference = security.GetOwner(typeof(SecurityIdentifier));
-            SecurityIdentifier owner = ownerReference as SecurityIdentifier;
-            SecurityIdentifier system = new SecurityIdentifier("S-1-5-18");
-            SecurityIdentifier administrators = new SecurityIdentifier("S-1-5-32-544");
-            // The helper directory must belong to this user. When the process is elevated,
-            // Windows records the object owner as BUILTIN\Administrators even though the
-            // token's user SID is unchanged; that is the same human, and the Administrators
-            // SID is already trusted for ACEs below. Any other owner is refused.
-            if (owner == null || current == null || (!owner.Equals(current) && !owner.Equals(administrators)))
+            WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            SecurityIdentifier current = identity.User;
+            if (current == null)
             {
                 Console.Error.WriteLine("check-dir-owner");
                 return RESERVED_EXIT_CODE;
             }
 
-            SecurityIdentifier creatorOwner = new SecurityIdentifier("S-1-3-0");
-            SecurityIdentifier ownerRights = new SecurityIdentifier("S-1-3-4");
-            FileSystemRights risky =
-                FileSystemRights.WriteData |
-                FileSystemRights.AppendData |
-                FileSystemRights.Delete |
-                FileSystemRights.ChangePermissions |
-                FileSystemRights.TakeOwnership |
-                FileSystemRights.DeleteSubdirectoriesAndFiles |
-                FileSystemRights.WriteAttributes |
-                FileSystemRights.WriteExtendedAttributes |
-                // GENERIC_ALL and GENERIC_WRITE in a raw, unmapped ACE mask.
-                (FileSystemRights)0x50000000;
+            // A non-elevated administrator token has Administrators as deny-only, so this is
+            // true only when this process can actually act as an administrator.
+            bool elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
 
-            AuthorizationRuleCollection rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
-            foreach (FileSystemAccessRule rule in rules)
+            int result = CheckObject(directory, true, current, elevated, "check-dir");
+            if (result != 0)
             {
-                if (rule.AccessControlType != AccessControlType.Allow)
+                return result;
+            }
+
+            if (executable != null && executable.Length > 0)
+            {
+                if (!File.Exists(executable))
                 {
-                    continue;
-                }
-                SecurityIdentifier sid = rule.IdentityReference as SecurityIdentifier;
-                if (sid == null)
-                {
-                    continue;
-                }
-                if (sid.Equals(current) || sid.Equals(system) || sid.Equals(administrators))
-                {
-                    continue;
-                }
-                // CREATOR OWNER and OWNER RIGHTS inherit-only ACEs resolve to the owner.
-                if (sid.Equals(creatorOwner) || sid.Equals(ownerRights))
-                {
-                    continue;
-                }
-                if ((rule.FileSystemRights & risky) != 0)
-                {
-                    Console.Error.WriteLine("check-dir-ace");
+                    Console.Error.WriteLine("check-dir-exe-missing");
                     return RESERVED_EXIT_CODE;
+                }
+                result = CheckObject(executable, false, current, elevated, "check-dir-exe");
+                if (result != 0)
+                {
+                    return result;
                 }
             }
             return 0;
@@ -691,10 +676,319 @@ internal static class Program
             return RESERVED_EXIT_CODE;
         }
     }
+
+    private static int CheckObject(string path, bool directory, SecurityIdentifier current, bool elevated, string label)
+    {
+        FileSystemSecurity security;
+        if (directory)
+        {
+            security = Directory.GetAccessControl(path);
+        }
+        else
+        {
+            security = File.GetAccessControl(path);
+        }
+
+        IdentityReference ownerReference = security.GetOwner(typeof(SecurityIdentifier));
+        SecurityIdentifier owner = ownerReference as SecurityIdentifier;
+        SecurityIdentifier system = new SecurityIdentifier("S-1-5-18");
+        SecurityIdentifier administrators = new SecurityIdentifier("S-1-5-32-544");
+        // The object must belong to this user. When the process is elevated, Windows records
+        // the owner as BUILTIN\Administrators even though the token's user SID is unchanged;
+        // accept that only for an actually elevated token, where it is the same human.
+        bool ownerOk = owner != null && (owner.Equals(current) || (elevated && owner.Equals(administrators)));
+        if (!ownerOk)
+        {
+            Console.Error.WriteLine(label + "-owner");
+            return RESERVED_EXIT_CODE;
+        }
+
+        SecurityIdentifier creatorOwner = new SecurityIdentifier("S-1-3-0");
+        SecurityIdentifier ownerRights = new SecurityIdentifier("S-1-3-4");
+        FileSystemRights risky =
+            FileSystemRights.WriteData |
+            FileSystemRights.AppendData |
+            FileSystemRights.Delete |
+            FileSystemRights.ChangePermissions |
+            FileSystemRights.TakeOwnership |
+            FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.WriteAttributes |
+            FileSystemRights.WriteExtendedAttributes |
+            // GENERIC_ALL and GENERIC_WRITE in a raw, unmapped ACE mask.
+            (FileSystemRights)0x50000000;
+
+        AuthorizationRuleCollection rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
+        foreach (FileSystemAccessRule rule in rules)
+        {
+            if (rule.AccessControlType != AccessControlType.Allow)
+            {
+                continue;
+            }
+            SecurityIdentifier sid = rule.IdentityReference as SecurityIdentifier;
+            if (sid == null)
+            {
+                continue;
+            }
+            if (sid.Equals(current) || sid.Equals(system) || sid.Equals(administrators))
+            {
+                continue;
+            }
+            // CREATOR OWNER and OWNER RIGHTS inherit-only ACEs resolve to the owner.
+            if (sid.Equals(creatorOwner) || sid.Equals(ownerRights))
+            {
+                continue;
+            }
+            if ((rule.FileSystemRights & risky) != 0)
+            {
+                Console.Error.WriteLine(label + "-ace");
+                return RESERVED_EXIT_CODE;
+            }
+        }
+        return 0;
+    }
 }`
 
 /** SHA-256 of the embedded source, used as the cache key and integrity root. */
 export const WINDOWS_SHEPHERD_SOURCE_SHA256 = createHash('sha256').update(WINDOWS_SHEPHERD_SOURCE, 'utf8').digest('hex')
+
+/**
+ * Access types that matter to the helper-directory privacy gate.
+ *
+ * SDDL has object-specific allow/deny ACEs (OA/OD) and callback variants (XA/XD); they mean
+ * the same thing as A/D for this purpose. Audit/alarm ACEs are ignored.
+ */
+export type WindowsSddlAceType = 'allow' | 'deny'
+
+export interface WindowsSddlAce {
+  type: WindowsSddlAceType
+  flags: string
+  inheritOnly: boolean
+  rights: number
+  sid: string
+}
+
+/** The FILE meaning of the generic SDDL access tokens (per the brief and winnt.h). */
+const SDDL_RIGHT_BITS: Readonly<Record<string, number>> = {
+  CC: 0x1,
+  DC: 0x2,
+  LC: 0x4,
+  SW: 0x8,
+  RP: 0x10,
+  WP: 0x20,
+  DT: 0x40,
+  LO: 0x80,
+  CR: 0x100,
+  SD: 0x10000,
+  RC: 0x20000,
+  WD: 0x40000,
+  WO: 0x80000,
+  GA: 0x10000000,
+  GX: 0x20000000,
+  GW: 0x40000000,
+  GR: 0x80000000,
+  FA: 0x1f01ff,
+  FR: 0x120089,
+  FW: 0x120116,
+  FX: 0x1200a0,
+}
+
+/** An unknown rights token is treated as all rights, which fails every write-class check. */
+const SDDL_ALL_RIGHTS = 0xffffffff
+
+/** Well-known SDDL aliases. An unmapped alias is intentionally left as-is (untrusted). */
+const SDDL_SID_ALIASES: Readonly<Record<string, string>> = {
+  AC: 'S-1-15-2-1',
+  AN: 'S-1-5-7',
+  AO: 'S-1-5-32-548',
+  AU: 'S-1-5-11',
+  BA: 'S-1-5-32-544',
+  BO: 'S-1-5-32-551',
+  BU: 'S-1-5-32-545',
+  CG: 'S-1-3-1',
+  CO: 'S-1-3-0',
+  IU: 'S-1-5-4',
+  LS: 'S-1-5-19',
+  LU: 'S-1-5-32-559',
+  MU: 'S-1-5-32-558',
+  NO: 'S-1-5-32-556',
+  NS: 'S-1-5-20',
+  NU: 'S-1-5-2',
+  OW: 'S-1-3-4',
+  PO: 'S-1-5-32-550',
+  PS: 'S-1-5-10',
+  RC: 'S-1-5-12',
+  RE: 'S-1-5-32-552',
+  RU: 'S-1-5-32-554',
+  SI: 'S-1-5-32-560',
+  SO: 'S-1-5-32-549',
+  SU: 'S-1-5-6',
+  SY: 'S-1-5-18',
+  WD: 'S-1-1-0',
+  WR: 'S-1-5-33',
+}
+
+function parseSddlRights(token: string): number {
+  const trimmed = token.trim()
+  if (trimmed === '') return 0
+  if (/^0x[0-9a-f]+$/i.test(trimmed)) return Number.parseInt(trimmed.slice(2), 16)
+  if (trimmed.length % 2 !== 0) return SDDL_ALL_RIGHTS
+  let rights = 0
+  for (let index = 0; index < trimmed.length; index += 2) {
+    const bits = SDDL_RIGHT_BITS[trimmed.slice(index, index + 2).toUpperCase()]
+    if (bits === undefined) return SDDL_ALL_RIGHTS
+    rights |= bits
+  }
+  return rights
+}
+
+function parseSddlSid(token: string): string {
+  const trimmed = token.trim().toUpperCase()
+  if (/^S-1-[0-9]+(?:-[0-9]+)+$/.test(trimmed)) return trimmed
+  return SDDL_SID_ALIASES[trimmed] ?? trimmed
+}
+
+/**
+ * Parse one SDDL ACE, with or without its surrounding parentheses.
+ *
+ * The SID is always the last semicolon-separated field, which is also true for the
+ * object-specific ACE shapes (they add GUID fields before it).
+ */
+export function parseWindowsSddlAce(ace: string): WindowsSddlAce | null {
+  const trimmed = ace.trim().replace(/^\(/, '').replace(/\)$/, '')
+  if (trimmed === '') return null
+  const fields = trimmed.split(';')
+  if (fields.length < 6) return null
+  const typeToken = (fields[0] ?? '').trim().toUpperCase()
+  let type: WindowsSddlAceType
+  if (typeToken === 'D' || typeToken === 'OD' || typeToken === 'XD') type = 'deny'
+  else if (typeToken === 'A' || typeToken === 'OA' || typeToken === 'XA') type = 'allow'
+  else return null
+  const flags = (fields[1] ?? '').trim().toUpperCase()
+  const rights = parseSddlRights(fields[2] ?? '')
+  const sid = parseSddlSid(fields[fields.length - 1] ?? '')
+  if (sid === '') return null
+  return { type, flags, inheritOnly: flags.includes('IO'), rights, sid }
+}
+
+/**
+ * Parse a DACL-only SDDL string such as
+ * `D:PAI(A;OICIIO;SDGXGWGR;;;AU)(A;;LC;;;AU)`.
+ */
+export function parseWindowsDaclSddl(sddl: string): WindowsSddlAce[] | null {
+  const trimmed = sddl.trim()
+  if (!/^D:/i.test(trimmed)) return null
+  const aces: WindowsSddlAce[] = []
+  for (const match of trimmed.matchAll(/\(([^()]*)\)/g)) {
+    const ace = parseWindowsSddlAce(match[1] ?? '')
+    if (ace === null) return null
+    aces.push(ace)
+  }
+  return aces
+}
+
+/**
+ * Pick the DACL line out of an `icacls /save` file.
+ *
+ * The file is UTF-16LE with a BOM; line one names the saved path and line two is the
+ * DACL-only SDDL. The caller decodes the UTF-16LE bytes.
+ */
+export function parseWindowsAclSave(content: string): string | null {
+  const text = content.replace(/^\uFEFF/, '')
+  const lines = text.split(/\r?\n/)
+  const line = lines[1]?.trim() ?? ''
+  return /^D:/i.test(line) ? line : null
+}
+
+/**
+ * Parse `whoami /user /fo csv /nh` output.
+ *
+ * Account names can contain commas, so split the CSV properly and take the last field.
+ */
+export function parseWhoamiCsvSid(stdout: string): string | null {
+  const text = stdout.replace(/^\uFEFF/, '').trim()
+  const line = text.split(/\r?\n/)[0] ?? ''
+  if (line === '') return null
+  const fields: string[] = []
+  let field = ''
+  let quoted = false
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index] as string
+    if (quoted) {
+      if (char === '"' && line[index + 1] === '"') {
+        field += '"'
+        index++
+      } else if (char === '"') {
+        quoted = false
+      } else {
+        field += char
+      }
+      continue
+    }
+    if (char === '"') {
+      quoted = true
+    } else if (char === ',') {
+      fields.push(field)
+      field = ''
+    } else {
+      field += char
+    }
+  }
+  fields.push(field)
+  const sid = (fields[fields.length - 1] ?? '').trim()
+  return /^S-1-[0-9]+(-[0-9]+)+$/.test(sid) ? sid : null
+}
+
+/**
+ * Write-class rights that an untrusted SID may never hold on the helper base, its children,
+ * the helper directory, or the executable and sidecar.
+ */
+const HELPER_WRITE_RIGHTS = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
+
+/**
+ * Rights an untrusted SID may not hold on an ancestor above the helper base. Creating a new
+ * entry there is normal (for example Authenticated Users on `C:\`), but deleting or
+ * re-permissioning anything below it is not.
+ */
+const HELPER_ANCESTOR_RIGHTS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
+
+/** Extra rights refused on the parent of a component anvil is about to create. */
+const HELPER_PRE_CREATE_RIGHTS = 0x2 | 0x4
+
+export interface WindowsDaclEntry {
+  path: string
+  /** True for the helper base, everything below it, the exe and the sidecar. */
+  protected: boolean
+  /** True when this directory is the parent of a component anvil is about to create. */
+  preCreateParent: boolean
+  /** Null when the object does not exist. */
+  aces: WindowsSddlAce[] | null
+}
+
+/**
+ * Decide whether the DACLs collected for a helper path are private enough.
+ *
+ * Deny ACEs never grant anything, inherit-only ACEs apply to children rather than the object
+ * itself, and the current user/System/Administrators are trusted. Any other allow ACE with a
+ * forbidden right refuses the location.
+ */
+export function evaluateWindowsHelperDacls(
+  entries: readonly WindowsDaclEntry[],
+  trustedSids: readonly string[],
+): string | null {
+  const trusted = new Set(trustedSids.map((sid) => sid.toUpperCase()))
+  for (const entry of entries) {
+    if (entry.aces === null) continue
+    let forbidden = entry.protected ? HELPER_WRITE_RIGHTS : HELPER_ANCESTOR_RIGHTS
+    if (!entry.protected && entry.preCreateParent) forbidden |= HELPER_PRE_CREATE_RIGHTS
+    for (const ace of entry.aces) {
+      if (ace.type !== 'allow') continue
+      if (ace.inheritOnly) continue
+      if (trusted.has(ace.sid.toUpperCase())) continue
+      if ((ace.rights & forbidden) !== 0) return 'helper-dir-not-private'
+    }
+  }
+  return null
+}
 
 export interface WindowsShepherdResult {
   ok: boolean
@@ -763,11 +1057,21 @@ export const cancellationHooks: {
   applyWindowsHelperDirAcl?: (dir: string) => Promise<void>
   /** Test seam: environment used for the helper directory and compiler resolution. */
   windowsEnv?: NodeJS.ProcessEnv
+  /**
+   * Test seam: run an absolute System32 tool (`icacls.exe`, `whoami.exe`).
+   *
+   * Defining this on a non-Windows host also turns on the Node-side DACL gate, so the
+   * cross-OS tests can drive it without a real Windows ACL.
+   */
+  runWindowsTool?: (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>
+  /** Test seam: lstat for the helper path chain. Defaults to `node:fs` lstatSync. */
+  windowsLstat?: (path: string) => { isSymbolicLink: () => boolean }
 } = {}
 
 let lastMode: WindowsTreeKillMode = { mode: 'taskkill', reason: 'undecided' }
 const warned = new Set<string>()
 const checkedHelperDirs = new Set<string>()
+const privateHelperDirs = new Set<string>()
 const helperInCheckoutForUse = new Map<string, boolean>()
 const compilesInFlight = new Map<string, Promise<void>>()
 
@@ -789,6 +1093,7 @@ function setLastMode(mode: 'taskkill' | 'shepherd', reason: string | null): void
 export function resetWindowsJobStateForTests(): void {
   warned.clear()
   checkedHelperDirs.clear()
+  privateHelperDirs.clear()
   helperInCheckoutForUse.clear()
   compilesInFlight.clear()
   lastMode = { mode: 'taskkill', reason: 'undecided' }
@@ -830,17 +1135,41 @@ function defaultCscPath(env: NodeJS.ProcessEnv): string | null {
   return null
 }
 
+function isWindowsStylePath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || /^[\\/]{2}/.test(path)
+}
+
+function appendPath(base: string, ...parts: string[]): string {
+  return isWindowsStylePath(base) ? win32.join(base, ...parts) : join(base, ...parts)
+}
+
+function resolveHelperBase(override: string): string {
+  if (isWindowsStylePath(override) || process.platform === 'win32') return win32.resolve(override)
+  return resolve(override)
+}
+
+/** The helper base and directory, or a named fallback reason. */
+export function windowsHelperLocation(
+  env: NodeJS.ProcessEnv = process.env,
+): { ok: true; base: string; dir: string } | { ok: false; reason: string } {
+  const override = env.ANVIL_CONFIG_HOME
+  if (override !== undefined && override !== '') {
+    const base = resolveHelperBase(override)
+    return { ok: true, base, dir: appendPath(base, 'helpers') }
+  }
+  const localAppData = env.LOCALAPPDATA ?? ''
+  if (!/^[A-Za-z]:[\\/]/.test(localAppData)) return { ok: false, reason: 'localappdata-invalid' }
+  const base = localAppData.replace(/[\\/]+$/, '')
+  return { ok: true, base, dir: `${base}\\anvil\\helpers` }
+}
+
 /** The helper directory, or a named fallback reason. */
 export function windowsHelperDir(
   env: NodeJS.ProcessEnv = process.env,
 ): { ok: true; dir: string } | { ok: false; reason: string } {
-  const override = env.ANVIL_CONFIG_HOME
-  if (override !== undefined && override !== '') {
-    return { ok: true, dir: resolve(override, 'helpers') }
-  }
-  const localAppData = env.LOCALAPPDATA ?? ''
-  if (!/^[A-Za-z]:[\\/]/.test(localAppData)) return { ok: false, reason: 'localappdata-invalid' }
-  return { ok: true, dir: `${localAppData.replace(/[\\/]+$/, '')}\\anvil\\helpers` }
+  const location = windowsHelperLocation(env)
+  if (!location.ok) return location
+  return { ok: true, dir: location.dir }
 }
 
 /** The cache file names derive from the embedded source hash. */
@@ -851,6 +1180,193 @@ export function windowsShepherdNames(sourceSha256 = WINDOWS_SHEPHERD_SOURCE_SHA2
 } {
   const base = `anvil-shepherd-${sourceSha256.slice(0, 32)}`
   return { base, exe: `${base}.exe`, sidecar: `${base}.json` }
+}
+
+interface HelperPathChain {
+  root: string
+  paths: string[]
+  /** Index into `paths` of the helper base itself. */
+  baseIndex: number
+}
+
+interface HelperPathParts {
+  root: string
+  sep: string
+  parts: string[]
+}
+
+function splitHelperPath(path: string): HelperPathParts | null {
+  const drive = /^([A-Za-z]:)[\\/]?/.exec(path)
+  if (drive !== null) {
+    return {
+      root: `${drive[1] as string}\\`,
+      sep: '\\',
+      parts: path
+        .slice(drive[0].length)
+        .split(/[\\/]+/)
+        .filter((part) => part !== ''),
+    }
+  }
+  if (/^[\\/]/.test(path)) {
+    return {
+      root: '/',
+      sep: '/',
+      parts: path.split(/[\\/]+/).filter((part) => part !== ''),
+    }
+  }
+  return null
+}
+
+function buildHelperChain(base: string, dir: string): HelperPathChain | null {
+  const dirInfo = splitHelperPath(dir)
+  const baseInfo = splitHelperPath(base)
+  if (dirInfo === null || baseInfo === null) return null
+  if (dirInfo.root.toLowerCase() !== baseInfo.root.toLowerCase()) return null
+  if (baseInfo.parts.length > dirInfo.parts.length) return null
+  for (let index = 0; index < baseInfo.parts.length; index++) {
+    if ((baseInfo.parts[index] ?? '').toLowerCase() !== (dirInfo.parts[index] ?? '').toLowerCase()) return null
+  }
+  const paths = [dirInfo.root]
+  let current = dirInfo.root
+  for (const part of dirInfo.parts) {
+    current = current.endsWith('\\') || current.endsWith('/') ? `${current}${part}` : `${current}${dirInfo.sep}${part}`
+    paths.push(current)
+  }
+  return { root: dirInfo.root, paths, baseIndex: baseInfo.parts.length }
+}
+
+function helperBaseAllowed(base: string): boolean {
+  if (/^[A-Za-z]:[\\/]/.test(base)) return true
+  // The helper runs only on Windows in production. Cross-OS tests may exercise this code
+  // with a POSIX absolute path; anything that is not absolute is always refused.
+  if (process.platform === 'win32') return false
+  return isAbsolute(base)
+}
+
+function lstatHelperPath(path: string): { exists: boolean; symlink: boolean } {
+  const probe = cancellationHooks.windowsLstat ?? lstatSync
+  try {
+    return { exists: true, symlink: probe(path).isSymbolicLink() }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { exists: false, symlink: false }
+    throw err
+  }
+}
+
+function defaultRunWindowsTool(file: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
+  return execFileAsync(file, args, {
+    windowsHide: true,
+    shell: false,
+    timeout: WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS,
+  })
+}
+
+function runWindowsTool(file: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
+  return (cancellationHooks.runWindowsTool ?? defaultRunWindowsTool)(file, args)
+}
+
+async function currentWindowsUserSid(env: NodeJS.ProcessEnv): Promise<string> {
+  const whoami = `${systemRootPath(env)}\\System32\\whoami.exe`
+  const { stdout } = await runWindowsTool(whoami, ['/user', '/fo', 'csv', '/nh'])
+  const sid = parseWhoamiCsvSid(String(stdout))
+  if (sid === null) throw new Error('whoami did not name a SID')
+  return sid
+}
+
+async function saveWindowsAcl(path: string, env: NodeJS.ProcessEnv): Promise<WindowsSddlAce[] | null> {
+  const icacls = `${systemRootPath(env)}\\System32\\icacls.exe`
+  const temp = mkdtempSync(join(tmpdir(), 'anvil-acl-'))
+  const saveFile = join(temp, 'acl.txt')
+  try {
+    await runWindowsTool(icacls, [path, '/save', saveFile])
+    const sddl = parseWindowsAclSave(readFileSync(saveFile).toString('utf16le'))
+    if (sddl === null) return null
+    return parseWindowsDaclSddl(sddl)
+  } finally {
+    try {
+      rmSync(temp, { recursive: true, force: true })
+    } catch {
+      // The directory is data-only and inside the OS temp dir; a failed cleanup is not a
+      // reason to trust the ACL that was just read.
+    }
+  }
+}
+
+/**
+ * The Node-side helper-directory privacy gate.
+ *
+ * This runs before anything in the helper location is created, ACL-rewritten or executed.
+ * It walks the existing chain from the volume root to the helper directory, plus the exe and
+ * sidecar when present, refuses symlinks/junctions below the base, and reads every DACL with
+ * `icacls /save` (never by running the helper). The returned string is a fallback reason, or
+ * null when the location is acceptable.
+ *
+ * Residuals (also named in the CHANGELOG): a same-user writer is accepted by ADR-0031, and a
+ * pre-existing component created by ANOTHER account whose DACL grants that account nothing is
+ * invisible to `icacls /save` because it does not report the owner; the owner check is the
+ * C# `--check-dir`, which runs after this gate but executes the cached helper. That requires
+ * the user to point ANVIL_CONFIG_HOME/LOCALAPPDATA at a location another account created.
+ */
+export async function checkWindowsHelperPrivacy(
+  base: string,
+  dir: string,
+  exePath: string,
+  sidecarPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | null> {
+  if (!helperBaseAllowed(base)) return 'helper-dir-not-private'
+  const chain = buildHelperChain(base, dir)
+  if (chain === null) return 'helper-dir-not-private'
+
+  try {
+    const states = chain.paths.map((path) => ({ path, ...lstatHelperPath(path) }))
+    const exe = lstatHelperPath(exePath)
+    const sidecar = lstatHelperPath(sidecarPath)
+
+    for (let index = chain.baseIndex; index < states.length; index++) {
+      if (states[index]?.symlink === true) return 'helper-dir-reparse-point'
+    }
+    if (exe.symlink || sidecar.symlink) return 'helper-dir-reparse-point'
+
+    // On a non-Windows test host the gate is only active when a runner hook is present;
+    // production Windows always enforces it.
+    if (process.platform !== 'win32' && cancellationHooks.runWindowsTool === undefined) return null
+
+    const preCreateParents = new Set<number>()
+    for (let index = 1; index < states.length; index++) {
+      if (states[index]?.exists !== true) preCreateParents.add(index - 1)
+    }
+    if (exe.exists !== true || sidecar.exists !== true) preCreateParents.add(states.length - 1)
+
+    const trusted = [await currentWindowsUserSid(env), 'S-1-5-18', 'S-1-5-32-544']
+    const entries: WindowsDaclEntry[] = []
+    for (let index = 0; index < states.length; index++) {
+      const state = states[index]
+      if (state === undefined || !state.exists) continue
+      const aces = await saveWindowsAcl(state.path, env)
+      if (aces === null) return 'helper-dir-not-private'
+      entries.push({
+        path: state.path,
+        protected: index >= chain.baseIndex,
+        preCreateParent: preCreateParents.has(index),
+        aces,
+      })
+    }
+    if (exe.exists) {
+      const aces = await saveWindowsAcl(exePath, env)
+      if (aces === null) return 'helper-dir-not-private'
+      entries.push({ path: exePath, protected: true, preCreateParent: false, aces })
+    }
+    if (sidecar.exists) {
+      const aces = await saveWindowsAcl(sidecarPath, env)
+      if (aces === null) return 'helper-dir-not-private'
+      entries.push({ path: sidecarPath, protected: true, preCreateParent: false, aces })
+    }
+    return evaluateWindowsHelperDacls(entries, trusted)
+  } catch {
+    return 'helper-dir-not-private'
+  }
 }
 
 function parentPath(path: string): string {
@@ -1095,31 +1611,15 @@ function installFile(temp: string, destination: string): boolean {
 function defaultApplyAcl(dir: string): Promise<void> {
   if (process.platform !== 'win32') return Promise.resolve()
   return (async () => {
-    const root = systemRootPath(process.env)
-    const whoami = `${root}\\System32\\whoami.exe`
-    const icacls = `${root}\\System32\\icacls.exe`
-    const { stdout } = await execFileAsync(whoami, ['/user', '/fo', 'csv', '/nh'], {
-      windowsHide: true,
-      shell: false,
-      timeout: WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS,
-    })
-    const fields = String(stdout)
-      .trim()
-      .split(',')
-      .map((field) => field.replace(/^"|"$/g, ''))
-    const sid = fields[1]
-    if (sid === undefined || !/^S-\d-(?:\d+-)+\d+$/.test(sid)) throw new Error('whoami did not name a SID')
-    await execFileAsync(icacls, [dir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F'], {
-      windowsHide: true,
-      shell: false,
-      timeout: WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS,
-    })
+    const icacls = `${systemRootPath(process.env)}\\System32\\icacls.exe`
+    const sid = await currentWindowsUserSid(process.env)
+    await runWindowsTool(icacls, [dir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F'])
   })()
 }
 
 function defaultCheckHelperDir(exePath: string, dir: string): Promise<boolean> {
   if (process.platform !== 'win32') return Promise.resolve(true)
-  return execFileAsync(exePath, ['--check-dir', dir], {
+  return execFileAsync(exePath, ['--check-dir', dir, exePath], {
     windowsHide: true,
     shell: false,
     timeout: WINDOWS_SHEPHERD_CHECK_DIR_TIMEOUT_MS,
@@ -1257,18 +1757,25 @@ async function compileShepherd(
 /**
  * Ensure a verified helper exists and its directory is safe to use.
  *
- * Verification happens immediately before returning; the caller only has to await the
- * `spawn` that follows. The TOCTOU window between verification and CreateProcess is closed
- * against other users by the owner-only ACL and the directory check. A same-user writer is the
- * accepted residual named in ADR-0031.
+ * The privacy gate is decided here, in Node, before anything in the location is created,
+ * ACL-rewritten or executed. Creation and the owner-only ACL are hardening that happen only
+ * after the gate accepts the location. Verification of the exe bytes happens immediately
+ * before returning; the caller only has to await the `spawn` that follows.
+ *
+ * Residuals (also named in the CHANGELOG): a same-user writer is accepted by ADR-0031, and a
+ * pre-existing component created by ANOTHER account whose DACL grants that account nothing is
+ * invisible to `icacls /save` because it does not report the owner. That owner is checked by
+ * the C# `--check-dir`, after this Node-side gate but by executing the cached helper, and only
+ * matters if the user points ANVIL_CONFIG_HOME/LOCALAPPDATA at a location another account
+ * created.
  */
 export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env): Promise<WindowsShepherdResult> {
   const prepared = cancellationHooks.prepareWindowsShepherd
   if (prepared !== undefined) return prepared(env)
 
-  const location = windowsHelperDir(env)
+  const location = windowsHelperLocation(env)
   if (!location.ok) return { ok: false, reason: location.reason }
-  const dir = location.dir
+  const { base, dir } = location
 
   // Refuse before creating anything: an ANVIL_CONFIG_HOME inside a repository must not
   // acquire an `helpers` directory there, even transiently.
@@ -1279,15 +1786,42 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
   }
   if (inside) return { ok: false, reason: 'helper-dir-in-checkout' }
 
+  const names = windowsShepherdNames()
+  const exePath = appendPath(dir, names.exe)
+  const sidecarPath = appendPath(dir, names.sidecar)
+
+  const vetPrivacy = async (force: boolean): Promise<string | null> => {
+    if (!force && privateHelperDirs.has(dir)) return null
+    const reason = await checkWindowsHelperPrivacy(base, dir, exePath, sidecarPath, env)
+    if (reason === null) privateHelperDirs.add(dir)
+    else privateHelperDirs.delete(dir)
+    return reason
+  }
+
+  // (a)/(b): the location is judged before mkdir, icacls or the helper itself runs.
+  const dirty = await vetPrivacy(false)
+  if (dirty !== null) return { ok: false, reason: dirty }
+
+  // (c): only now create what is missing, one level at a time.
+  const chain = buildHelperChain(base, dir)
+  if (chain === null) return { ok: false, reason: 'helper-dir-not-private' }
   try {
-    mkdirSync(dir, { recursive: true })
+    for (const path of chain.paths.slice(1)) {
+      try {
+        mkdirSync(path)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+          return { ok: false, reason: 'helper-dir-create-failed' }
+        }
+      }
+    }
   } catch {
     return { ok: false, reason: 'helper-dir-create-failed' }
   }
 
   // The owner-only ACL is applied once per directory per process, whether we created it now
-  // or it survived from an earlier run. The helper refuses to report the directory private
-  // until this DACL is in place.
+  // or it survived from an earlier run. It is hardening: the gate above already refused a
+  // pre-existing directory that was writable by another account.
   if (!checkedHelperDirs.has(dir)) {
     try {
       await applyHelperAcl(dir)
@@ -1296,19 +1830,22 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
     }
   }
 
-  const names = windowsShepherdNames()
-  const exePath = join(dir, names.exe)
-  const sidecarPath = join(dir, names.sidecar)
-
   let verification = verifyWindowsShepherd(exePath, sidecarPath)
   if (!verification.ok) {
+    // Re-run the gate before every compile, because compiling writes into the location.
+    const rechecked = await vetPrivacy(true)
+    if (rechecked !== null) return { ok: false, reason: rechecked }
     const compiled = await compileShepherd(env, dir, exePath, sidecarPath)
     if (!compiled.ok) return compiled
+    // (c): re-vet the exe and sidecar DACLs after compiling, before first execution.
+    const afterCompile = await vetPrivacy(true)
+    if (afterCompile !== null) return { ok: false, reason: afterCompile }
     verification = verifyWindowsShepherd(exePath, sidecarPath)
     if (!verification.ok) return { ok: false, reason: 'helper-verify-failed' }
   }
 
   if (!checkedHelperDirs.has(dir)) {
+    // Second, owner-focused check. It runs only after the Node-side gate above.
     const privateDir = await checkHelperDir(exePath, dir)
     if (!privateDir) return { ok: false, reason: 'helper-dir-not-private' }
     checkedHelperDirs.add(dir)
@@ -1317,48 +1854,25 @@ export async function ensureWindowsShepherd(env: NodeJS.ProcessEnv = process.env
   return { ok: true, exePath }
 }
 
-/**
- * Resolve a bare application name the way the shim path resolves a command.
- *
- * This mirrors `resolveCommand`'s Windows branch without importing `exec.ts`, which imports
- * this module. It is only used when `ComSpec` is missing or relative, so the ordinary Windows
- * path never reaches it.
- */
-function findWindowsApplicationOnPath(candidate: string, env: NodeJS.ProcessEnv): string | null {
-  const pathValue = env.PATH ?? env.Path ?? ''
-  const extensions =
-    env.PATHEXT === undefined || env.PATHEXT === ''
-      ? ['.exe', '.com', '.cmd', '.bat']
-      : env.PATHEXT.split(';').filter((extension) => extension !== '')
-  const hasExtension = /\.[A-Za-z0-9]+$/.test(candidate)
-  for (const directory of pathValue.split(delimiter).filter((entry) => entry !== '')) {
-    const names = hasExtension ? [candidate] : extensions.map((extension) => `${candidate}${extension}`)
-    for (const name of names) {
-      const path = join(directory, name)
-      try {
-        if (statSync(path).isFile()) return path
-      } catch {
-        // Try the next extension or directory.
-      }
-    }
-  }
-  return null
-}
-
 function resolveApplicationPath(
   target: WindowsShepherdTarget,
-  env: NodeJS.ProcessEnv,
   cwd: string | undefined,
 ): { ok: true; path: string } | { ok: false; reason: string } {
   const candidate = target.isShim ? target.file : target.resolvedPath
+  if (target.isShim) {
+    // A shim runs through ComSpec. It must already be drive-absolute and quote-free; a PATH
+    // search here would differ from libuv and could pick up an unintended cmd.exe.
+    if (!/^[A-Za-z]:[\\/]/.test(candidate) || candidate.includes('"')) {
+      return { ok: false, reason: 'app-path-not-absolute' }
+    }
+    return { ok: true, path: candidate }
+  }
   if (candidate.includes('"')) return { ok: false, reason: 'app-path-contains-quote' }
   if (win32.isAbsolute(candidate)) return { ok: true, path: candidate }
   if (candidate.includes('/') || candidate.includes('\\')) {
     const resolved = win32.resolve(cwd ?? process.cwd(), candidate)
     return win32.isAbsolute(resolved) ? { ok: true, path: resolved } : { ok: false, reason: 'app-path-not-absolute' }
   }
-  const found = findWindowsApplicationOnPath(candidate, env)
-  if (found !== null && win32.isAbsolute(found)) return { ok: true, path: found }
   return { ok: false, reason: 'app-path-not-absolute' }
 }
 
@@ -1396,7 +1910,7 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
  */
 export async function decideWindowsTreeKill(
   target: WindowsShepherdTarget,
-  targetEnv: NodeJS.ProcessEnv,
+  _targetEnv: NodeJS.ProcessEnv,
   cwd: string | undefined,
   signal: AbortSignal,
 ): Promise<WindowsRunPlan> {
@@ -1408,7 +1922,7 @@ export async function decideWindowsTreeKill(
   }
   if (killSwitch !== undefined && killSwitch !== '') warnUnknownKillSwitch(killSwitch)
 
-  const application = resolveApplicationPath(target, targetEnv, cwd)
+  const application = resolveApplicationPath(target, cwd)
   if (!application.ok) {
     warnWindowsTreeKillFallback(application.reason)
     setLastMode('taskkill', application.reason)

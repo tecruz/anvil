@@ -22,9 +22,14 @@ import { promisify } from 'node:util'
 import { runProcess, spawnArgv, systemTaskkillPath, windowsTreeKillMode } from '@anvil/core'
 import { cancellationHooks } from '../src/exec.ts'
 import {
+  checkWindowsHelperPrivacy,
   decideWindowsTreeKill,
   ensureWindowsShepherd,
+  evaluateWindowsHelperDacls,
   isInsideGitCheckout,
+  parseWhoamiCsvSid,
+  parseWindowsAclSave,
+  parseWindowsDaclSddl,
   parseWindowsShepherdCommandLine,
   parseWindowsShepherdUnavailable,
   resetWindowsJobStateForTests,
@@ -34,11 +39,13 @@ import {
   WINDOWS_SHEPHERD_EXIT_CODE,
   WINDOWS_SHEPHERD_MARKER,
   WINDOWS_SHEPHERD_SOURCE_SHA256,
+  type WindowsDaclEntry,
   type WindowsShepherdResult,
   type WindowsShepherdTarget,
   windowsCommandLine,
   windowsCscCandidates,
   windowsHelperDir,
+  windowsHelperLocation,
   windowsQuoteArg,
   windowsShepherdCommandLine,
   windowsShepherdMarker,
@@ -72,6 +79,8 @@ function clearHooks(): void {
   delete cancellationHooks.checkWindowsHelperDir
   delete cancellationHooks.applyWindowsHelperDirAcl
   delete cancellationHooks.windowsEnv
+  delete cancellationHooks.runWindowsTool
+  delete cancellationHooks.windowsLstat
 }
 
 beforeEach(() => {
@@ -166,6 +175,60 @@ function stubCache(options: { checkDir?: boolean; compile?: () => void } = {}): 
     writeFileSync(request.exePath, `helper-binary-${compiles}`, 'utf8')
   }
   return () => compiles
+}
+
+const TEST_USER_SID = 'S-1-5-21-111-222-333-1001'
+const CLEAN_USER_DACL = `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${TEST_USER_SID})`
+const EVERYONE_MODIFY_DACL = 'D:PAI(A;OICI;FA;;;WD)'
+
+/**
+ * Install a fake System32 tool runner. `icacls /save` is simulated by writing the same
+ * UTF-16LE BOM file the real tool writes, so the production parser is still exercised.
+ */
+function stubWindowsTool(
+  options: {
+    whoami?: string
+    daclFor?: (path: string) => string
+    onCall?: (file: string, args: string[]) => void
+  } = {},
+): void {
+  cancellationHooks.runWindowsTool = async (file, args) => {
+    options.onCall?.(file, args)
+    if (/whoami\.exe$/i.test(file)) {
+      return { stdout: options.whoami ?? `"DOMAIN\\user","${TEST_USER_SID}"\r\n`, stderr: '' }
+    }
+    if (/icacls\.exe$/i.test(file)) {
+      const path = args[0] ?? ''
+      const saveFile = args[2] ?? ''
+      writeFileSync(saveFile, `\uFEFF${path}\r\n${options.daclFor?.(path) ?? CLEAN_USER_DACL}\r\n`, 'utf16le')
+      return { stdout: '', stderr: '' }
+    }
+    throw new Error(`unexpected Windows tool: ${file}`)
+  }
+}
+
+function stubWindowsLstat(existing: Iterable<string>, symlinks: Iterable<string> = []): void {
+  const present = new Set(existing)
+  const links = new Set(symlinks)
+  cancellationHooks.windowsLstat = (path) => {
+    if (!present.has(path)) {
+      throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' })
+    }
+    return { isSymbolicLink: () => links.has(path) }
+  }
+}
+
+function daclEntry(
+  path: string,
+  aces: WindowsDaclEntry['aces'],
+  options: { protected?: boolean; preCreateParent?: boolean } = {},
+): WindowsDaclEntry {
+  return {
+    path,
+    protected: options.protected ?? false,
+    preCreateParent: options.preCreateParent ?? false,
+    aces,
+  }
 }
 
 describe('Windows job shepherd: capability decision', () => {
@@ -379,6 +442,166 @@ describe('Windows job shepherd: capability decision', () => {
   })
 })
 
+describe('Windows job shepherd: helper-directory privacy', () => {
+  test('parses the real default C:\\ DACL', () => {
+    const aces = parseWindowsDaclSddl(
+      'D:PAI(A;OICIIO;SDGXGWGR;;;AU)(A;;LC;;;AU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)',
+    )
+    assert.ok(aces !== null)
+    assert.equal(aces.length, 5)
+    assert.deepEqual(aces[0], {
+      type: 'allow',
+      flags: 'OICIIO',
+      inheritOnly: true,
+      rights: 0x10000 | 0x20000000 | 0x40000000 | 0x80000000,
+      sid: 'S-1-5-11',
+    })
+    assert.equal(aces[1]?.rights, 0x4)
+    assert.equal(aces[2]?.sid, 'S-1-5-18')
+    assert.equal(aces[3]?.sid, 'S-1-5-32-544')
+    assert.equal(aces[4]?.rights, 0x1200a9)
+    assert.equal(aces[4]?.sid, 'S-1-5-32-545')
+  })
+
+  test('accepts a profile DACL with only the user, System and Administrators', () => {
+    const aces = parseWindowsDaclSddl(CLEAN_USER_DACL)
+    assert.ok(aces !== null)
+    assert.equal(
+      evaluateWindowsHelperDacls(
+        [daclEntry('dir', aces, { protected: true })],
+        [TEST_USER_SID, 'S-1-5-18', 'S-1-5-32-544'],
+      ),
+      null,
+    )
+  })
+
+  test('refuses Everyone-modify, unknown rights, unknown aliases and non-inherit-only CO/OW', () => {
+    const cases = [
+      'D:PAI(A;OICI;FA;;;WD)',
+      'D:PAI(A;;ZZ;;;WD)',
+      'D:PAI(A;;FA;;;QQ)',
+      'D:PAI(A;;FA;;;CO)',
+      'D:PAI(A;;FA;;;OW)',
+    ]
+    for (const sddl of cases) {
+      const aces = parseWindowsDaclSddl(sddl)
+      assert.ok(aces !== null, sddl)
+      assert.equal(
+        evaluateWindowsHelperDacls([daclEntry('dir', aces, { protected: true })], [TEST_USER_SID]),
+        'helper-dir-not-private',
+        sddl,
+      )
+    }
+  })
+
+  test('ignores deny ACEs and inherit-only ACEs on the object itself', () => {
+    for (const sddl of ['D:PAI(D;;FA;;;WD)', 'D:PAI(A;IO;FA;;;WD)', 'D:PAI(A;OICIIO;FA;;;CO)']) {
+      const aces = parseWindowsDaclSddl(sddl)
+      assert.ok(aces !== null, sddl)
+      assert.equal(evaluateWindowsHelperDacls([daclEntry('dir', aces, { protected: true })], [TEST_USER_SID]), null)
+    }
+  })
+
+  test('applies the ancestor rule above the base and the stricter rule at and below it', () => {
+    const aces = (mask: string): WindowsDaclEntry['aces'] => parseWindowsDaclSddl(`D:PAI(A;;${mask};;;WD)`)
+    const clean = (mask: string, options: { protected?: boolean; preCreateParent?: boolean }): string | null =>
+      evaluateWindowsHelperDacls([daclEntry('path', aces(mask), options)], [TEST_USER_SID])
+
+    // Adding a file or subdirectory is normal on an ancestor such as C:\.
+    assert.equal(clean('0x2', {}), null)
+    assert.equal(clean('0x4', {}), null)
+    // Deleting or re-permissioning below an ancestor is not.
+    for (const mask of ['0x40', '0x10000', '0x40000', '0x80000', '0x10000000', '0x40000000']) {
+      assert.equal(clean(mask, {}), 'helper-dir-not-private', mask)
+    }
+    // At and below the base, add-file/add-subdirectory are write-class too.
+    assert.equal(clean('0x2', { protected: true }), 'helper-dir-not-private')
+    assert.equal(clean('0x4', { protected: true }), 'helper-dir-not-private')
+    // On the parent of a component about to be created, add-file/add-subdirectory are
+    // refused as well, because another account could pre-create that component.
+    assert.equal(clean('0x2', { preCreateParent: true }), 'helper-dir-not-private')
+    assert.equal(clean('0x4', { preCreateParent: true }), 'helper-dir-not-private')
+  })
+
+  test('parses the icacls save file and whoami CSV, including a comma in the account name', () => {
+    const dacl = `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${TEST_USER_SID})`
+    assert.equal(parseWindowsAclSave(`\uFEFFC:\\Users\\Public\r\n${dacl}\r\n`), dacl)
+    assert.equal(parseWindowsAclSave('C:\\Users\\Public\r\nnot-a-dacl\r\n'), null)
+    assert.equal(parseWhoamiCsvSid(`"DOMAIN\\Last, First","${TEST_USER_SID}"\r\n`), TEST_USER_SID)
+    assert.equal(parseWhoamiCsvSid('"DOMAIN\\user","not-a-sid"\r\n'), null)
+  })
+
+  test('a reparse point below the base is refused before the ACL runner runs', async () => {
+    const base = 'C:\\Users\\Public\\cfg'
+    const dir = `${base}\\helpers`
+    const chain = ['C:\\', 'C:\\Users', 'C:\\Users\\Public', base, dir]
+    stubWindowsLstat(chain, [dir])
+    let runnerCalls = 0
+    cancellationHooks.runWindowsTool = async () => {
+      runnerCalls += 1
+      throw new Error('the ACL runner must not run for a reparse point')
+    }
+
+    const reason = await checkWindowsHelperPrivacy(base, dir, `${dir}\\helper.exe`, `${dir}\\helper.json`, {})
+    assert.equal(reason, 'helper-dir-reparse-point')
+    assert.equal(runnerCalls, 0)
+  })
+
+  test('a non-drive-absolute base is refused', async () => {
+    assert.equal(
+      await checkWindowsHelperPrivacy('relative\\cfg', 'relative\\cfg\\helpers', 'x.exe', 'x.json', {}),
+      'helper-dir-not-private',
+    )
+  })
+
+  test('a dirty pre-existing helper dir is refused before any icacls write or exec', async () => {
+    const base = 'C:\\Users\\Public\\cfg'
+    const location = windowsHelperLocation({ ANVIL_CONFIG_HOME: base })
+    assert.equal(location.ok, true)
+    if (!location.ok) return
+    const { dir } = location
+    const names = windowsShepherdNames()
+    const exePath = `${dir}\\${names.exe}`
+    const sidecarPath = `${dir}\\${names.sidecar}`
+    const chain = ['C:\\', 'C:\\Users', 'C:\\Users\\Public', base, dir]
+    stubWindowsLstat(chain)
+    stubWindowsTool({
+      daclFor: (path) => (path === dir ? EVERYONE_MODIFY_DACL : CLEAN_USER_DACL),
+    })
+    let aclWrites = 0
+    let compiles = 0
+    let helperExecs = 0
+    cancellationHooks.applyWindowsHelperDirAcl = async () => {
+      aclWrites += 1
+    }
+    cancellationHooks.compileWindowsShepherd = async () => {
+      compiles += 1
+    }
+    cancellationHooks.checkWindowsHelperDir = async () => {
+      helperExecs += 1
+      return true
+    }
+
+    const result = await ensureWindowsShepherd({ ANVIL_CONFIG_HOME: base })
+    assert.deepEqual(result, { ok: false, reason: 'helper-dir-not-private' })
+    assert.equal(aclWrites, 0, 'icacls must not rewrite a dirty pre-existing directory')
+    assert.equal(compiles, 0, 'nothing may be compiled in a dirty directory')
+    assert.equal(helperExecs, 0, 'nothing from a dirty directory may be executed')
+    assert.equal(existsSync(exePath), false)
+    assert.equal(existsSync(sidecarPath), false)
+  })
+
+  test('a clean pre-existing directory is accepted and the gate runs before the helper', async () => {
+    const root = tempDir()
+    const env = { ANVIL_CONFIG_HOME: root }
+    stubCache()
+    stubWindowsTool()
+
+    const result = await ensureWindowsShepherd(env)
+    assert.equal(result.ok, true)
+  })
+})
+
 describe('Windows job shepherd: kill switch and warning policy', () => {
   test('ANVIL_WINDOWS_TREE_KILL=taskkill selects the fallback with no warning', async () => {
     const warnings: string[] = []
@@ -442,6 +665,42 @@ describe('Windows job shepherd: kill switch and warning policy', () => {
     assert.deepEqual(result, { stdout: 'no-signal', stderr: '', exitCode: 0 })
     assert.deepEqual(warnings, [], 'the no-signal path must not consult the Windows decision at all')
     assert.equal(helperCalls, 0, 'the no-signal path must not prepare the helper')
+    assert.deepEqual(windowsTreeKillMode(), { mode: 'taskkill', reason: 'undecided' })
+  })
+
+  test('a POSIX host passing options.platform win32 still takes the POSIX process-group path', async () => {
+    if (process.platform === 'win32') return
+    let helperCalls = 0
+    let groupCalls = 0
+    let launched: (() => void) | undefined
+    const started = new Promise<void>((resolve) => {
+      launched = resolve
+    })
+    cancellationHooks.prepareWindowsShepherd = async () => {
+      helperCalls += 1
+      return { ok: true, exePath: 'C:\\helpers\\shepherd.exe' }
+    }
+    cancellationHooks.warn = () => {}
+    cancellationHooks.spawn = (...args) => {
+      const child = spawn(...args)
+      launched?.()
+      return child
+    }
+    cancellationHooks.killProcessGroup = (pid) => {
+      groupCalls += 1
+      return process.kill(pid, 'SIGKILL')
+    }
+
+    const controller = new AbortController()
+    const run = runProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      signal: controller.signal,
+      platform: 'win32',
+    })
+    await withinJob(started, 10_000, 'the POSIX child to launch')
+    controller.abort()
+    await assert.rejects(withinJob(run, 10_000, 'the POSIX abort'), isAbortError)
+    assert.equal(helperCalls, 0, 'options.platform must not select the Windows mechanism')
+    assert.equal(groupCalls, 1, 'the POSIX process group must be signalled')
     assert.deepEqual(windowsTreeKillMode(), { mode: 'taskkill', reason: 'undecided' })
   })
 
@@ -527,25 +786,42 @@ describe('Windows job shepherd: command-line construction', () => {
     assert.throws(() => spawnArgv(shim, ['a&b'], { platform: 'win32', env }), /would interpret/)
   })
 
-  test('a bare ComSpec is resolved off PATH and retained with the same spelling', async () => {
-    const dir = tempDir()
-    const cmd = join(dir, 'cmd.exe')
-    writeFileSync(cmd, 'binary', 'utf8')
-    cancellationHooks.prepareWindowsShepherd = async () => ({ ok: true, exePath: 'C:\\helpers\\shepherd.exe' })
-    const plan = await decideWindowsTreeKill(
+  test('a non-drive-absolute or quoted ComSpec falls back instead of searching PATH', async () => {
+    let prepared = false
+    cancellationHooks.prepareWindowsShepherd = async () => {
+      prepared = true
+      return { ok: true, exePath: 'C:\\helpers\\shepherd.exe' }
+    }
+    cancellationHooks.warn = () => {}
+
+    const bare = await decideWindowsTreeKill(
       target({
         file: 'cmd.exe',
         args: ['/d', '/c', '"C:\\Program Files\\tool.cmd" run'],
         isShim: true,
         resolvedPath: 'C:\\Program Files\\tool.cmd',
       }),
-      { PATH: dir, PATHEXT: '.EXE', ComSpec: 'cmd.exe' },
+      { PATH: process.env.PATH ?? '', PATHEXT: '.EXE', ComSpec: 'cmd.exe' },
       undefined,
       abortSignal(),
     )
-    assert.equal(plan.mode, 'shepherd')
-    assert.equal(plan.applicationPath, cmd)
-    assert.equal(plan.targetCommandLine, 'cmd.exe /d /c "C:\\Program Files\\tool.cmd" run')
+    assert.equal(bare.mode, 'taskkill')
+    assert.equal(bare.reason, 'app-path-not-absolute')
+
+    const quoted = await decideWindowsTreeKill(
+      target({
+        file: 'C:\\bad"cmd\\cmd.exe',
+        args: [],
+        isShim: true,
+        resolvedPath: 'C:\\Program Files\\tool.cmd',
+      }),
+      {},
+      undefined,
+      abortSignal(),
+    )
+    assert.equal(quoted.mode, 'taskkill')
+    assert.equal(quoted.reason, 'app-path-not-absolute')
+    assert.equal(prepared, false, 'an unusable ComSpec must not compile the helper')
   })
 })
 
@@ -975,6 +1251,42 @@ describe('Windows job shepherd: command-line parser', () => {
     assert.equal(parseWindowsShepherdCommandLine(''), null)
     assert.equal(parseWindowsShepherdCommandLine('"C:\\helpers\\shepherd.exe"'), null)
     assert.equal(parseWindowsShepherdCommandLine('"C:\\helpers\\shepherd.exe" nonce app.exe x'), null)
+  })
+
+  test('production argv0 and args reproduce windowsShepherdCommandLine exactly', async () => {
+    const exe = 'C:\\helpers\\shepherd.exe'
+    cancellationHooks.platform = 'win32'
+    cancellationHooks.prepareWindowsShepherd = async () => ({ ok: true, exePath: exe })
+    let capturedFile = ''
+    let capturedArgs: string[] = []
+    let capturedArgv0: string | undefined
+    let capturedVerbatim: boolean | undefined
+    cancellationHooks.spawn = (file, args, options) => {
+      capturedFile = file
+      capturedArgs = [...args]
+      capturedArgv0 = options.argv0
+      capturedVerbatim = options.windowsVerbatimArguments
+      const fake = fakeChild()
+      setImmediate(() => fake.finish(0))
+      return fake.child
+    }
+
+    const targetLine = windowsTargetCommandLine({
+      file: process.execPath,
+      args: ['-e', '1'],
+      isShim: false,
+      resolvedPath: process.execPath,
+    })
+    await runProcess(process.execPath, ['-e', '1'], { signal: abortSignal() })
+
+    const nonce = capturedArgs[0] ?? ''
+    assert.equal(capturedFile, exe)
+    assert.equal(capturedVerbatim, true)
+    assert.equal(capturedArgv0, `"${exe}"`)
+    assert.equal(
+      [capturedArgv0 ?? '', ...capturedArgs].join(' '),
+      windowsShepherdCommandLine(exe, nonce, process.execPath, targetLine),
+    )
   })
 })
 

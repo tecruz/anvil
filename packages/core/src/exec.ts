@@ -685,7 +685,9 @@ async function runProcessWithSignal(
   // Resolution can take a moment; a signal that fired during it must still win.
   if (signal.aborted) throw abortError()
 
-  const decisionPlatform = cancellationHooks.platform ?? options.platform ?? process.platform
+  // `options.platform` stays resolution-only. A POSIX host that passes platform: 'win32'
+  // must still take the POSIX process-group path exactly as before.
+  const decisionPlatform = cancellationHooks.platform ?? process.platform
   let windowsPlan: WindowsRunPlan | undefined
   if (decisionPlatform === 'win32') {
     const target: WindowsShepherdTarget = {
@@ -733,6 +735,10 @@ async function runProcessWithSignal(
 
     // The shepherd failed before resuming the target, so the target never ran. Retry the same
     // run in taskkill mode once, honouring the original signal and what is left of the timeout.
+    //
+    // Residual: a malicious target can read its parent shepherd's command line, forge this
+    // run's nonce marker and cause one re-execution through this retry. It already ran
+    // arbitrary code, so no boundary is crossed; this is a named residual, not a hole.
     return retryInTaskkillMode(unavailable.reason)
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') throw err
