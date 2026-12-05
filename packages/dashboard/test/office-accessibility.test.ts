@@ -268,6 +268,9 @@ describe('Office layout', () => {
     assert.ok(grid, 'the wide layout must be a min-width: 64rem media block')
     const block = grid[1] ?? ''
     assert.match(block, /main\s*{[^}]*display:\s*grid/)
+    assert.match(block, /main\s*{[^}]*align-items:\s*start/)
+    assert.match(block, /main\s*{[^}]*column-gap:\s*1rem/)
+    assert.match(block, /\.office-handoff\s*{[^}]*margin-top:\s*1rem/)
     assert.match(block, /main\s*{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/)
     assert.match(block, /\.office-scene,\s*\.office-list\s*{[^}]*grid-column:\s*1\s*\/\s*-1/)
     assert.doesNotMatch(block, /\border\s*:|grid-template-areas|grid-row/)

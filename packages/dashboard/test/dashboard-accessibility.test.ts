@@ -78,7 +78,9 @@ describe('Dashboard contrast', () => {
   test('no failing literal colour survives and every status badge uses a tested token', () => {
     assert.doesNotMatch(CSS, /#888(?![0-9a-f])/i)
     assert.doesNotMatch(CSS, /#c33110/i)
-    for (const literal of ['#c33', '#a60', '#282']) assert.ok(!CSS.includes(`color: ${literal}`), literal)
+    assert.doesNotMatch(CSS, /#(?:c33|a60|282)(?![0-9a-f])/i)
+    assert.match(CSS, /#refresh:not\(:disabled\)[^{]*{[^}]*background:\s*var\(--accent\)/)
+    assert.match(CSS, /\.mapnode\.selected\s*{[^}]*border-color:\s*var\(--ok\)/)
     assert.match(CSS, /\.badge\.fail[^{]*{\s*color:\s*var\(--danger\)/)
     assert.match(CSS, /\.badge\.warn[^{]*{\s*color:\s*var\(--warn\)/)
     assert.match(CSS, /\.badge\.unknown[^{]*{\s*color:\s*var\(--muted\)/)
