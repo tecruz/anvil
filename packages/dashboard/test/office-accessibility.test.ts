@@ -151,7 +151,7 @@ describe('Office scrolling and reflow', () => {
   test('the legend sits above the floor, wraps 4 to 2 to 1 columns and never clips labels', () => {
     assert.match(OFFICE_CSS, /\.office-legend\s*{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/s)
     assert.match(OFFICE_CSS, /\.office-legend\s*{[^}]*background:\s*var\(--office-panel\)/s)
-    assert.match(OFFICE_CSS, /@media\s*\(max-width:\s*64rem\)\s*{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s)
+    assert.match(OFFICE_CSS, /@media\s*\(max-width:\s*63\.99rem\)\s*{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s)
     assert.match(OFFICE_CSS, /@media\s*\(max-width:\s*40rem\)\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s)
     assert.match(OFFICE_CSS, /\.office-legend-label\s*{[^}]*white-space:\s*normal;/s)
     assert.match(OFFICE_CSS, /\.office-legend-label\s*{[^}]*overflow-wrap:\s*anywhere;/s)
@@ -270,7 +270,6 @@ describe('Office layout', () => {
     assert.match(block, /main\s*{[^}]*display:\s*grid/)
     assert.match(block, /main\s*{[^}]*align-items:\s*start/)
     assert.match(block, /main\s*{[^}]*column-gap:\s*1rem/)
-    assert.match(block, /\.office-handoff\s*{[^}]*margin-top:\s*1rem/)
     assert.match(block, /main\s*{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/)
     assert.match(block, /\.office-scene,\s*\.office-list\s*{[^}]*grid-column:\s*1\s*\/\s*-1/)
     assert.doesNotMatch(block, /\border\s*:|grid-template-areas|grid-row/)
@@ -284,8 +283,52 @@ describe('Office layout', () => {
     assert.ok(Math.min(...order) > 0)
   })
 
-  test('below 64rem the sections still stack: the grid is only declared inside the wide block', () => {
+  test('a compact density at 64rem tightens rhythm without shrinking body or note text or control padding', () => {
+    const grid = /@media\s*\(min-width:\s*64rem\)\s*{([^@]*?)\n}/.exec(OFFICE_CSS)
+    assert.ok(grid, 'the compact rules must live in the min-width: 64rem media block')
+    const block = grid[1] ?? ''
+    assert.match(block, /\.office-header\s*{[^}]*padding:\s*0\.35rem 0/)
+    assert.match(block, /\.office-room-nav\s*{[^}]*padding:\s*0\.25rem 0/)
+    assert.match(
+      block,
+      /\.office-questions,\s*\.office-handoff\s*{[^}]*padding:\s*0\.4rem;\s*margin:\s*0\.35rem 0 0\.25rem/,
+    )
+    assert.match(block, /\.office-scene\s*{[^}]*margin:\s*0\.35rem 0 1rem/)
+    assert.match(block, /\.office-legend\s*{[^}]*padding:\s*0\.25rem 0\.5rem;\s*margin:\s*0 0 0\.15rem/)
+    assert.match(block, /#office-questions-heading,\s*#office-handoff-heading\s*{[^}]*font-size:\s*1\.05rem/)
+    assert.match(block, /#office-scene-heading\s*{[^}]*font-size:\s*1\.1rem/)
+    // Body stays 1rem; secondary notes stay 0.875rem. The only font-size
+    // declarations in the wide block are the slightly tighter headings above 1rem.
+    const fontSizes = [...block.matchAll(/font-size:\s*([^;}]+)/g)].map((m) => (m[1] ?? '').trim())
+    assert.deepEqual(fontSizes, ['1.05rem', '1.1rem'])
+    assert.doesNotMatch(
+      block,
+      /(?:button|select|input|textarea|\ba\b)[^{]*{[^}]*(?:padding|min-height|min-width|font-size|line-height)/,
+    )
+    assert.doesNotMatch(block, /\border\s*:|grid-template-areas|grid-row/)
+  })
+
+  test('below 64rem the sections still stack: the grid and the compact rhythm are only declared inside the wide block', () => {
     const outside = OFFICE_CSS.replace(/@media\s*\(min-width:\s*64rem\)\s*{[^@]*?\n}/, '')
     assert.doesNotMatch(outside, /^main\s*{[^}]*display:\s*grid/m)
+    assert.doesNotMatch(outside, /\.office-header\s*{[^}]*padding:\s*0\.35rem 0/)
+    assert.doesNotMatch(outside, /\.office-room-nav\s*{[^}]*padding:\s*0\.25rem 0/)
+    assert.doesNotMatch(outside, /\.office-room-nav\s*{[^}]*gap:\s*0\.4rem/)
+    assert.doesNotMatch(outside, /#office-questions-heading,\s*#office-handoff-heading\s*{[^}]*font-size:\s*1\.05rem/)
+    assert.doesNotMatch(outside, /\.office-questions,\s*\.office-handoff\s*{[^}]*margin:\s*0\.35rem 0 0\.25rem/)
+    assert.doesNotMatch(outside, /\.office-questions-form,\s*\.office-handoff-form\s*{[^}]*padding:\s*0\.35rem 0\.5rem/)
+    assert.doesNotMatch(outside, /\.office-question-field,\s*\.office-handoff-field\s*{[^}]*margin:\s*0\.3rem/)
+    assert.doesNotMatch(
+      outside,
+      /\.office-questions-note,\s*\.office-questions-version,\s*\.office-handoff-note,\s*\.office-handoff-version,\s*\.office-handoff-clipboard-note\s*{[^}]*margin:\s*0\.15rem 0/,
+    )
+    assert.doesNotMatch(outside, /\.office-scene\s*{[^}]*margin:\s*0\.35rem 0 1rem/)
+    assert.doesNotMatch(outside, /#office-scene-heading\s*{[^}]*font-size:\s*1\.1rem/)
+    assert.doesNotMatch(
+      outside,
+      /\.office-scene-note,\s*#office-scene > \.office-ci-label\s*{[^}]*margin:\s*0\.15rem 0/,
+    )
+    assert.doesNotMatch(outside, /#office-scene > \.office-ci-label\s*{[^}]*padding:\s*0\.25rem 0\.5rem/)
+    assert.doesNotMatch(outside, /\.office-legend\s*{[^}]*padding:\s*0\.25rem 0\.5rem;\s*margin:\s*0 0 0\.15rem/)
   })
 })
