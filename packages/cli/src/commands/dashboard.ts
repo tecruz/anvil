@@ -189,7 +189,9 @@ export const dashboardCommand: Command = {
           hint:
             args.values.single === true
               ? 'Drop --single, or drop the Office-only flags for the single-repo view.'
-              : 'Pass --office, or set "defaultView": "office" in office.json and run a bare `anvil dashboard`.',
+              : args.values.repo !== undefined
+                ? 'Drop the Office-only flags. --office-slot and --theme belong to an Office launch, and --office cannot be combined with --repo.'
+                : 'Pass --office, or set "defaultView": "office" in office.json and run a bare `anvil dashboard`.',
         })
       }
       // A rejected file has no preference, so a bare dashboard opens the classic page with a

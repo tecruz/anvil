@@ -345,8 +345,11 @@ describe('the Office command flags', () => {
       },
       { label: 'unexpected positional', args: ['--office', 'stray'], message: /Unexpected argument/ },
     ]
+    // Isolate from the caller's office.json: once defaultView is "office", a slot or theme
+    // flag without --office is a valid Office launch, and these cases would hang the suite.
+    const env = { ...process.env, ANVIL_CONFIG_HOME: temp('anvil-office-flags-config-') }
     for (const entry of cases) {
-      const result = usageAttempt(cwd, ['--json', ...entry.args])
+      const result = usageAttempt(cwd, ['--json', ...entry.args], env)
       assert.equal(result.status, 2, `${entry.label}: ${result.stderr}\n${result.stdout}`)
       const envelope = JSON.parse(result.stdout.trim()) as { ok: boolean; error: { code: string; message: string } }
       assert.equal(envelope.ok, false, entry.label)
@@ -579,6 +582,11 @@ describe('the Office opt-in main view (ADR-0032)', () => {
     assert.equal(bare.status, 2)
     const bareEnvelope = JSON.parse(bare.stdout.trim()) as { error: { hint?: string } }
     assert.match(bareEnvelope.error.hint ?? '', /defaultView/)
+    const withRepo = usageAttempt(cwd, ['--json', '--repo', cwd, '--theme', 'harbour'], env)
+    assert.equal(withRepo.status, 2)
+    const repoEnvelope = JSON.parse(withRepo.stdout.trim()) as { error: { hint?: string } }
+    assert.match(repoEnvelope.error.hint ?? '', /cannot be combined with --repo|Drop the Office-only flags/)
+    assert.doesNotMatch(repoEnvelope.error.hint ?? '', /Pass --office/)
   })
 
   test('a bare dashboard opens the Office from defaultView and skips launch-directory discovery', {
@@ -759,6 +767,35 @@ describe('the Office opt-in main view (ADR-0032)', () => {
     assert.equal(outside.status, 5, outside.stderr)
     assert.match(outside.stdout, /office\.json rejected: /)
     assert.match(outside.stderr, /Not inside a git repository/)
+  })
+
+  test('a bare dashboard with no office.json still opens the classic page and prints no notice', {
+    timeout: 120_000,
+  }, async () => {
+    const fixture = isolated()
+    const root = temp('anvil-office-optin-classic-')
+    const anvil = makeRepo(fixture.git, join(root, 'anvil'), originFor('anvil'))
+    const env = { ...fixture.env, ANVIL_CONFIG_HOME: temp('anvil-office-optin-classic-config-') }
+
+    const json = await startCommand(anvil, ['--json'], env)
+    try {
+      const envelope = JSON.parse(json.stdout().trim()) as {
+        data: { office?: boolean; repository?: string; notices?: unknown }
+      }
+      assert.equal(envelope.data.office, undefined)
+      assert.equal(envelope.data.repository, anvil)
+      assert.equal(envelope.data.notices, undefined)
+    } finally {
+      await stop(json.child)
+    }
+
+    const text = await startCommand(anvil, [], env)
+    try {
+      assert.match(text.stdout(), /^dashboard http:/)
+      assert.doesNotMatch(text.stdout(), /office\.json|preference is unknown/i)
+    } finally {
+      await stop(text.child)
+    }
   })
 
   test('the help names --single and defaultView', () => {
