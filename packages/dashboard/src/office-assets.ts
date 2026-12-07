@@ -615,47 +615,21 @@ main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
   outline: 3px dashed var(--office-focus);
   outline-offset: 3px;
 }
-.office-details-rail {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
-  margin-top: 1rem;
-}
-.office-details {
-  background: var(--office-panel);
-  border: 1px solid var(--office-border);
-  border-radius: 0.5rem;
-  padding: 0.75rem;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  scroll-margin-top: 1rem;
-}
-.office-details-heading { margin: 0 0 0.35rem; font-size: 1.05rem; }
 .office-card {
-  background: var(--office-panel);
-  border: 1px solid var(--office-border);
-  border-left: 4px solid var(--office-accent);
-  border-radius: 0.35rem;
-  margin: 0.5rem 0;
-  padding: 0.5rem 0.65rem;
+  border-top: 1px solid var(--office-border);
+  margin: 0;
+  padding: 0.5rem 0;
   scroll-margin: 1rem;
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.office-card:first-of-type { border-top: 0; }
 .office-card:focus, .office-card:focus-visible { outline: 3px solid var(--office-focus); outline-offset: 2px; }
 .office-card-heading { margin: 0 0 0.25rem; font-size: 0.95rem; }
-.office-card-line, .office-list-line { margin: 0.2rem 0; }
-.office-plaques {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.5rem;
-}
+.office-card-line { margin: 0.2rem 0; }
 .office-list { margin-top: 1rem; min-width: 0; }
-.office-list-room { background: var(--office-panel); border: 1px solid var(--office-border); border-radius: 0.5rem; padding: 0.75rem; margin: 0.75rem 0; min-width: 0; overflow-wrap: anywhere; }
+.office-list-room { background: var(--office-panel); border: 1px solid var(--office-border); border-radius: 0.5rem; padding: 0.75rem; margin: 0.75rem 0; min-width: 0; overflow-wrap: anywhere; scroll-margin-top: 1rem; }
 .office-list-room-heading { margin: 0 0 0.35rem; font-size: 1.05rem; }
-.office-list-item { border-top: 1px solid var(--office-border); padding: 0.5rem 0; }
-.office-list-item:first-of-type { border-top: 0; }
-.office-list-item-heading { margin: 0 0 0.25rem; font-size: 0.95rem; }
 .office-ci-label { background: var(--office-panel); border-left: 4px solid var(--office-unknown); padding: 0.5rem 0.75rem; }
 ${columnRules()}
 ${cellRules()}
@@ -669,9 +643,6 @@ ${spriteRules()}
 }
 @media (max-width: 40rem) {
   .office-legend { grid-template-columns: minmax(0, 1fr); }
-}
-@media (max-width: 48rem) {
-  .office-details-rail { grid-template-columns: minmax(0, 1fr); }
 }
 /* Two forms side by side from 64rem, then a tighter vertical rhythm so the
    floor starts on or just below the fold at 1440x900. The DOM order is

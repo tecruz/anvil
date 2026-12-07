@@ -748,7 +748,7 @@ accepts. This table is the summary; the help text is the contract.
 | `anvil config` | `show`, `path`, `init` — inspect or scaffold configuration. |
 | `anvil playbook` | `list`, `show`, `check`, `add`, `discover` — the guidance registry. |
 | `anvil mcp` | Serve `doctor`, `plan` and `crew status` to MCP clients over stdio. Read-only. |
-| `anvil dashboard` | Loopback-only overview of a task brief, readiness, context and work. `--repo <dir>`, `--port <n>`. Add `--office` for the three-slot portfolio board with `--office-slot <slot>=<root>` and `--theme <id>`. |
+| `anvil dashboard` | Loopback-only overview of a task brief, readiness, context and work. `--repo <dir>`, `--single`, `--port <n>`. Add `--office` for the three-slot portfolio board with `--office-slot <slot>=<root>` and `--theme <id>`; a bare `anvil dashboard` opens the Office when `office.json` sets `"defaultView": "office"`. |
 | `anvil version` | The anvil version and the JSON schema version. |
 
 ### The local dashboard
@@ -867,15 +867,42 @@ Youth academy marks in the user-global
     "CountryTracker": "/repos/CountryTracker"
   },
   "youthAcademy": ["CountryTracker"],
-  "theme": "harbour"
+  "theme": "harbour",
+  "defaultView": "office"
 }
 ```
 
 A per-slot flag overrides that slot's file entry; the other file slots and all Youth marks
 survive. The file is read once at startup. A missing file is a normal flags-only launch; an
 unsafe, unreadable or invalid document is rejected with a visible notice and empty settings,
-not a fatal command error. `--office` cannot be combined with `--repo`, and
-`--office-slot`/`--theme` require `--office`.
+not a fatal command error. `--office` cannot be combined with `--repo` or `--single`, and
+`--office-slot`/`--theme` are accepted whenever Office mode is active, from `--office` or from
+the `defaultView` preference.
+
+#### Your default view
+
+`"defaultView": "office"` makes a bare `anvil dashboard` open the Office instead of the
+single-repo page. The value must be exactly `"office"` or `"single"`; leaving it out means
+`"single"`. The view is resolved before launch-directory repository discovery, so a
+preference-selected Office still does not query the directory you launched it from.
+
+| `--office` | `--repo` | `--single` | `defaultView` | opens |
+|---|---|---|---|---|
+| - | - | - | absent, `"single"`, or file rejected | classic |
+| - | - | - | `"office"` | Office |
+| yes | - | - | any | Office |
+| - | yes | - | `"office"` | classic |
+| - | - | yes | `"office"` | classic |
+| yes | yes | - | any | usage error |
+| yes | - | yes | any | usage error |
+
+`--repo` and `--single` always open the single-repo page, so the
+`anvil dashboard --repo <root>` hand-off keeps working and produces no extra output. A
+rejected `office.json` never selects the Office: a bare `anvil dashboard` opens the classic
+page and prints a notice naming the rejection plus the two escapes, fixing the file or
+passing `--office`. That notice is text-only; the single-repo `--json` envelope is unchanged.
+An older anvil version that does not know `defaultView` rejects the whole document, slots
+included, with a visible notice on `--office` launches.
 
 The theme is selected by `--theme <id>`, otherwise by the file's `theme` value. It is one
 local PNG skin under `${ANVIL_CONFIG_HOME:-~/.anvil}/themes/<id>/{theme.json,office.png}`.

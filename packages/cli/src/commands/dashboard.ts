@@ -14,8 +14,10 @@ import { createDashboardServer, type DashboardInvoke, type StagedFileView, type 
 import { diffFile, inspectStaging, readRepoFile, readStaged, renderUnifiedDiff, summarize } from '@anvil/derive'
 import { clearGitRepositoryOverrides } from '@anvil/git'
 import { createCliInvoker, DASHBOARD_ACTION_TIMEOUT_MS } from '../mcp.ts'
+import { dashboardViewPreference, officeConfigHomeFromEnv, readOfficeConfig } from '../office/config.ts'
 import { startOffice } from '../office/launch.ts'
 import { parseOfficeOptions } from '../office/options.ts'
+import { resolveDashboardView } from '../office/view.ts'
 import { evidenceStore, headRevision, readVerificationEvidence } from './crew.ts'
 import type { Command } from './types.ts'
 
@@ -110,7 +112,7 @@ export const dashboardCommand: Command = {
   name: 'dashboard',
   summary: 'Start a local overview with a task brief, readiness, context and work, with gated actions.',
   usage:
-    'anvil dashboard [--repo <dir>] [--port <n>] | anvil dashboard --office [--office-slot <slot>=<root>]... [--theme <id>] [--port <n>]',
+    'anvil dashboard [--repo <dir>] [--single] [--port <n>] | anvil dashboard --office [--office-slot <slot>=<root>]... [--theme <id>] [--port <n>]',
   details: [
     'Serves a small page over the same JSON contracts the CLI prints. It does not replace any',
     'command. Refresh re-reads the CLI output; the page is a snapshot, not a live agent view.',
@@ -133,16 +135,19 @@ export const dashboardCommand: Command = {
     '--office-slot anvil=<root>, --office-slot CountryTracker=<root> and',
     '--office-slot cannon-clash=<root>, or in office.json under ANVIL_CONFIG_HOME. Slot roots',
     'must be absolute; ~ is not expanded. --theme selects a local PNG theme for this launch;',
-    'without it, the office.json theme is used. --office cannot be combined with --repo, and',
-    'the Office-only flags require --office. Open the printed URL and use the hand-off shown',
-    'on a validated card to open that repository in the single-repo dashboard. The page also',
-    'answers a closed list of four questions about the current snapshot: incomplete doctor',
+    'without it, the office.json theme is used. A bare `anvil dashboard` also opens the Office',
+    'when office.json sets "defaultView": "office"; --repo and --single always open the',
+    'single-repo view, and --office with --single is an error. A rejected office.json never',
+    'selects the Office and is surfaced as a notice. Open the printed URL and use the hand-off',
+    'shown on a validated card to open that repository in the single-repo dashboard. The page',
+    'also answers a closed list of four questions about the current snapshot: incomplete doctor',
     'audits, partial plans, orphaned claims, and claims with unknown recorded-PID liveness.',
     'Asking is local and does not refresh, run a command or call a model. A separate panel can',
     'preview and copy a plain-text prompt for an existing registered claim; copying starts no',
     'process, makes no request and does not enable dispatch.',
     '',
     '--repo <dir>        repository to show; defaults to the current repository',
+    '--single            open the single-repo view even when office.json selects the Office',
     '--port <n>          port to bind; 0 (the default) asks the OS for a free port',
     '--office            start the portfolio Office board instead of the single-repo view',
     '--office-slot <slot>=<root>  set one fixed slot root; repeat once per slot',
@@ -152,6 +157,7 @@ export const dashboardCommand: Command = {
     json: { type: 'boolean', short: 'j' },
     help: { type: 'boolean', short: 'h' },
     repo: { type: 'string' },
+    single: { type: 'boolean' },
     port: { type: 'string' },
     office: { type: 'boolean' },
     'office-slot': { type: 'string', multiple: true },
@@ -165,11 +171,34 @@ export const dashboardCommand: Command = {
     const hasOfficeSlot = args.values['office-slot'] !== undefined
     const hasTheme = args.values.theme !== undefined
 
-    if (!office) {
+    // ADR-0032: resolve the view before anything else, from the one read main.ts already
+    // did when it was available. Only a loaded office.json selects the Office; a rejected
+    // file leaves the preference unknown and never redirects anyone silently.
+    const read = ctx.officeConfigRead ?? readOfficeConfig({ configHome: officeConfigHomeFromEnv() })
+    const preference = dashboardViewPreference(read)
+    const view = resolveDashboardView({
+      office,
+      single: args.values.single === true,
+      repo: args.values.repo !== undefined,
+      preference,
+    })
+
+    if (view === 'single') {
       if (hasOfficeSlot || hasTheme) {
         throw new AnvilError(ErrorCode.Usage, '--office-slot and --theme require --office', {
-          hint: 'Add --office to start the portfolio Office board.',
+          hint: 'Pass --office, or set "defaultView": "office" in office.json and run a bare `anvil dashboard`.',
         })
+      }
+      // A rejected file has no preference, so a bare dashboard opens the classic page with a
+      // visible notice. --repo and --single stay quiet: the ADR-0030 hand-off and an explicit
+      // override must not gain output. JSON mode is unchanged (ctx.say is a no-op there).
+      if (read.fileState === 'rejected' && args.values.repo === undefined && args.values.single !== true) {
+        ctx.say(
+          [
+            ...read.notices,
+            'The office.json preference is unknown; the single-repo view opened. Fix the file or pass --office.',
+          ].join('\n'),
+        )
       }
       return runSingleRepoDashboard(ctx, port, args.values.repo)
     }
@@ -184,6 +213,7 @@ export const dashboardCommand: Command = {
       slots: officeOptions.slots,
       themeId: officeOptions.themeId,
       port,
+      readConfig: () => read,
     })
 
     const configuredSlots = launched.config.slots

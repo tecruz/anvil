@@ -88,7 +88,7 @@ anvil setup plan        # review owner-declared setup commands; never execute or
 anvil playbook check    # check the playbook registry for dead links
 anvil playbook discover # find agent tooling the curated registry does not know yet
 anvil mcp               # serve doctor, plan and crew status to an MCP client over stdio
-anvil dashboard --office # opt-in portfolio board for the three named Office checkouts
+anvil dashboard         # single-repo overview; opens your Office when office.json selects it
 ```
 
 Working a ticket is four commands: `anvil issue create`, `anvil claim` (branch, worktree and
@@ -98,8 +98,10 @@ rest, and add `--json` to anything for the versioned envelope the opencode plugi
 `anvil dashboard --office` opens the opt-in Presidency board for up to three explicitly named
 checkouts (`anvil`, `CountryTracker`, `cannon-clash`). Configure them with repeatable
 `--office-slot <slot>=<absolute-root>` flags or the user-global `office.json`, choose a local
-PNG theme with `--theme`, and open the one-time loopback URL it prints. Validated cards show
-the official `anvil dashboard --repo <root>` Work hand-off. See
+PNG theme with `--theme`, and open the one-time loopback URL it prints. Set
+`"defaultView": "office"` in `office.json` to make the Office your main view; `--repo` and
+`--single` still open the single-repo page. Validated cards show the official
+`anvil dashboard --repo <root>` Work hand-off. See
 [the Office section](docs/USAGE.md#the-office-portfolio).
 
 Start with `anvil doctor` on a repository you know. If its findings are wrong, that is a bug

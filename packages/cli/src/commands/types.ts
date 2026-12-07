@@ -11,6 +11,7 @@
 
 import type { AnvilError, FlagSpecs, Style } from '@anvil/core'
 import type { GitRepoInfo } from '@anvil/git'
+import type { OfficeConfigRead } from '../office/config.ts'
 import type { ticketProviderFor } from '../tickets.ts'
 
 /** Commands that exist today. */
@@ -44,6 +45,11 @@ export interface CommandContext {
    * undefined, so every command uses `ticketProviderFor` exactly as before.
    */
   providerFor?: typeof ticketProviderFor
+  /**
+   * Test seam: the one `office.json` read `main.ts` already did to choose the view, so the
+   * command does not read it a second time. Production sets it for `dashboard` only.
+   */
+  officeConfigRead?: OfficeConfigRead
   style: Style
   json: boolean
   /** Print a human-readable line. No-op in --json mode. */

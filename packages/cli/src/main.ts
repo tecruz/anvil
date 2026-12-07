@@ -21,6 +21,7 @@ import {
   emitJson,
   failure,
   makeStyle,
+  parseCliArgs,
   shouldUseColor,
   success,
   toAnvilError,
@@ -42,6 +43,13 @@ import type { Command, CommandContext } from './commands/types.ts'
 import { versionCommand } from './commands/version.ts'
 import { authCommand, claimCommand, issueCommand, releaseCommand, statusCommand } from './commands/work.ts'
 import { renderCommandHelp, renderRootHelp } from './help.ts'
+import {
+  dashboardViewPreference,
+  type OfficeConfigRead,
+  officeConfigHomeFromEnv,
+  readOfficeConfig,
+} from './office/config.ts'
+import { resolveDashboardView } from './office/view.ts'
 
 // The built bundle carries the default Office atlas through this internal accessor. It is
 // not a command, flag, route or MCP tool; PR 4 consumes the bytes.
@@ -143,8 +151,27 @@ export async function run(argv: string[]): Promise<number> {
   // alone clears repository-selection overrides so its `--repo` and current directory cannot
   // be redirected by an inherited GIT_DIR or GIT_WORK_TREE. Office portfolio mode does not
   // discover the launch directory at all (ADR-0028): it is not the repository it presents.
-  const officeDashboard =
-    command.name === 'dashboard' && rest.some((argument) => argument === '--office' || argument.startsWith('--office='))
+  // ADR-0032 feeds office.json's `defaultView` into the same pre-command decision, so a
+  // preference-selected Office launch also skips launch-directory discovery, and the command
+  // reuses this one read instead of reading the file again.
+  let officeConfigRead: OfficeConfigRead | undefined
+  let officeDashboard = false
+  if (command.name === 'dashboard') {
+    officeConfigRead = readOfficeConfig({ configHome: officeConfigHomeFromEnv(process.env) })
+    try {
+      const parsed = parseCliArgs(rest, command.flags)
+      officeDashboard =
+        resolveDashboardView({
+          office: parsed.values.office === true,
+          single: parsed.values.single === true,
+          repo: parsed.values.repo !== undefined,
+          preference: dashboardViewPreference(officeConfigRead),
+        }) === 'office'
+    } catch {
+      // The command re-parses and surfaces the usage error with the normal exit code.
+      officeDashboard = false
+    }
+  }
   const repo = officeDashboard
     ? null
     : await discoverRepoBestEffort(command.name === 'dashboard' ? clearGitRepositoryOverrides() : undefined)
@@ -162,6 +189,7 @@ export async function run(argv: string[]): Promise<number> {
     repo,
     style,
     json,
+    ...(officeConfigRead === undefined ? {} : { officeConfigRead }),
     say(message) {
       if (!json) process.stdout.write(`${message}\n`)
     },

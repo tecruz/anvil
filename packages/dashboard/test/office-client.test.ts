@@ -376,14 +376,6 @@ function fire(element: OfficeDomElement, type: 'focus' | 'blur'): void {
   for (const listener of element.listeners[type] ?? []) listener()
 }
 
-function detailsSection(dom: OfficeDom, key: string): OfficeDomElement {
-  const rooms = dom.registry.get('office-rooms')
-  assert.ok(rooms, 'office-rooms must exist')
-  const found = collect(rooms).find((element) => hasClass(element, `office-zone-cards-${key}`))
-  assert.ok(found, `zone ${key} must be rendered`)
-  return found
-}
-
 function floorPlane(dom: OfficeDom): OfficeDomElement {
   const map = dom.registry.get('office-rooms')
   assert.ok(map, 'office-rooms must exist')
@@ -493,11 +485,20 @@ function assertCanonicalFallback(
     assert.ok(heading, `${key} list heading must exist`)
     assert.equal(heading.textContent, OFFICE_ROOM_LABELS[key], `${key} must keep its canonical name`)
     assert.deepEqual(
-      withClass(section, 'office-list-item-heading').map((element) => element.textContent),
+      withClass(section, 'office-card-heading').map((element) => element.textContent),
       room.items.map((item) => item.title),
       `${key} must keep every item in the semantic list`,
     )
+    for (const card of withClass(section, 'office-card')) {
+      assert.equal(card.attributes.get('tabindex'), '0', `${key} cards must stay focusable`)
+    }
   }
+
+  // Image failure means no floor: focusing a card must neither throw nor scroll anything.
+  const focusable = withClass(list, 'office-card')[0]
+  assert.ok(focusable, 'the fallback list must render at least one card')
+  assert.doesNotThrow(() => fire(focusable!, 'focus'))
+  for (const element of collect(list)) assert.equal(element.scrollCalls.length, 0)
 
   const listText = list.text()
   for (const name of OFFICE_SLOT_NAMES) {
@@ -538,6 +539,30 @@ describe('Office assets', () => {
     assert.match(OFFICE_CLIENT_SCRIPT, /\.onerror\s*=/)
     assert.match(OFFICE_CLIENT_SCRIPT, /\.decode\(\)/)
     assert.match(OFFICE_CLIENT_SCRIPT, /response\.ok/)
+  })
+
+  test('every item renders exactly once, in the list cards, with no rail or scene duplicate', async () => {
+    const view = buildOfficeViewModel(fixture())
+    const dom = await renderOfficeClient({ imageOk: true })
+    const scene = dom.registry.get('office-rooms')
+    const list = dom.registry.get('office-list-body')
+    assert.ok(scene)
+    assert.ok(list)
+    const expected = view.rooms.reduce((total, room) => total + room.items.length, 0)
+    assert.equal(withClass(list, 'office-card').length, expected, 'the list carries every item once')
+    assert.equal(withClass(scene, 'office-card').length, 0, 'the scene renders no cards')
+    for (const className of ['office-list-item', 'office-details-rail']) {
+      assert.equal(withClass(scene, className).length + withClass(list, className).length, 0, className)
+    }
+    for (const element of [...collect(scene), ...collect(list)]) {
+      assert.equal(
+        element.className.split(/\s+/).some((name) => name.startsWith('office-zone-cards')),
+        false,
+        element.className,
+      )
+      assert.equal(element.id.startsWith('scene-room-'), false, element.id)
+    }
+    assert.doesNotMatch(OFFICE_HTML + OFFICE_CLIENT_SCRIPT, /office-details-rail|scene-room-|office-zone-cards/)
   })
 
   test('CSS positions every sprite from the atlas table and is built from the palette', () => {
@@ -785,7 +810,7 @@ describe('Office isometric scene', () => {
     for (const prop of props) assert.equal(prop.attributes.get('aria-hidden'), 'true')
   })
 
-  test('every claim has a sprite and every item has a card and list entry without a cap', async () => {
+  test('every claim has a sprite and every item renders one card in the list without a cap', async () => {
     const view = buildOfficeViewModel(fixture())
     const dom = await renderOfficeClient({ imageOk: true })
     const plane = floorPlane(dom)
@@ -802,10 +827,12 @@ describe('Office isometric scene', () => {
     assert.ok(hasClass(overlays[0]!, 'sprite-agent-orphan-overlay'))
 
     for (const room of view.rooms) {
-      const details = detailsSection(dom, room.key)
-      assert.equal(withClass(details, 'office-card').length, room.items.length, room.key)
-      assert.equal(withClass(listRoomSection(dom, room.key), 'office-list-item').length, room.items.length, room.key)
+      assert.equal(withClass(listRoomSection(dom, room.key), 'office-card').length, room.items.length, room.key)
     }
+    const scene = dom.registry.get('office-rooms')
+    assert.ok(scene)
+    assert.equal(withClass(scene, 'office-card').length, 0, 'the scene renders no cards')
+    assert.equal(withClass(scene, 'office-details-rail').length, 0, 'the rail is gone')
 
     const list = dom.registry.get('office-list-body')
     for (const root of [dom.registry.get('office-rooms'), list]) {
@@ -880,8 +907,11 @@ describe('Office isometric scene', () => {
       assert.equal(withClass(plane, 'office-floor-row').length, geometry.rows, `${count} rows`)
       assert.equal(withClass(plane, 'office-agent').length, count, `${count} sprites`)
       assert.equal(withClass(plane, 'office-agent-overlay').length, 1, `${count} orphan overlay`)
-      assert.equal(withClass(detailsSection(dom, 'dressingRoom'), 'office-card').length, count, `${count} cards`)
-      assert.equal(withClass(listRoomSection(dom, 'dressingRoom'), 'office-list-item').length, count, `${count} list`)
+      assert.equal(
+        withClass(listRoomSection(dom, 'dressingRoom'), 'office-card').length,
+        count,
+        `${count} cards rendered once`,
+      )
 
       const tiles = withClass(plane, 'office-tile')
       const dressing = OFFICE_ZONE_BOUNDS.dressingRoom
@@ -909,7 +939,7 @@ describe('Office isometric scene', () => {
       }
       assert.equal(withClass(plane, 'office-agent-flow').length, 0)
       assert.doesNotMatch(
-        JSON.stringify(collect(detailsSection(dom, 'dressingRoom')).map((element) => element.textContent)),
+        JSON.stringify(collect(listRoomSection(dom, 'dressingRoom')).map((element) => element.textContent)),
         /\+?\d+\s+more/i,
       )
     }
@@ -928,17 +958,21 @@ describe('Office isometric scene', () => {
     assert.ok(OFFICE_HTML.indexOf('office-skip') < OFFICE_HTML.indexOf('office-room-nav'))
 
     const map = dom.registry.get('office-rooms')
+    const list = dom.registry.get('office-list-body')
     assert.ok(map)
-    const cards = withClass(map, 'office-card')
+    assert.ok(list)
+    const cards = withClass(list, 'office-card')
     const expected = view.rooms.flatMap((room) => room.items.map((item) => `${room.label}: ${item.title}`))
     assert.deepEqual(
       cards.map((card) => card.attributes.get('aria-label')),
       expected,
     )
     for (const card of cards) assert.equal(card.attributes.get('tabindex'), '0')
-    for (const element of collect(map)) {
-      const value = element.attributes.get('tabindex')
-      if (value !== undefined) assert.ok(Number(value) <= 0, `positive tabindex on ${element.className}`)
+    for (const root of [map, list]) {
+      for (const element of collect(root)) {
+        const value = element.attributes.get('tabindex')
+        if (value !== undefined) assert.ok(Number(value) <= 0, `positive tabindex on ${element.className}`)
+      }
     }
     for (const className of ['office-tile', 'office-prop', 'office-agent']) {
       for (const element of withClass(map, className)) assert.equal(element.attributes.get('aria-hidden'), 'true')
@@ -991,11 +1025,11 @@ describe('Office isometric scene', () => {
       return target
     }
 
-    const presidencyCards = withClass(detailsSection(dom, 'presidency'), 'office-card')
+    const presidencyCards = withClass(listRoomSection(dom, 'presidency'), 'office-card')
     const presidencyTarget = check(presidencyCards[0]!, 'office-prop')
     assert.ok(hasClass(presidencyTarget, 'sprite-presidency-task-board'))
 
-    const dressingCards = withClass(detailsSection(dom, 'dressingRoom'), 'office-card')
+    const dressingCards = withClass(listRoomSection(dom, 'dressingRoom'), 'office-card')
     const claimCard = dressingCards.find((card) => (card.attributes.get('aria-label') ?? '').includes('alive-claim'))
     assert.ok(claimCard)
     const claimTarget = check(claimCard, 'office-agent')
@@ -1008,9 +1042,14 @@ describe('Office isometric scene', () => {
     const fallbackTarget = check(unavailableCard, 'office-prop')
     assert.ok(hasClass(fallbackTarget, 'sprite-dressing-room-lockers'))
 
-    const medicalCards = withClass(detailsSection(dom, 'medical'), 'office-card')
+    const medicalCards = withClass(listRoomSection(dom, 'medical'), 'office-card')
     const medicalTarget = check(medicalCards[0]!, 'office-prop')
     assert.ok(hasClass(medicalTarget, 'sprite-medical-cot'))
+
+    for (const root of [dom.registry.get('office-rooms'), dom.registry.get('office-list-body')]) {
+      assert.ok(root)
+      for (const element of collect(root)) assert.equal(element.scrollCalls.length, 0)
+    }
   })
 
   test('focusing a far-down card scrolls only the floor viewport, keeping the card itself in place', async () => {
@@ -1029,7 +1068,7 @@ describe('Office isometric scene', () => {
     const viewport = floorViewport(dom)
     viewport.clientWidth = 1000
     viewport.clientHeight = 300
-    const cards = withClass(detailsSection(dom, 'dressingRoom'), 'office-card')
+    const cards = withClass(listRoomSection(dom, 'dressingRoom'), 'office-card')
     const lastCard = cards[cards.length - 1]!
     const before = { top: viewport.scrollTop, left: viewport.scrollLeft }
     fire(lastCard, 'focus')
@@ -1379,7 +1418,7 @@ describe('Office view model', () => {
     assert.equal(view.snapshotAt, AT)
   })
 
-  test('B and C grades appear for their slots in both views', () => {
+  test('B and C grades appear for their slots in the cards and the semantic list text', () => {
     const view = buildOfficeViewModel(
       snapshot([
         slot('anvil', { doctor: result({ grade: 'B', degraded: [] }) }),

@@ -4,6 +4,7 @@
 - Date: 2026-11-30
 - Accepted: 2026-12-04
 - Amended: 2026-12-04 (office hand-off, [ADR-0030](0030-office-handoff-to-opencode.md))
+- Amended: 2026-12-07 (opt-in default view and single card rendering, [ADR-0032](0032-office-optin-main-view.md))
 - Companion to [ADR-0025](0025-local-dashboard.md)
 - Amends [ADR-0025](0025-local-dashboard.md) for the portfolio listener's routes and its
   three-source snapshot, separate from the single-repo refresh and staging view
