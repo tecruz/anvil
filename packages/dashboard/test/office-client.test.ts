@@ -212,6 +212,7 @@ class OfficeDomElement {
   textContent = ''
   className = ''
   hidden = false
+  open = true
   disabled = false
   scrollTop = 0
   scrollLeft = 0
@@ -332,6 +333,9 @@ function createOfficeDom(): OfficeDom {
     'office-rooms',
     'office-list',
     'office-list-body',
+    'office-skip',
+    'office-questions-collapse',
+    'office-handoff-collapse',
   ]) {
     const element = create(id === 'office-refresh' ? 'button' : 'div')
     element.id = id
@@ -416,6 +420,8 @@ async function renderOfficeClient(options: {
   imageOk: boolean
   imageBehavior?: OfficeImageBehavior
   snapshot?: OfficeSnapshot & { presentation?: OfficePresentation }
+  /** When set, the vm context gets a `matchMedia` whose narrow query answers this. */
+  narrow?: boolean
 }): Promise<OfficeDom> {
   const behavior = options.imageBehavior ?? 'load'
   const dom = createOfficeDom()
@@ -423,6 +429,13 @@ async function renderOfficeClient(options: {
     console,
     document: dom.document,
     Image: officeDomImageFor(behavior),
+    ...(options.narrow === undefined
+      ? {}
+      : {
+          matchMedia: (query: string) => ({
+            matches: query === '(max-width: 63.99rem)' ? options.narrow : false,
+          }),
+        }),
     fetch: async (input: string): Promise<{ ok: boolean; status: number; json(): Promise<unknown> }> => {
       if (input === '/assets/office.png') {
         return { ok: options.imageOk, status: options.imageOk ? 200 : 403, json: async () => null }
@@ -912,6 +925,7 @@ describe('Office isometric scene', () => {
       OFFICE_ROOM_KEYS.map((key) => [key, OFFICE_ROOM_LABELS[key]]),
     )
     assert.ok(OFFICE_HTML.indexOf('office-room-nav') < OFFICE_HTML.indexOf('id="office-scene"'))
+    assert.ok(OFFICE_HTML.indexOf('office-skip') < OFFICE_HTML.indexOf('office-room-nav'))
 
     const map = dom.registry.get('office-rooms')
     assert.ok(map)
@@ -1632,6 +1646,40 @@ describe('Office fallback state machine', () => {
   test('buildOfficeView is the same view as buildOfficeViewModel', () => {
     const view = buildOfficeViewModel(fixture())
     assert.deepEqual(buildOfficeView(fixture()), view)
+  })
+})
+
+describe('Office narrow-width collapse and skip link', () => {
+  test('a narrow viewport closes both forms once, and a wide one leaves the HTML default open', async () => {
+    assert.match(OFFICE_CLIENT_SCRIPT, /office-questions-collapse/)
+    assert.match(OFFICE_CLIENT_SCRIPT, /office-handoff-collapse/)
+    assert.match(OFFICE_CLIENT_SCRIPT, /matchMedia/)
+
+    const narrow = await renderOfficeClient({ imageOk: true, narrow: true })
+    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
+      const element = narrow.registry.get(id)
+      assert.ok(element, `${id} must exist`)
+      assert.equal(element.open, false, `${id} must collapse on a narrow viewport`)
+    }
+
+    const wide = await renderOfficeClient({ imageOk: true, narrow: false })
+    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
+      const element = wide.registry.get(id)
+      assert.ok(element, `${id} must exist`)
+      assert.equal(element.open, true, `${id} must stay open on a wide viewport`)
+    }
+  })
+
+  test('the skip link is shown only while the floor exists', async () => {
+    const loaded = await renderOfficeClient({ imageOk: true })
+    const shownSkip = loaded.registry.get('office-skip')
+    assert.ok(shownSkip, 'office-skip must exist')
+    assert.equal(shownSkip.hidden, false)
+
+    const failed = await renderOfficeClient({ imageOk: false })
+    const hiddenSkip = failed.registry.get('office-skip')
+    assert.ok(hiddenSkip, 'office-skip must exist')
+    assert.equal(hiddenSkip.hidden, true)
   })
 })
 

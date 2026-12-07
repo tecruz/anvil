@@ -1992,6 +1992,7 @@ interface OfficeClientElement {
   className: string
   id: string
   hidden: boolean
+  open: boolean
   textContent: string | null
   disabled: boolean
   value: string
@@ -2021,6 +2022,7 @@ interface OfficeClientImage {
 
 declare const document: OfficeClientDocument
 declare const Image: new () => OfficeClientImage
+declare const matchMedia: ((query: string) => { matches: boolean }) | undefined
 declare const navigator: {
   userAgent?: string
   platform?: string
@@ -2626,6 +2628,7 @@ function startOfficeClient(): void {
 
   function paint(): void {
     const scene = document.getElementById('office-scene')
+    const skip = document.getElementById('office-skip')
     const fallback = document.getElementById('office-fallback')
     const refreshError = document.getElementById('office-refresh-error')
     const theme = document.getElementById('office-theme')
@@ -2638,6 +2641,7 @@ function startOfficeClient(): void {
       fallback.hidden = state.image.status !== 'failed'
     }
     if (scene !== null) scene.hidden = state.image.status !== 'loaded'
+    if (skip !== null) skip.hidden = state.image.status !== 'loaded'
     if (state.snapshot === null) {
       if (theme !== null) theme.textContent = ''
       return
@@ -2749,6 +2753,15 @@ function startOfficeClient(): void {
   clearHandoffPreview()
   populateHandoffClaims()
   updateHandoffEligibility()
+  // The HTML default is open, so no-JS keeps every control visible; the script
+  // collapses the two forms once on a narrow viewport. matchMedia is absent in
+  // the fake DOMs, where this is a no-op.
+  if (typeof matchMedia === 'function' && matchMedia('(max-width: 63.99rem)').matches) {
+    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
+      const node = document.getElementById(id)
+      if (node !== null) node.open = false
+    }
+  }
   probeImage()
   void load(false)
 }
