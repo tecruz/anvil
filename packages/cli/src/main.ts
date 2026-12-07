@@ -168,8 +168,10 @@ export async function run(argv: string[]): Promise<number> {
           preference: dashboardViewPreference(officeConfigRead),
         }) === 'office'
     } catch {
-      // The command re-parses and surfaces the usage error with the normal exit code.
-      officeDashboard = false
+      // The command re-parses and surfaces the usage error with the normal exit code. A
+      // launch that asked for --office still never queries the launch directory, even on
+      // the way to that error, exactly as before ADR-0032.
+      officeDashboard = rest.some((argument) => argument === '--office' || argument.startsWith('--office='))
     }
   }
   const repo = officeDashboard

@@ -540,6 +540,47 @@ describe('the Office command startup', () => {
 })
 
 describe('the Office opt-in main view (ADR-0032)', () => {
+  test('a usage error that names --office still never queries the launch checkout', () => {
+    const fixture = isolated()
+    const root = temp('anvil-office-optin-usage-')
+    const unlisted = makeRepo(fixture.git, join(root, 'unlisted'), originFor('anvil'))
+    const trace = gitTrace()
+    const env = trace.env({ ...fixture.env, ANVIL_CONFIG_HOME: temp('anvil-office-optin-usage-config-') })
+    const result = usageAttempt(unlisted, ['--json', '--office', '--single'], env)
+    assert.equal(result.status, 2, `${result.stderr}\n${result.stdout}`)
+    const envelope = JSON.parse(result.stdout.trim()) as { error: { code: string } }
+    assert.equal(envelope.error.code, 'USAGE')
+    const worktrees: string[] = []
+    for (const event of trace.events()) {
+      if (event.event !== 'def_repo' || typeof event.worktree !== 'string') continue
+      try {
+        worktrees.push(realpathSync.native(event.worktree))
+      } catch {
+        worktrees.push(event.worktree)
+      }
+    }
+    assert.equal(
+      worktrees.some((worktree) => worktree === unlisted),
+      false,
+      `an --office usage error queried the launch checkout: ${JSON.stringify(worktrees)}`,
+    )
+  })
+
+  test('an Office-only flag with --single gets a hint that does not recommend the Office preference', () => {
+    const cwd = temp('anvil-office-optin-hint-')
+    const env = { ...process.env, ANVIL_CONFIG_HOME: temp('anvil-office-optin-hint-config-') }
+    const single = usageAttempt(cwd, ['--json', '--single', '--theme', 'harbour'], env)
+    assert.equal(single.status, 2)
+    const singleEnvelope = JSON.parse(single.stdout.trim()) as { error: { message: string; hint?: string } }
+    assert.match(singleEnvelope.error.message, /require --office/)
+    assert.match(singleEnvelope.error.hint ?? '', /Drop --single/)
+    assert.doesNotMatch(singleEnvelope.error.hint ?? '', /defaultView/)
+    const bare = usageAttempt(cwd, ['--json', '--theme', 'harbour'], env)
+    assert.equal(bare.status, 2)
+    const bareEnvelope = JSON.parse(bare.stdout.trim()) as { error: { hint?: string } }
+    assert.match(bareEnvelope.error.hint ?? '', /defaultView/)
+  })
+
   test('a bare dashboard opens the Office from defaultView and skips launch-directory discovery', {
     timeout: 120_000,
   }, async () => {
@@ -622,8 +663,9 @@ describe('the Office opt-in main view (ADR-0032)', () => {
 
     const text = await startCommand(anvil, ['--repo', target], env)
     try {
-      assert.match(text.stdout(), /^dashboard http:/m)
-      assert.doesNotMatch(text.stdout(), /office\.json selects/)
+      // No notice of any kind: the hand-off launch prints exactly the classic output.
+      assert.match(text.stdout(), /^dashboard http:/)
+      assert.doesNotMatch(text.stdout(), /office\.json|preference is unknown/i)
     } finally {
       await stop(text.child)
     }

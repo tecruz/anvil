@@ -186,7 +186,10 @@ export const dashboardCommand: Command = {
     if (view === 'single') {
       if (hasOfficeSlot || hasTheme) {
         throw new AnvilError(ErrorCode.Usage, '--office-slot and --theme require --office', {
-          hint: 'Pass --office, or set "defaultView": "office" in office.json and run a bare `anvil dashboard`.',
+          hint:
+            args.values.single === true
+              ? 'Drop --single, or drop the Office-only flags for the single-repo view.'
+              : 'Pass --office, or set "defaultView": "office" in office.json and run a bare `anvil dashboard`.',
         })
       }
       // A rejected file has no preference, so a bare dashboard opens the classic page with a
