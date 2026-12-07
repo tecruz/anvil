@@ -125,11 +125,15 @@ Two consequences worth knowing:
   `anvil dashboard --office` skips launch-directory repository discovery, reads the
   user-global `office.json` once, merges per-slot flags over its roots, pins at most the
   three fixed slot checkouts, and serves its own token-gated routes and CSP on loopback.
-  It shares the CLI snapshot sources and the dashboard package, but not the single-repo
-  listener, staging view, brief or actions. Validated cards show the canonical root and
-  the official single-repo `anvil dashboard --repo <root>` hand-off as text; a clickable
-  cross-listener link is deferred
-  ([ADR-0028](adr/0028-portfolio-presidency.md)). Theme selection is startup-only and
+  A bare `anvil dashboard` resolves its view before launch-directory discovery from that
+  same `office.json` (`defaultView`), so the preference can select the Office without
+  querying the launch directory; the classic single-repo page is unchanged for everyone
+  else, and `--repo`/`--single` always select it. The listener still shares the CLI snapshot
+  sources and the dashboard package, but not the single-repo listener, staging view, brief
+  or actions. Validated cards show the canonical root and the official single-repo
+  `anvil dashboard --repo <root>` hand-off as text; a clickable cross-listener link is
+  deferred ([ADR-0028](adr/0028-portfolio-presidency.md),
+  [ADR-0032](adr/0032-office-optin-main-view.md)). Theme selection is startup-only and
   presentation-only ([ADR-0029](adr/0029-presentation-only-png-themes.md)).
 
 ## Tickets and providers

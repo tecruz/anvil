@@ -2013,6 +2013,22 @@ interface OfficeClientDocument {
   getElementById(id: string): OfficeClientElement | null
 }
 
+/**
+ * The floor lookups a rendered scene hands to the list cards. It exists only while the
+ * atlas is decoded: without a floor there is nothing to highlight or scroll, so the cards
+ * stay plain and focusable (ADR-0032).
+ */
+interface OfficeFloorFocus {
+  viewport: OfficeClientElement
+  geometry: OfficeFloorGeometry
+  agentElements: Record<OfficeRoomKey, OfficeClientElement[]>
+  agentBoxes: Record<OfficeRoomKey, OfficeGeometryBox[]>
+  propElements: Record<string, OfficeClientElement>
+  propBoxes: Record<string, OfficeGeometryBox>
+  zoneTileElements: Record<OfficeRoomKey, OfficeClientElement | null>
+  zoneTileBoxes: Record<OfficeRoomKey, OfficeGeometryBox | null>
+}
+
 interface OfficeClientImage {
   onerror: (() => void) | null
   onload: (() => void) | null
@@ -2135,6 +2151,10 @@ function startOfficeClient(): void {
     refreshError: null,
     handoffPreview: null,
   }
+
+  // Set by renderScene while the atlas is decoded and consumed by renderList; null means
+  // there is no floor to highlight, so cards render plain (ADR-0032).
+  let floorFocus: OfficeFloorFocus | null = null
 
   function make(tag: string, className: string | null, text?: unknown): OfficeClientElement {
     const node = document.createElement(tag)
@@ -2290,80 +2310,74 @@ function startOfficeClient(): void {
     target.appendChild(legend)
     target.appendChild(viewport)
 
-    const rail = make('div', 'office-details-rail')
-    for (const room of view.rooms) {
-      const section = make('section', `office-details office-zone-cards office-zone-cards-${room.key}`)
-      section.id = `scene-room-${room.key}`
-      const headingId = `scene-room-${room.key}-heading`
-      section.setAttribute('aria-labelledby', headingId)
-      const heading = make('h2', 'office-details-heading', room.visualLabel)
-      heading.id = headingId
-      section.appendChild(heading)
-
-      const plaques = make('div', 'office-plaques')
-      if (room.items.length === 0) {
-        plaques.appendChild(make('p', 'office-empty', room.emptyText ?? 'No item is available.'))
-      }
-      let agentIndex = 0
-      for (const item of room.items) {
-        const card = make('article', 'office-card')
-        card.setAttribute('tabindex', '0')
-        card.setAttribute('aria-label', `${room.label}: ${item.title}`)
-        const cardHeading = make('h3', 'office-card-heading', item.title)
-        card.appendChild(cardHeading)
-        for (const line of item.lines) card.appendChild(make('p', 'office-card-line', line))
-
-        // Focus scrolls the floor viewport, never a new tab stop and never the page:
-        // claims use their matching agent, furniture-backed cards use that prop, and the
-        // rest fall back to the zone's distinctive prop or a zone floor tile.
-        let focusTarget = zoneTileElements[room.key]
-        let focusBox = zoneTileBoxes[room.key]
-        for (const slot of OFFICE_ZONE_PROP_SLOTS[room.key]) {
-          const prop = propElements[slot]
-          const box = propBoxes[slot]
-          if (prop !== undefined && box !== undefined) {
-            focusTarget = prop
-            focusBox = box
-            break
-          }
-        }
-        if (item.liveness !== null) {
-          const agent = agentElements[room.key][agentIndex]
-          const box = agentBoxes[room.key][agentIndex]
-          agentIndex += 1
-          if (agent !== undefined && box !== undefined) {
-            focusTarget = agent
-            focusBox = box
-          }
-        } else {
-          for (const sprite of item.sprites) {
-            const prop = propElements[sprite]
-            const box = propBoxes[sprite]
-            if (prop !== undefined && box !== undefined) {
-              focusTarget = prop
-              focusBox = box
-              break
-            }
-          }
-        }
-        if (focusTarget === null || focusBox === null) continue
-        const targetElement = focusTarget
-        const targetBox = focusBox
-        card.addEventListener('focus', () => {
-          setFloorHighlight(targetElement, true)
-          const next = officeFloorScrollOffset(targetBox, geometry.firstRow, viewport)
-          viewport.scrollLeft = next.left
-          viewport.scrollTop = next.top
-        })
-        card.addEventListener('blur', () => {
-          setFloorHighlight(targetElement, false)
-        })
-        plaques.appendChild(card)
-      }
-      section.appendChild(plaques)
-      rail.appendChild(section)
+    // The list cards consume these lookups; the scene renders no cards of its own
+    // (ADR-0032). Focus still scrolls only this viewport, never the page.
+    floorFocus = {
+      viewport,
+      geometry,
+      agentElements,
+      agentBoxes,
+      propElements,
+      propBoxes,
+      zoneTileElements,
+      zoneTileBoxes,
     }
-    target.appendChild(rail)
+  }
+
+  /**
+   * Give one list card the floor behaviour the rail used to own. The card is the only
+   * rendering of the item (ADR-0032); focusing it scrolls and highlights only the floor
+   * viewport. When the atlas failed there is no floor, so no listener is attached.
+   */
+  function attachFloorFocus(
+    card: OfficeClientElement,
+    room: OfficeRoomKey,
+    item: OfficeViewItem,
+    agentIndex: number,
+  ): void {
+    const focus = floorFocus
+    if (focus === null) return
+    let focusTarget = focus.zoneTileElements[room]
+    let focusBox = focus.zoneTileBoxes[room]
+    for (const slot of OFFICE_ZONE_PROP_SLOTS[room]) {
+      const prop = focus.propElements[slot]
+      const box = focus.propBoxes[slot]
+      if (prop !== undefined && box !== undefined) {
+        focusTarget = prop
+        focusBox = box
+        break
+      }
+    }
+    if (item.liveness !== null) {
+      const agent = focus.agentElements[room][agentIndex]
+      const box = focus.agentBoxes[room][agentIndex]
+      if (agent !== undefined && box !== undefined) {
+        focusTarget = agent
+        focusBox = box
+      }
+    } else {
+      for (const sprite of item.sprites) {
+        const prop = focus.propElements[sprite]
+        const box = focus.propBoxes[sprite]
+        if (prop !== undefined && box !== undefined) {
+          focusTarget = prop
+          focusBox = box
+          break
+        }
+      }
+    }
+    if (focusTarget === null || focusBox === null) return
+    const targetElement = focusTarget
+    const targetBox = focusBox
+    card.addEventListener('focus', () => {
+      setFloorHighlight(targetElement, true)
+      const next = officeFloorScrollOffset(targetBox, focus.geometry.firstRow, focus.viewport)
+      focus.viewport.scrollLeft = next.left
+      focus.viewport.scrollTop = next.top
+    })
+    card.addEventListener('blur', () => {
+      setFloorHighlight(targetElement, false)
+    })
   }
 
   function renderList(view: OfficeViewModel): void {
@@ -2384,10 +2398,16 @@ function startOfficeClient(): void {
       if (room.items.length === 0) {
         section.appendChild(make('p', 'office-empty', room.emptyText ?? 'No item is available.'))
       }
+      let agentIndex = 0
       for (const item of room.items) {
-        const card = make('article', 'office-list-item')
-        card.appendChild(make('h4', 'office-list-item-heading', item.title))
-        for (const line of item.lines) card.appendChild(make('p', 'office-list-line', line))
+        // The list card is the item's single rendering and its only tab stop.
+        const card = make('article', 'office-card')
+        card.setAttribute('tabindex', '0')
+        card.setAttribute('aria-label', `${room.label}: ${item.title}`)
+        card.appendChild(make('h4', 'office-card-heading', item.title))
+        for (const line of item.lines) card.appendChild(make('p', 'office-card-line', line))
+        attachFloorFocus(card, room.key, item, agentIndex)
+        if (item.liveness !== null) agentIndex += 1
         section.appendChild(card)
       }
       target.appendChild(section)
@@ -2653,6 +2673,7 @@ function startOfficeClient(): void {
     renderNotices(view)
     const stamp = document.getElementById('office-stamp')
     if (stamp !== null) stamp.textContent = `Snapshot ${view.snapshotAt}`
+    floorFocus = null
     if (scene !== null && state.image.status === 'loaded') renderScene(view)
     renderList(view)
   }

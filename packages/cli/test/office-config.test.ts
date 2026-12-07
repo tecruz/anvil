@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { after, describe, test } from 'node:test'
-import { OFFICE_CONFIG_MAX_BYTES, officeConfigHomeFromEnv, readOfficeConfig } from '../src/office/config.ts'
+import {
+  dashboardViewPreference,
+  OFFICE_CONFIG_MAX_BYTES,
+  officeConfigHomeFromEnv,
+  readOfficeConfig,
+} from '../src/office/config.ts'
 import { createOfficeGitFixture, type OfficeGitFixture } from './helpers/office-git.ts'
 
 const roots: string[] = []
@@ -53,8 +58,9 @@ function emptyConfig(): {
   slots: Record<string, string>
   youthAcademy: string[]
   themeId: null
+  defaultView: 'single'
 } {
-  return { version: 1, slots: {}, youthAcademy: [], themeId: null }
+  return { version: 1, slots: {}, youthAcademy: [], themeId: null, defaultView: 'single' }
 }
 
 describe('office config', () => {
@@ -87,7 +93,42 @@ describe('office config', () => {
       slots,
       youthAcademy: ['anvil', 'cannon-clash'],
       themeId: 'grass-2',
+      defaultView: 'single',
     })
+  })
+
+  test('office config accepts defaultView "office" and "single" and defaults to single', () => {
+    const home = temp('anvil-office-default-view-')
+    for (const value of ['office', 'single'] as const) {
+      writeOffice(home, { version: 1, slots: {}, defaultView: value })
+      const result = readOfficeConfig({ configHome: home })
+      assert.equal(result.fileState, 'loaded')
+      assert.equal(result.config.defaultView, value)
+      assert.equal(dashboardViewPreference(result), value)
+    }
+    writeOffice(home, { version: 1, slots: {} })
+    const absent = readOfficeConfig({ configHome: home })
+    assert.equal(absent.config.defaultView, 'single')
+    assert.equal(dashboardViewPreference(absent), 'single')
+  })
+
+  test('office config rejects a wrong defaultView as a whole document', () => {
+    const home = temp('anvil-office-default-view-invalid-')
+    for (const value of ['classic', 1, null, true]) {
+      writeOffice(home, { version: 1, slots: { anvil: join(home, 'checkout') }, defaultView: value })
+      const result = readOfficeConfig({ configHome: home })
+      assert.equal(result.fileState, 'rejected', JSON.stringify(value))
+      assert.deepEqual(result.config, emptyConfig())
+      assert.match(result.notices.join(' '), /defaultView must be "office" or "single"/)
+    }
+  })
+
+  test('a rejected office.json never selects the Office', () => {
+    const home = temp('anvil-office-default-view-rejected-')
+    writeOffice(home, { version: 1, slots: {}, defaultView: 'classic' })
+    const result = readOfficeConfig({ configHome: home })
+    assert.equal(result.fileState, 'rejected')
+    assert.equal(dashboardViewPreference(result), 'single')
   })
 
   test('office config rejects unknown top-level and nested keys as a whole', () => {

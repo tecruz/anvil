@@ -27,6 +27,7 @@ export interface OfficeConfig {
   slots: Partial<Record<OfficeSlotName, string>>
   youthAcademy: OfficeSlotName[]
   themeId: string | null
+  defaultView: 'office' | 'single'
 }
 
 export interface OfficeConfigRead {
@@ -40,13 +41,14 @@ interface OfficeConfigDocument {
   slots: Partial<Record<OfficeSlotName, string>>
   youthAcademy: OfficeSlotName[]
   themeId: string | null
+  defaultView: 'office' | 'single'
   themeNotice?: string
 }
 
 class OfficeConfigError extends Error {}
 
 function defaultConfig(): OfficeConfig {
-  return { version: 1, slots: {}, youthAcademy: [], themeId: null }
+  return { version: 1, slots: {}, youthAcademy: [], themeId: null, defaultView: 'single' }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -171,7 +173,7 @@ function parseDocument(text: string): OfficeConfigDocument {
   }
   if (!isRecord(value)) throw new OfficeConfigError('the document must be a JSON object')
 
-  const allowedTopLevel = new Set(['version', 'slots', 'theme', 'youthAcademy'])
+  const allowedTopLevel = new Set(['version', 'slots', 'theme', 'youthAcademy', 'defaultView'])
   for (const key of Object.keys(value)) {
     if (!allowedTopLevel.has(key)) throw new OfficeConfigError(`unknown top-level key "${key}"`)
   }
@@ -204,6 +206,16 @@ function parseDocument(text: string): OfficeConfigDocument {
     }
   }
 
+  // ADR-0032: the preference is part of the closed schema, so a wrong value rejects the
+  // whole document. An absent key keeps the classic view and changes no existing launch.
+  let defaultView: 'office' | 'single' = 'single'
+  if (Object.hasOwn(value, 'defaultView')) {
+    if (value.defaultView !== 'office' && value.defaultView !== 'single') {
+      throw new OfficeConfigError('defaultView must be "office" or "single"')
+    }
+    defaultView = value.defaultView
+  }
+
   // ADR-0029: a wrong type or malformed id is a notice, not a document error. It must not
   // discard otherwise valid roots or Youth academy marks, and it never reads theme files.
   let themeId: string | null = null
@@ -217,7 +229,7 @@ function parseDocument(text: string): OfficeConfigDocument {
     }
   }
 
-  return { version: 1, slots, youthAcademy, themeId, ...(themeNotice === null ? {} : { themeNotice }) }
+  return { version: 1, slots, youthAcademy, themeId, defaultView, ...(themeNotice === null ? {} : { themeNotice }) }
 }
 
 /**
@@ -230,6 +242,16 @@ export function officeConfigHomeFromEnv(env: NodeJS.ProcessEnv = process.env, ho
   const override = env.ANVIL_CONFIG_HOME
   if (override !== undefined && override !== '') return resolve(override)
   return join(homeDir, '.anvil')
+}
+
+/**
+ * The default-view preference, with one deliberate rule: only a loaded document selects the
+ * Office. A missing file is "no preference", and a rejected (unsafe, unreadable or invalid)
+ * file is unknown rather than an explicit "single", so a broken file never silently redirects
+ * anyone (ADR-0032).
+ */
+export function dashboardViewPreference(read: OfficeConfigRead): 'office' | 'single' {
+  return read.fileState === 'loaded' && read.config.defaultView === 'office' ? 'office' : 'single'
 }
 
 /** Read and validate `${configHome}/office.json`; never follows links and never reads a theme. */

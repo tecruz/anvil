@@ -40,6 +40,7 @@ that supersedes it. The status line at the top is the source of truth.
 | [0029](0029-presentation-only-png-themes.md) | Office PNG themes change only visuals and labels | accepted |
 | [0030](0030-office-handoff-to-opencode.md) | The office hands work to OpenCode only by copy, with dispatch gated | accepted |
 | [0031](0031-windows-job-object-shepherd.md) | Windows cancellation uses a job-object shepherd, replacing the 2026-11-30 status-quo decision in #122 | accepted |
+| [0032](0032-office-optin-main-view.md) | The Office is the maintainer's opt-in main view, and every card renders once | accepted |
 
 The [architecture document](../ARCHITECTURE.md) describes the system as it is today; these
 describe the decisions that shaped it.
