@@ -1,7 +1,8 @@
 # ADR-0032: The Office is the maintainer's opt-in main view, and every card renders once
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-07
+- Accepted: 2026-12-07 (Tiago confirmed defaults (a)–(c) on 2026-12-07)
 - Amends [ADR-0028](0028-portfolio-presidency.md) for the default view and the single-card
   rendering rule
 - Names [ADR-0025](0025-local-dashboard.md): the classic page stays byte-for-byte unchanged,
@@ -131,11 +132,12 @@ link, which is visible below 64rem and shown on focus from 64rem.
   a visible notice on `--office` launches. That is visible and recoverable, and no compat shim
   weakens the closed-schema rule.
 
-## Recommended defaults (pending maintainer confirmation)
+## Confirmed defaults
 
-These are recommendations, pending maintainer confirmation in the PR.
+Tiago confirmed defaults (a)–(c) on 2026-12-07. They were proposed in the #145 PR and are
+now the accepted decisions of this ADR.
 
-**(a) `office.json` `"defaultView": "office"` is recommended over `ANVIL_DASHBOARD=office`.**
+**(a) `office.json` `"defaultView": "office"`, not an environment variable such as `ANVIL_DASHBOARD=office`.**
 An environment variable is inherited by every child process, including the CLI subprocesses
 both dashboards spawn and any shell that runs the rendered `anvil dashboard --repo <root>`
 hand-off. An exported variable could therefore silently flip the hand-off to the Office,
@@ -155,7 +157,7 @@ point: `resolveDashboardView` in `packages/cli/src/office/view.ts`.
 and impossible without JavaScript; reordering the DOM would break the pinned
 questions < hand-off < scene < list order. Presidency is already the first room-nav link and
 the first list section, reachable by one native anchor that works without JavaScript.
-Single flip point: none, because this recommendation needs no code; it is the current
+Single flip point: none, because this decision needs no code; it is the current
 behaviour and stays that way.
 
 ## Truth table
