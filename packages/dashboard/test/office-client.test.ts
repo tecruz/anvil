@@ -1661,6 +1661,21 @@ describe('Office narrow-width collapse and skip link', () => {
       assert.ok(element, `${id} must exist`)
       assert.equal(element.open, false, `${id} must collapse on a narrow viewport`)
     }
+    // The collapse runs once at load: a form the user re-opens stays open across a refresh.
+    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
+      const element = narrow.registry.get(id)
+      assert.ok(element)
+      element.open = true
+    }
+    const refresh = narrow.registry.get('office-refresh')
+    assert.ok(refresh, 'office-refresh must exist')
+    const clicks = refresh.listeners.click ?? []
+    assert.ok(clicks.length > 0, 'the refresh button must have a click handler')
+    for (const listener of clicks) listener()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
+      assert.equal(narrow.registry.get(id)?.open, true, `${id} must not re-collapse on refresh`)
+    }
 
     const wide = await renderOfficeClient({ imageOk: true, narrow: false })
     for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {

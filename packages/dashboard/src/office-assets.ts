@@ -179,7 +179,7 @@ export const OFFICE_HTML = `<!doctype html>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<a id="office-skip" class="office-skip" href="#office-scene">Skip to the office floor</a>
+<a id="office-skip" class="office-skip" href="#office-scene" hidden>Skip to the office floor</a>
 <header class="office-header">
   <h1>anvil office</h1>
   <span id="office-stamp" class="office-meta"></span>

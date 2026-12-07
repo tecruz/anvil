@@ -415,8 +415,20 @@ describe('Office small-screen and system-theme support', () => {
     }
     assert.match(forced, /\.office-legend-swatch\s*{[^}]*background-image:\s*none;/s)
     assert.match(forced, /\.office-legend-swatch\s*{[^}]*border-color:\s*GrayText;/s)
-    assert.match(forced, /\.office-floor-plane[^{]*{[^}]*forced-color-adjust:\s*none;/s)
-    assert.match(forced, /\.office-tile[^{]*{[^}]*forced-color-adjust:\s*none;/s)
+    const adjusted = /([^{}]*){[^}]*forced-color-adjust:\s*none;[^}]*}/.exec(forced)
+    assert.ok(adjusted, 'the forced-colours block must keep the decorative plane as authored')
+    const selectors = (adjusted[1] ?? '').split(',').map((selector) => selector.trim())
+    for (const selector of [
+      '.office-floor-viewport',
+      '.office-floor-plane',
+      '.office-tile',
+      '.office-prop',
+      '.office-agent',
+      '.office-agent-overlay',
+      '.office-walkway',
+    ]) {
+      assert.ok(selectors.includes(selector), `${selector} must keep forced-color-adjust: none`)
+    }
   })
 
   test('every dark-mode and forced-colour rule lives outside the 64rem block', () => {
@@ -430,7 +442,7 @@ describe('Office small-screen and system-theme support', () => {
   test('the skip link is the first body element and targets the focusable floor section', () => {
     assert.match(
       OFFICE_HTML,
-      /<a id="office-skip" class="office-skip" href="#office-scene">Skip to the office floor<\/a>/,
+      /<a id="office-skip" class="office-skip" href="#office-scene" hidden>Skip to the office floor<\/a>/,
     )
     assert.ok(OFFICE_HTML.indexOf('id="office-skip"') < OFFICE_HTML.indexOf('<header'))
     assert.ok(OFFICE_HTML.indexOf('id="office-skip"') < OFFICE_HTML.indexOf('class="office-room-nav"'))
