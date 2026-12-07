@@ -22,6 +22,7 @@ export {
   OFFICE_HTML_TEMPLATE,
   OFFICE_JS,
   OFFICE_PALETTE,
+  OFFICE_PALETTE_DARK,
 } from './office-assets.ts'
 export {
   answerOfficeQuestion,

@@ -50,6 +50,26 @@ export const OFFICE_PALETTE = Object.freeze({
   border: '#767676',
 })
 
+/**
+ * The dark counterpart of the opaque UI palette, selected by `prefers-color-scheme: dark`.
+ * The same contrast test runs over these pairs, so a theme edit that dims a status colour
+ * below AA fails before it ships. `background`, `panel` and `border` are included for the
+ * viewport chrome; the decorative atlas stays unchanged.
+ */
+export const OFFICE_PALETTE_DARK = Object.freeze({
+  background: '#14161b',
+  panel: '#1e2127',
+  text: '#f0f3f8',
+  muted: '#aeb8c4',
+  accent: '#8fb8ff',
+  focus: '#8fb8ff',
+  danger: '#ff96a0',
+  warning: '#e0b155',
+  success: '#74d68a',
+  unknown: '#aeb8c4',
+  border: '#8b95a3',
+})
+
 /** The same pure geometry the scene renders from. Combining it here keeps the generated
  * stylesheet and the DOM in lockstep; no hand-written coordinate can drift from the tests. */
 const CSS_GEOMETRY = officeFloorGeometry()
@@ -159,6 +179,7 @@ export const OFFICE_HTML = `<!doctype html>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
+<a id="office-skip" class="office-skip" href="#office-scene" hidden>Skip to the office floor</a>
 <header class="office-header">
   <h1>anvil office</h1>
   <span id="office-stamp" class="office-meta"></span>
@@ -179,56 +200,62 @@ export const OFFICE_HTML = `<!doctype html>
     <h2 id="office-questions-heading">Ask the office</h2>
     <p class="office-questions-note">Answers come from the snapshot already shown. Asking does not refresh, run a command or call a model.</p>
     <p class="office-questions-version">Anvil's launcher target is OpenCode v2.3.0. This Office does not detect or launch OpenCode.</p>
-    <fieldset class="office-questions-form">
-      <legend>Choose a question</legend>
-      <p class="office-question-field">
-        <label for="office-question">Question</label>
-        <select id="office-question">
-${OFFICE_QUESTIONS.map((question) => `          <option value="${question.id}">${question.text}</option>`).join('\n')}
-        </select>
-      </p>
-      <p class="office-question-field">
-        <label for="office-question-scope">Scope</label>
-        <select id="office-question-scope">
-          <option value="all">All slots</option>
-${OFFICE_SLOT_NAMES.map((name) => `          <option value="${name}">${name}</option>`).join('\n')}
-        </select>
-      </p>
-      <div class="office-question-actions">
-        <button id="office-question-ask" type="button">Ask</button>
-        <button id="office-question-clear" type="button">Clear</button>
-      </div>
-    </fieldset>
+    <details class="office-collapse" id="office-questions-collapse" open>
+      <summary class="office-collapse-summary">Question form</summary>
+      <fieldset class="office-questions-form">
+        <legend>Choose a question</legend>
+        <p class="office-question-field">
+          <label for="office-question">Question</label>
+          <select id="office-question">
+${OFFICE_QUESTIONS.map((question) => `            <option value="${question.id}">${question.text}</option>`).join('\n')}
+          </select>
+        </p>
+        <p class="office-question-field">
+          <label for="office-question-scope">Scope</label>
+          <select id="office-question-scope">
+            <option value="all">All slots</option>
+${OFFICE_SLOT_NAMES.map((name) => `            <option value="${name}">${name}</option>`).join('\n')}
+          </select>
+        </p>
+        <div class="office-question-actions">
+          <button id="office-question-ask" type="button">Ask</button>
+          <button id="office-question-clear" type="button">Clear</button>
+        </div>
+      </fieldset>
+    </details>
     <div id="office-question-result" class="office-question-result" role="status" aria-live="polite"></div>
   </section>
   <section id="office-handoff" class="office-handoff" aria-labelledby="office-handoff-heading">
     <h2 id="office-handoff-heading">Hand off to OpenCode</h2>
     <p class="office-handoff-note">Preview an existing claim, then copy its prompt into OpenCode. The Office starts nothing; previewing, copying and cancelling make no request and do not refresh the snapshot.</p>
     <p class="office-handoff-version">Anvil's launcher target is OpenCode v2.3.0. This Office does not detect or launch OpenCode. The dispatch phase is not enabled.</p>
-    <fieldset class="office-handoff-form">
-      <legend>Choose a validated slot and one of its registered claims</legend>
-      <p class="office-handoff-field">
-        <label for="office-handoff-slot">Slot</label>
-        <select id="office-handoff-slot">
-${OFFICE_SLOT_NAMES.map((name) => `          <option value="${name}">${name}</option>`).join('\n')}
-        </select>
-      </p>
-      <p class="office-handoff-field">
-        <label for="office-handoff-claim">Claim</label>
-        <select id="office-handoff-claim"></select>
-      </p>
-      <div class="office-handoff-actions">
-        <button id="office-handoff-preview" type="button" aria-describedby="office-handoff-reason">Preview</button>
-        <button id="office-handoff-copy" type="button" disabled aria-describedby="office-handoff-reason">Copy prompt</button>
-        <button id="office-handoff-cancel" type="button">Cancel</button>
-      </div>
-      <p id="office-handoff-reason" class="office-handoff-reason" role="status" aria-live="polite" hidden></p>
-    </fieldset>
+    <details class="office-collapse" id="office-handoff-collapse" open>
+      <summary class="office-collapse-summary">Claim form</summary>
+      <fieldset class="office-handoff-form">
+        <legend>Choose a validated slot and one of its registered claims</legend>
+        <p class="office-handoff-field">
+          <label for="office-handoff-slot">Slot</label>
+          <select id="office-handoff-slot">
+${OFFICE_SLOT_NAMES.map((name) => `            <option value="${name}">${name}</option>`).join('\n')}
+          </select>
+        </p>
+        <p class="office-handoff-field">
+          <label for="office-handoff-claim">Claim</label>
+          <select id="office-handoff-claim"></select>
+        </p>
+        <div class="office-handoff-actions">
+          <button id="office-handoff-preview" type="button" aria-describedby="office-handoff-reason">Preview</button>
+          <button id="office-handoff-copy" type="button" disabled aria-describedby="office-handoff-reason">Copy prompt</button>
+          <button id="office-handoff-cancel" type="button">Cancel</button>
+        </div>
+      </fieldset>
+    </details>
+    <p id="office-handoff-reason" class="office-handoff-reason" role="status" aria-live="polite" hidden></p>
     <div id="office-handoff-preview-area" class="office-handoff-preview" hidden></div>
     <p id="office-handoff-status" class="office-handoff-status" role="status" aria-live="polite"></p>
     <p class="office-handoff-clipboard-note">Anvil cannot tell whether the prompt was pasted or used. Your clipboard history is outside Anvil.</p>
   </section>
-  <section id="office-scene" class="office-scene" aria-labelledby="office-scene-heading" hidden>
+  <section id="office-scene" class="office-scene" aria-labelledby="office-scene-heading" tabindex="-1" hidden>
     <h2 id="office-scene-heading">Office</h2>
     <p class="office-scene-note">Decorative sprites. Every fact is also in the text list below.</p>
     <p class="office-ci-label">Hosted CI not checked</p>
@@ -247,7 +274,7 @@ ${OFFICE_SLOT_NAMES.map((name) => `          <option value="${name}">${name}</op
 `
 
 export const OFFICE_CSS = `:root {
-  color-scheme: light;
+  color-scheme: light dark;
   --office-bg: ${OFFICE_PALETTE.background};
   --office-panel: ${OFFICE_PALETTE.panel};
   --office-text: ${OFFICE_PALETTE.text};
@@ -308,11 +335,25 @@ button {
   font: inherit;
 }
 a:focus, a:focus-visible, button:focus, button:focus-visible, select:focus, select:focus-visible,
-textarea:focus, textarea:focus-visible {
+textarea:focus, textarea:focus-visible, summary:focus, summary:focus-visible {
   outline: 3px solid var(--office-focus);
   outline-offset: 2px;
 }
 .office-room-nav { display: flex; flex-wrap: wrap; gap: 0.75rem; padding: 0.75rem 0; }
+.office-room-nav a { display: inline-flex; align-items: center; min-height: 1.5rem; }
+.office-skip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
+  margin: 0.25rem 0;
+  padding: 0.15rem 0.5rem;
+  background: var(--office-panel);
+  border: 1px solid var(--office-border);
+  border-radius: 0.3rem;
+}
+/* The class sets display, which would otherwise override the hidden attribute. */
+.office-skip[hidden] { display: none; }
+.office-collapse-summary { font-weight: 700; cursor: pointer; padding: 0.25rem 0; min-height: 1.5rem; }
 .office-error {
   border-left: 4px solid var(--office-danger);
   color: var(--office-danger);
@@ -653,6 +694,8 @@ ${spriteRules()}
   #office-scene > .office-ci-label { padding: 0.25rem 0.5rem; }
   .office-legend { padding: 0.25rem 0.5rem; margin: 0 0 0.15rem; }
   .office-scene, .office-list { grid-column: 1 / -1; }
+  .office-collapse-summary { padding: 0; }
+  .office-skip:not(:focus):not(:focus-visible) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -662,6 +705,45 @@ ${spriteRules()}
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --office-bg: ${OFFICE_PALETTE_DARK.background};
+    --office-panel: ${OFFICE_PALETTE_DARK.panel};
+    --office-text: ${OFFICE_PALETTE_DARK.text};
+    --office-muted: ${OFFICE_PALETTE_DARK.muted};
+    --office-accent: ${OFFICE_PALETTE_DARK.accent};
+    --office-focus: ${OFFICE_PALETTE_DARK.focus};
+    --office-danger: ${OFFICE_PALETTE_DARK.danger};
+    --office-warning: ${OFFICE_PALETTE_DARK.warning};
+    --office-success: ${OFFICE_PALETTE_DARK.success};
+    --office-unknown: ${OFFICE_PALETTE_DARK.unknown};
+    --office-border: ${OFFICE_PALETTE_DARK.border};
+  }
+  .office-floor-viewport { background: var(--office-bg); box-shadow: none; }
+}
+
+/* Windows high contrast: the meaningful cues move to system colours, while the
+   aria-hidden decorative plane keeps its own presentation rather than being repainted
+   into an unreadable wall of solid system-colour boxes. */
+@media (forced-colors: active) {
+  :root {
+    --office-text: CanvasText;
+    --office-bg: Canvas;
+    --office-panel: Canvas;
+    --office-muted: GrayText;
+    --office-accent: LinkText;
+    --office-focus: Highlight;
+    --office-danger: CanvasText;
+    --office-warning: CanvasText;
+    --office-success: CanvasText;
+    --office-unknown: GrayText;
+    --office-border: GrayText;
+  }
+  .office-legend-swatch { background-image: none; background-color: Canvas; border-color: GrayText; }
+  .office-floor-viewport, .office-floor-plane, .office-tile, .office-prop,
+  .office-agent, .office-agent-overlay, .office-walkway { forced-color-adjust: none; }
 }
 `
 

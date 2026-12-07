@@ -893,6 +893,12 @@ to another room. The floor scales at 1.5x (96px tiles and sprite frames) and scr
 its own viewport when it is taller or wider than the window; the page itself does not scroll
 sideways for up to eight claims at 1280px.
 
+Below 64rem a visible skip link jumps straight to the floor (from 64rem it appears only when
+focused), and the question and claim forms sit behind native `<details>` toggles. The page
+closes them once at load on a narrow screen; they are open in the HTML, so every control
+stays visible without JavaScript. The page also follows the system's `prefers-color-scheme` (light
+or dark) and Windows high-contrast mode, while the decorative floor keeps its bundled atlas.
+
 The listener binds to `127.0.0.1` and prints one tokenized URL; the token then stays in an
 HttpOnly cookie. `--port <n>` works as it does for the single-repo dashboard (`0`, the
 default, asks the OS for a free port). A bind failure such as `EADDRINUSE` exits 1 with the
