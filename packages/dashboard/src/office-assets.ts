@@ -70,6 +70,15 @@ export const OFFICE_PALETTE_DARK = Object.freeze({
   border: '#8b95a3',
 })
 
+/**
+ * The floor highlight's two bands. The dashed ring covers mid-tone surfaces, the solid
+ * halo covers dark ones; the pair is contrast-tested against every atlas floor pixel.
+ */
+export const OFFICE_FLOOR_HIGHLIGHT = Object.freeze({
+  light: Object.freeze({ outline: '#08306b', halo: OFFICE_PALETTE.panel }),
+  dark: Object.freeze({ outline: OFFICE_PALETTE_DARK.focus, halo: '#000000' }),
+})
+
 /** The same pure geometry the scene renders from. Combining it here keeps the generated
  * stylesheet and the DOM in lockstep; no hand-written coordinate can drift from the tests. */
 const CSS_GEOMETRY = officeFloorGeometry()
@@ -251,8 +260,9 @@ ${OFFICE_SLOT_NAMES.map((name) => `            <option value="${name}">${name}</
       </fieldset>
     </details>
     <p id="office-handoff-reason" class="office-handoff-reason" role="status" aria-live="polite" hidden></p>
-    <div id="office-handoff-preview-area" class="office-handoff-preview" hidden></div>
-    <p id="office-handoff-status" class="office-handoff-status" role="status" aria-live="polite"></p>
+    <div id="office-handoff-preview-area" class="office-handoff-preview" hidden>
+      <p id="office-handoff-status" class="office-handoff-status" role="status" aria-live="polite"></p>
+    </div>
     <p class="office-handoff-clipboard-note">Anvil cannot tell whether the prompt was pasted or used. Your clipboard history is outside Anvil.</p>
   </section>
   <section id="office-scene" class="office-scene" aria-labelledby="office-scene-heading" tabindex="-1" hidden>
@@ -421,6 +431,7 @@ textarea:focus, textarea:focus-visible, summary:focus, summary:focus-visible {
 .office-question-slot-heading { margin: 0 0 0.25rem; font-size: 0.95rem; }
 .office-question-findings { margin: 0.25rem 0; padding-left: 1.25rem; }
 .office-handoff {
+  position: relative;
   background: var(--office-panel);
   border: 1px solid var(--office-border);
   border-radius: 0.5rem;
@@ -468,7 +479,27 @@ textarea:focus, textarea:focus-visible, summary:focus, summary:focus-visible {
   margin: 0.5rem 0 0;
   font-weight: 600;
 }
-.office-handoff-preview { border-top: 1px solid var(--office-border); margin-top: 0.75rem; padding-top: 0.5rem; min-width: 0; overflow-wrap: anywhere; }
+/* The preview is out of flow so opening or cancelling it never moves the floor. It hangs
+   from the panel's bottom edge over the decorative scene; the form's buttons and selects
+   stay above it, and the panel has no overflow so no ancestor can clip it. The status line
+   is the popover's first child, so a "Preview ready" or "Copied" line is shown inside the
+   popover and never grows the panel; the clipboard note stays in flow in the panel. */
+.office-handoff-preview {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  margin: 0.25rem 0 0;
+  border: 1px solid var(--office-border);
+  border-radius: 0.5rem;
+  background: var(--office-panel);
+  padding: 0.5rem 0.75rem;
+  max-height: 32rem;
+  overflow: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .office-handoff-preview-heading { margin: 0.5rem 0 0.25rem; font-size: 1rem; }
 .office-handoff-preview-line, .office-handoff-open-line, .office-handoff-open-note { margin: 0.2rem 0; }
 .office-handoff-open-note { color: var(--office-muted); font-size: 0.875rem; }
@@ -490,6 +521,14 @@ textarea:focus, textarea:focus-visible, summary:focus, summary:focus-visible {
 .office-handoff-status:empty { display: none; }
 main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
 .office-scene { margin: 1rem 0 1.5rem; min-width: 0; }
+/* The skip link moves focus to the section itself. Plain :focus covers browsers whose
+   fragment-navigation heuristic does not match :focus-visible; the inset ring cannot
+   overflow the page or be clipped. Both selectors ride --office-focus, so forced colours
+   inherit Highlight. */
+#office-scene:focus, #office-scene:focus-visible {
+  outline: 3px solid var(--office-focus);
+  outline-offset: -3px;
+}
 .office-scene-note, .office-canonical-note, .office-meta, .office-empty { color: var(--office-muted); font-size: 0.875rem; }
 .office-map { min-width: 0; }
 .office-legend {
@@ -612,8 +651,9 @@ main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
   height: var(--office-sprite-size);
 }
 .office-floor-highlight {
-  outline: 3px dashed var(--office-focus);
+  outline: 3px dashed ${OFFICE_FLOOR_HIGHLIGHT.light.outline};
   outline-offset: 3px;
+  box-shadow: 0 0 0 2px ${OFFICE_FLOOR_HIGHLIGHT.light.halo};
 }
 .office-card {
   border-top: 1px solid var(--office-border);
@@ -693,6 +733,10 @@ ${spriteRules()}
     --office-border: ${OFFICE_PALETTE_DARK.border};
   }
   .office-floor-viewport { background: var(--office-bg); box-shadow: none; }
+  .office-floor-highlight {
+    outline-color: ${OFFICE_FLOOR_HIGHLIGHT.dark.outline};
+    box-shadow: 0 0 0 2px ${OFFICE_FLOOR_HIGHLIGHT.dark.halo};
+  }
 }
 
 /* Windows high contrast: the meaningful cues move to system colours, while the
@@ -713,6 +757,9 @@ ${spriteRules()}
     --office-border: GrayText;
   }
   .office-legend-swatch { background-image: none; background-color: Canvas; border-color: GrayText; }
+  /* The UA drops the halo in forced colours; the system Highlight dashes remain the
+     single, fully contrasting ring, matching the --office-focus token mapping. */
+  .office-floor-highlight { outline-color: Highlight; }
   .office-floor-viewport, .office-floor-plane, .office-tile, .office-prop,
   .office-agent, .office-agent-overlay, .office-walkway { forced-color-adjust: none; }
 }

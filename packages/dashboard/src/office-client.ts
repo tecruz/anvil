@@ -2038,7 +2038,12 @@ interface OfficeClientImage {
 
 declare const document: OfficeClientDocument
 declare const Image: new () => OfficeClientImage
-declare const matchMedia: ((query: string) => { matches: boolean }) | undefined
+declare const matchMedia:
+  | ((query: string) => {
+      matches: boolean
+      addEventListener?: (type: string, listener: (event: { matches: boolean }) => void) => void
+    })
+  | undefined
 declare const navigator: {
   userAgent?: string
   platform?: string
@@ -2501,11 +2506,23 @@ function startOfficeClient(): void {
     return null
   }
 
+  // The status line lives inside the preview popover, so opening the preview (which also
+  // writes "Preview ready") never grows the hand-off panel. Rebuilding the preview keeps
+  // that status node: only the other children are dropped.
+  function resetHandoffPreviewArea(area: OfficeClientElement): void {
+    const status = document.getElementById('office-handoff-status')
+    if (status === null) {
+      area.replaceChildren()
+      return
+    }
+    area.replaceChildren(status)
+  }
+
   function clearHandoffPreview(): void {
     state.handoffPreview = null
     const area = document.getElementById('office-handoff-preview-area')
     if (area !== null) {
-      area.replaceChildren()
+      resetHandoffPreviewArea(area)
       area.hidden = true
     }
     const copy = document.getElementById('office-handoff-copy')
@@ -2563,7 +2580,7 @@ function startOfficeClient(): void {
   function renderHandoffPreview(preview: OfficeHandoffPreview): void {
     const area = document.getElementById('office-handoff-preview-area')
     if (area === null) return
-    area.replaceChildren()
+    resetHandoffPreviewArea(area)
     area.hidden = false
     area.appendChild(make('h3', 'office-handoff-preview-heading', 'Preview'))
     for (const line of preview.lines) area.appendChild(make('p', 'office-handoff-preview-line', line))
@@ -2774,14 +2791,51 @@ function startOfficeClient(): void {
   clearHandoffPreview()
   populateHandoffClaims()
   updateHandoffEligibility()
-  // The HTML default is open, so no-JS keeps every control visible; the script
-  // collapses the two forms once on a narrow viewport. matchMedia is absent in
-  // the fake DOMs, where this is a no-op.
-  if (typeof matchMedia === 'function' && matchMedia('(max-width: 63.99rem)').matches) {
-    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
-      const node = document.getElementById(id)
-      if (node !== null) node.open = false
-    }
+  // The HTML default is open, so no-JS keeps every control visible. A narrow viewport
+  // collapses the two forms once, but a form the script closed re-opens when the viewport
+  // widens. Once the user toggles a form, the script never touches it again, and a
+  // refresh never re-collapses anything. matchMedia is absent in the fake DOMs, where
+  // this is a no-op.
+  const COLLAPSE_NARROW = '(max-width: 63.99rem)'
+  const collapseState: Record<string, { userTouched: boolean; scriptClosed: boolean; pending: number }> = {}
+  for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
+    const node = document.getElementById(id)
+    if (node === null) continue
+    const state = { userTouched: false, scriptClosed: false, pending: 0 }
+    collapseState[id] = state
+    node.addEventListener('toggle', () => {
+      if (state.pending > 0) {
+        state.pending -= 1
+        return
+      }
+      state.userTouched = true
+      state.scriptClosed = false
+    })
+  }
+  function setCollapseOpen(id: string, open: boolean): void {
+    const state = collapseState[id]
+    const node = document.getElementById(id)
+    if (state === undefined || node === null || node.open === open) return
+    state.pending += 1
+    node.open = open
+    state.scriptClosed = !open
+  }
+  const narrow = typeof matchMedia === 'function' ? matchMedia(COLLAPSE_NARROW) : null
+  if (narrow?.matches) {
+    for (const id of Object.keys(collapseState)) setCollapseOpen(id, false)
+  }
+  if (narrow !== null && typeof narrow.addEventListener === 'function') {
+    narrow.addEventListener('change', (event) => {
+      for (const id of Object.keys(collapseState)) {
+        const state = collapseState[id]
+        if (state === undefined) continue
+        if (event.matches) {
+          if (!state.userTouched) setCollapseOpen(id, false)
+        } else if (state.scriptClosed) {
+          setCollapseOpen(id, true)
+        }
+      }
+    })
   }
   probeImage()
   void load(false)
