@@ -1150,6 +1150,44 @@ describe('the dashboard page', () => {
     }
   })
 
+  test('Shift+Arrow, Shift+Home and Shift+End move focus and selection exactly like the unshifted keys', () => {
+    const views = ['task', 'repository', 'context', 'work']
+    const { document, tabs, nodes } = tabHarness(views)
+    const context = createContext({ document, console })
+    runInContext(JS.replace('load(false);', ''), context)
+    runInContext('__state = state', context)
+    const stateRef = (context as Record<string, unknown>).__state as { view: string; snapshot: unknown }
+    assert.equal(stateRef.snapshot, null, 'keys are pressed before any snapshot arrives')
+
+    // The handler guards only Alt, Ctrl and Meta (assets.ts tabKeydown), so Shift keeps the
+    // automatic-activation behaviour: the key comparison still sees the unshifted key value.
+    assert.ok(pressKey(tabs, 'task', 'ArrowRight', { shiftKey: true }))
+    assert.equal(stateRef.view, 'repository')
+    assertTabState(tabs, nodes, views, 'repository', 'repository')
+
+    assert.ok(
+      pressKey(tabs, 'work', 'ArrowRight', { shiftKey: true }),
+      'Shift+ArrowRight wraps from the last tab to the first',
+    )
+    assert.equal(stateRef.view, 'task')
+    assertTabState(tabs, nodes, views, 'task', 'task')
+
+    assert.ok(
+      pressKey(tabs, 'task', 'ArrowLeft', { shiftKey: true }),
+      'Shift+ArrowLeft wraps from the first tab to the last',
+    )
+    assert.equal(stateRef.view, 'work')
+    assertTabState(tabs, nodes, views, 'work', 'work')
+
+    assert.ok(pressKey(tabs, 'context', 'Home', { shiftKey: true }))
+    assert.equal(stateRef.view, 'task')
+    assertTabState(tabs, nodes, views, 'task', 'task')
+
+    assert.ok(pressKey(tabs, 'repository', 'End', { shiftKey: true }))
+    assert.equal(stateRef.view, 'work')
+    assertTabState(tabs, nodes, views, 'work', 'work')
+  })
+
   test('clicking a tab selects it, syncs aria and the panels, and leaves focus alone', () => {
     const views = ['task', 'repository', 'context', 'work']
     const { document, tabs, nodes } = tabHarness(views)
@@ -1815,6 +1853,109 @@ describe('the dashboard page', () => {
     assert.equal(scope.children.length, 1)
     assert.equal(scope.children[0]?.tag, '#text')
     assert.equal(scope.children[0]?.textContent, deep)
+  })
+
+  test('render fits the header on every paint, not only on resize', () => {
+    const header = new FakeElement('header')
+    const scope = new FakeElement('span')
+    const views = ['task', 'repository', 'context', 'work']
+    const nodes = new Map<string, FakeElement>(
+      [
+        ...views,
+        'refresh',
+        'task-submit',
+        'task-text',
+        'task-error',
+        'task-suggestions',
+        'task-brief',
+        'task-map',
+        'snapshot-error',
+        'refresh-error',
+        'stamp',
+        'notes',
+      ].map((id) => [`#${id}`, new FakeElement('section')]),
+    )
+    nodes.set('#scope', scope)
+    const fakeDocument = {
+      createElement: (tag: string) => new FakeElement(tag),
+      createTextNode: (text: string) => {
+        const node = new FakeElement('#text')
+        node.textContent = text
+        return node
+      },
+      querySelector: (selector: string) => (selector === 'header' ? header : nodes.get(selector)),
+      querySelectorAll: () => [],
+    }
+    const context = createContext({ document: fakeDocument, console })
+    runInContext(JS.replace('load(false);', ''), context)
+    runInContext('__state = state', context)
+    const stateRef = (context as Record<string, unknown>).__state as { snapshot: unknown }
+
+    // Geometry is a function of what has been applied, as in the fitScope test above: plain
+    // is the current path's unwrapped width, and wrapping or breaking the path changes the
+    // width the next measurement sees.
+    const wrapped = 500
+    const broken = 330
+    let plain = 735
+    Object.defineProperty(header, 'clientWidth', { get: () => 390 })
+    Object.defineProperty(header, 'scrollWidth', {
+      get: () => {
+        if (!header.classList.contains('header-wrap')) return plain
+        return scope.querySelector('wbr') ? broken : wrapped
+      },
+    })
+    const wbrs = (): FakeElement[] => scope.children.filter((node) => node.tag === 'wbr')
+    const text = (): string =>
+      scope.children
+        .filter((node) => node.tag !== 'wbr')
+        .map((node) => node.textContent)
+        .join('')
+
+    const source = <T>(data: T) => ({ ok: true, data, error: null, fetchedAt: 'now', command: 'anvil fake' })
+    const deep = '/home/verylongusername/development/clients/acme-corporation/monorepo-platform-services'
+    const snapshotWithRoot = (root: string) => ({
+      schemaVersion: 1 as const,
+      fetchedAt: 'now',
+      repository: {
+        doctor: source({}),
+        ready: source({ root }),
+        plan: source({ suggestions: [] }),
+        profile: source({ files: [], modules: [] }),
+      },
+      context: { brief: source({}), staged: source({}) },
+      work: { crew: source({ crew: [] }) },
+      verification: {
+        status: 'unavailable' as const,
+        reason: 'unavailable',
+        currentRevision: null,
+        incompleteCount: 0,
+        evidence: [],
+      },
+      notes: [],
+    })
+
+    // The snapshot alone paints nothing: only render applies the fit.
+    stateRef.snapshot = snapshotWithRoot(deep)
+    assert.equal(header.className, '')
+    assert.equal(scope.textContent, '')
+    assert.equal(scope.children.length, 0)
+
+    runInContext('render()', context)
+    assert.match(nodes.get('#stamp')?.textContent ?? '', /snapshot/, 'the full render ran')
+    assert.equal(scope.textContent, deep, 'render puts the repository root into #scope')
+    assert.equal(header.className, 'header-wrap', 'render applies stage 1; no resize ever happened')
+    assert.equal(wbrs().length, 6, 'render applies stage 2: one wbr per separator')
+    assert.equal(scope.children[scope.children.length - 1]?.tag, '#text', 'no trailing break opportunity')
+    assert.equal(text(), deep, 'the full path stays in the DOM')
+
+    // A shorter path on a later render reverses both stages, again without any resize.
+    plain = 260
+    stateRef.snapshot = snapshotWithRoot('/repo')
+    runInContext('render()', context)
+    assert.equal(header.className, '')
+    assert.equal(scope.children.length, 1)
+    assert.equal(scope.children[0]?.tag, '#text')
+    assert.equal(scope.children[0]?.textContent, '/repo')
   })
 
   test('the header fit is script-only: wbr between separators, no inline style, a guarded resize hook', () => {
