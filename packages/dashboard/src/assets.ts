@@ -32,7 +32,7 @@ export const HTML = `<!doctype html>
   <p id="notes" class="notes"></p>
   <p id="refresh-error" class="error" hidden></p>
   <div id="snapshot-error" hidden></div>
-  <section id="task" role="tabpanel" aria-labelledby="tab-task" tabindex="0">
+  <section id="task" role="tabpanel" aria-labelledby="tab-task">
     <div class="card">
       <h2>Start from a task</h2>
       <p class="muted">Paste a ticket or a task description, or start from this repository's own findings. The text stays on this loopback page, is limited to 4,000 characters, and is not stored or sent anywhere else.</p>

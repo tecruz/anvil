@@ -141,7 +141,9 @@ describe('Dashboard tabs', () => {
       )
     }
     assert.doesNotMatch(HTML, /class="tab active"/)
-    assert.match(HTML, /<section id="task" role="tabpanel" aria-labelledby="tab-task" tabindex="0">/)
+    // The Task panel always holds its form, so it needs no extra stop; the other panels vary by
+    // snapshot and may hold nothing focusable, so each is a tab stop (APG).
+    assert.match(HTML, /<section id="task" role="tabpanel" aria-labelledby="tab-task">/)
     for (const view of ['repository', 'context', 'work']) {
       assert.match(
         HTML,

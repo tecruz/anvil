@@ -391,7 +391,7 @@ describe('the dashboard through the real CLI', () => {
           html,
           /id="tab-task" role="tab" aria-controls="task" aria-selected="true" tabindex="0" data-view="task" type="button">Task brief</,
         )
-        assert.match(html, /<section id="task" role="tabpanel" aria-labelledby="tab-task" tabindex="0">/)
+        assert.match(html, /<section id="task" role="tabpanel" aria-labelledby="tab-task">/)
         assert.match(html, /id="task-text"/)
         assert.match(html, /id="task-submit"/)
         assert.match(html, /id="task-suggestions"/)
