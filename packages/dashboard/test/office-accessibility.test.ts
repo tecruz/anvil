@@ -288,15 +288,35 @@ describe('Office floor highlight contrast', () => {
 
     const walkway = /background-color:\s*(#[0-9a-f]{6})/i.exec(cssRule('.office-walkway'))
     assert.ok(walkway, 'the walkway must declare its stone colour in CSS')
-    surfaces.push({ label: 'walkway', colour: rgb(walkway[1] ?? '#000000') })
+    const cssSurfaces: Array<{ label: string; colour: Rgb }> = [
+      { label: 'walkway', colour: rgb(walkway[1] ?? '#000000') },
+    ]
     for (const colour of gradientColours('.office-walkway::before')) {
-      surfaces.push({ label: `walkway inset ${colour}`, colour: rgb(colour) })
+      cssSurfaces.push({ label: `walkway inset ${colour}`, colour: rgb(colour) })
     }
     for (const colour of gradientColours('.office-floor-viewport')) {
-      surfaces.push({ label: `floor viewport ${colour}`, colour: rgb(colour) })
+      cssSurfaces.push({ label: `floor viewport ${colour}`, colour: rgb(colour) })
     }
-    surfaces.push({ label: 'light page background', colour: rgb(OFFICE_PALETTE.background) })
-    surfaces.push({ label: 'dark page background', colour: rgb(OFFICE_PALETTE_DARK.background) })
+    cssSurfaces.push({ label: 'light page background', colour: rgb(OFFICE_PALETTE.background) })
+    cssSurfaces.push({ label: 'dark page background', colour: rgb(OFFICE_PALETTE_DARK.background) })
+    surfaces.push(...cssSurfaces)
+
+    // The ring sits outline-offset 3px outside the highlighted sprite, so it can also cross
+    // seams between a floor tile and the CSS walkway, viewport or page background. Blend
+    // every floor colour with each of those surfaces in 19 steps as well.
+    for (const floorColour of floorColours) {
+      for (const cssSurface of cssSurfaces) {
+        for (let step = 1; step < 18; step++) {
+          const t = step / 18
+          const colour: Rgb = [
+            Math.round(floorColour[0] + (cssSurface.colour[0] - floorColour[0]) * t),
+            Math.round(floorColour[1] + (cssSurface.colour[1] - floorColour[1]) * t),
+            Math.round(floorColour[2] + (cssSurface.colour[2] - floorColour[2]) * t),
+          ]
+          surfaces.push({ label: `floor/${cssSurface.label} seam ${hexLabel(colour)}`, colour })
+        }
+      }
+    }
 
     for (const theme of [
       { name: 'light', bands: OFFICE_FLOOR_HIGHLIGHT.light },

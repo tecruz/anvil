@@ -2794,20 +2794,24 @@ function startOfficeClient(): void {
   // The HTML default is open, so no-JS keeps every control visible. A narrow viewport
   // collapses the two forms once, but a form the script closed re-opens when the viewport
   // widens. Once the user toggles a form, the script never touches it again, and a
-  // refresh never re-collapses anything. matchMedia is absent in the fake DOMs, where
+  // snapshot refresh never re-collapses anything. matchMedia is absent in the fake DOMs, where
   // this is a no-op.
   const COLLAPSE_NARROW = '(max-width: 63.99rem)'
-  const collapseState: Record<string, { userTouched: boolean; scriptClosed: boolean; pending: number }> = {}
+  const collapseState: Record<string, { userTouched: boolean; scriptClosed: boolean; scriptOpen: boolean | null }> = {}
   for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
     const node = document.getElementById(id)
     if (node === null) continue
-    const state = { userTouched: false, scriptClosed: false, pending: 0 }
+    const state = { userTouched: false, scriptClosed: false, scriptOpen: null as boolean | null }
     collapseState[id] = state
     node.addEventListener('toggle', () => {
-      if (state.pending > 0) {
-        state.pending -= 1
+      // Browsers coalesce details toggle events queued in the same task, so the guard matches states
+      // instead of counting events: a toggle whose resulting open state is the one the
+      // script last set is the script's; any other resulting state is the user's.
+      if (state.scriptOpen !== null && node.open === state.scriptOpen) {
+        state.scriptOpen = null
         return
       }
+      state.scriptOpen = null
       state.userTouched = true
       state.scriptClosed = false
     })
@@ -2816,7 +2820,7 @@ function startOfficeClient(): void {
     const state = collapseState[id]
     const node = document.getElementById(id)
     if (state === undefined || node === null || node.open === open) return
-    state.pending += 1
+    state.scriptOpen = open
     node.open = open
     state.scriptClosed = !open
   }
