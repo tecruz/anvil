@@ -937,6 +937,17 @@ describe('the dashboard page', () => {
     children: FakeElement[] = []
     textContent = ''
     className = ''
+    classList = {
+      add: (name: string): void => {
+        const names = this.className ? this.className.split(/\s+/) : []
+        if (!names.includes(name)) this.className = [...names, name].join(' ')
+      },
+      remove: (name: string): void => {
+        const names = this.className ? this.className.split(/\s+/) : []
+        this.className = names.filter((n) => n !== name).join(' ')
+      },
+      contains: (name: string): boolean => (this.className ? this.className.split(/\s+/).includes(name) : false),
+    }
     dataset: Record<string, string> = {}
     attributes: Record<string, string> = {}
     hidden = false
@@ -974,6 +985,16 @@ describe('the dashboard page', () => {
       }
       visit(this)
       return found
+    }
+
+    /** Tag-name lookup, enough for fitScope's querySelector('wbr'). */
+    querySelector(selector: string): FakeElement | null {
+      for (const child of this.children) {
+        if (child.tag === selector) return child
+        const nested = child.querySelector(selector)
+        if (nested) return nested
+      }
+      return null
     }
 
     addEventListener(type: string, callback: (event?: KeyEvent) => void): void {
@@ -1644,6 +1665,166 @@ describe('the dashboard page', () => {
       'no table sits directly on the panel: the wrapper, not the page, is the scroller',
     )
     assert.equal(tables[0]?.children[0]?.children.length, 7, 'the seven columns are unchanged')
+  })
+
+  test('renderTaskMap wraps the list view table in the same labelled scroll region as Work', () => {
+    const target = new FakeElement('div')
+    const fakeDocument = {
+      createElement: (tag: string) => new FakeElement(tag),
+      querySelector: () => new FakeElement('button'),
+      querySelectorAll: () => [],
+    }
+    const longPath = `/workspace/${'a'.repeat(120)}/deeply/nested/evidence.ts`
+    const brief = {
+      title: 'Task',
+      map: {
+        schemaVersion: 1,
+        focus: 'Task',
+        nodes: [
+          {
+            id: 'file:a',
+            label: longPath,
+            kind: 'file',
+            reason: 'matched',
+            evidence: `anvil profile --json: files[${longPath}]`,
+          },
+        ],
+        edges: [],
+        hasUnknown: false,
+      },
+    }
+    const context = createContext({ document: fakeDocument })
+    ;(context as Record<string, unknown>).__target = target
+    ;(context as Record<string, unknown>).__brief = brief
+    runInContext(JS.replace('load(false);', ''), context)
+    runInContext("state.mapView = 'list'; renderTaskMap(__target, __brief)", context)
+
+    const wrappers: FakeElement[] = []
+    const tables: FakeElement[] = []
+    const visit = (node: FakeElement): void => {
+      if (node.tag === 'div' && node.className === 'table-scroll') wrappers.push(node)
+      if (node.tag === 'table') tables.push(node)
+      for (const child of node.children) visit(child)
+    }
+    visit(target)
+    assert.equal(wrappers.length, 1, 'the list table is wrapped exactly once')
+    const wrapper = wrappers[0]
+    assert.ok(wrapper)
+    assert.equal(wrapper.getAttribute('role'), 'region')
+    assert.match(wrapper.getAttribute('aria-label') ?? '', /[Tt]ask map/)
+    assert.equal(wrapper.getAttribute('tabindex'), '0')
+    assert.equal(tables.length, 1, 'exactly one table is rendered')
+    assert.equal(wrapper.children[0], tables[0], 'the table lives inside the wrapper')
+    assert.equal(tables[0]?.children[0]?.children.length, 4, 'the four columns are unchanged')
+
+    // The default map view renders no table, so nothing there is wrapped.
+    const mapTarget = new FakeElement('div')
+    ;(context as Record<string, unknown>).__mapTarget = mapTarget
+    runInContext("state.mapView = 'map'; renderTaskMap(__mapTarget, __brief)", context)
+    const mapVisit = (node: FakeElement): void => {
+      assert.notEqual(node.tag, 'table', 'the map view renders no table')
+      for (const child of node.children) mapVisit(child)
+    }
+    mapVisit(mapTarget)
+  })
+
+  test('the header wraps a long repository path only when it overflows, breaking at separators', () => {
+    const header = new FakeElement('header')
+    const scope = new FakeElement('span')
+    const nodes = new Map<string, FakeElement>([
+      ['#scope', scope],
+      ['#refresh', new FakeElement('button')],
+      ['#task-submit', new FakeElement('button')],
+    ])
+    const fakeDocument = {
+      createElement: (tag: string) => new FakeElement(tag),
+      createTextNode: (text: string) => {
+        const node = new FakeElement('#text')
+        node.textContent = text
+        return node
+      },
+      querySelector: (selector: string) => (selector === 'header' ? header : nodes.get(selector)),
+      querySelectorAll: () => [],
+    }
+    const context = createContext({ document: fakeDocument })
+    runInContext(JS.replace('load(false);', ''), context)
+
+    // Geometry is a function of what fitScope has applied, not fixed numbers: wrapping
+    // the header and breaking the path each change the width the next measurement sees.
+    let viewport = 390
+    let plain = 320
+    let wrapped = 320
+    let broken = 320
+    Object.defineProperty(header, 'clientWidth', { get: () => viewport })
+    Object.defineProperty(header, 'scrollWidth', {
+      get: () => {
+        if (!header.classList.contains('header-wrap')) return plain
+        return scope.querySelector('wbr') ? broken : wrapped
+      },
+    })
+    const wbrs = (): FakeElement[] => scope.children.filter((node) => node.tag === 'wbr')
+    const text = (): string =>
+      scope.children
+        .filter((node) => node.tag !== 'wbr')
+        .map((node) => node.textContent)
+        .join('')
+
+    // A short path that fits: nothing changes (today's single-line header at every width).
+    scope.textContent = '/repo'
+    runInContext('fitScope()', context)
+    assert.equal(header.className, '')
+    assert.equal(scope.children.length, 0)
+
+    // One line's worth of overflow: wrap the header, do not break the path.
+    scope.textContent = '/workspace/anvil-work-overflow'
+    plain = 461
+    wrapped = 360
+    broken = 300
+    runInContext('fitScope()', context)
+    assert.equal(header.className, 'header-wrap')
+    assert.equal(wbrs().length, 0, 'no wbr while wrapping the header is enough')
+
+    // A path wider than a whole line: one wbr between each pair of parts, full text kept.
+    const deep = '/home/verylongusername/development/clients/acme-corporation/monorepo-platform-services'
+    scope.textContent = deep
+    plain = 735
+    wrapped = 500
+    broken = 330
+    runInContext('fitScope()', context)
+    assert.equal(header.className, 'header-wrap')
+    assert.equal(wbrs().length, 6)
+    assert.equal(scope.children[scope.children.length - 1]?.tag, '#text', 'no trailing break opportunity')
+    assert.equal(text(), deep, 'the full path stays in the DOM')
+
+    // Windows separators break too: the emitted JS compares against one backslash.
+    const windows = 'C:\\Users\\someone\\Documents\\projects\\anvil'
+    scope.textContent = windows
+    plain = 400
+    wrapped = 395
+    broken = 300
+    runInContext('fitScope()', context)
+    assert.equal(wbrs().length, 5)
+    assert.equal(text(), windows)
+
+    // Widening the viewport reverses both stages.
+    scope.textContent = deep
+    viewport = 1440
+    plain = 735
+    runInContext('fitScope()', context)
+    assert.equal(header.className, '')
+    assert.equal(scope.children.length, 1)
+    assert.equal(scope.children[0]?.tag, '#text')
+    assert.equal(scope.children[0]?.textContent, deep)
+  })
+
+  test('the header fit is script-only: wbr between separators, no inline style, a guarded resize hook', () => {
+    assert.match(JS, /createElement\('wbr'\)/)
+    assert.match(JS, /if \(i < parts\.length - 1\) scope\.appendChild\(document\.createElement\('wbr'\)\);/)
+    // The template literal must emit a comparison with the one-character backslash string.
+    assert.match(JS, /path\[i\] === '\/' \|\| path\[i\] === '\\\\'/)
+    assert.doesNotMatch(JS, /\.style\s*=/)
+    assert.doesNotMatch(JS, /overflow-wrap/)
+    assert.match(JS, /typeof window !== 'undefined' && typeof window\.addEventListener === 'function'/)
   })
 
   test('status badges are matched exactly, not by substring', () => {

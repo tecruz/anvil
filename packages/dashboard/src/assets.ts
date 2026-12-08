@@ -153,6 +153,12 @@ li { margin: 0.2rem 0; }
 @media (max-width: 22.99rem) {
   header { flex-wrap: wrap; }
 }
+/* A repository path longer than the viewport used to widen the whole page (461px at a
+   390px viewport). Always-on fixes were wrong: unconditional flex-wrap re-flowed even a
+   short path's header, and overflow-wrap broke a path into one-character slivers (#148).
+   The script measures and applies this class only when the plain header really overflows,
+   then breaks the path after separators (see fitScope in app.js). */
+header.header-wrap { flex-wrap: wrap; }
 `
 
 export const JS = `const state = { view: 'task', snapshot: null, snapshotGeneration: 0, loading: false, brief: null, taskError: null, taskPending: false, mapView: 'map', mapSearch: '', mapSelection: null, actionResult: null, refreshError: null };
@@ -385,6 +391,19 @@ function worktreeState(person) {
   return person.state === undefined || person.state === null ? '-' : String(person.state);
 }
 
+/** A table wider than a phone viewport scrolls inside this labelled, focusable region
+ *  (WCAG 2.1.1) instead of widening the page. Chrome 127+ focuses scroll containers on
+ *  its own; Firefox and Safari do not, and the tab stop on the panel cannot scroll
+ *  this descendant, so the region is its own tab stop. */
+function tableScroller(table, label) {
+  const scroller = make('div', 'table-scroll');
+  scroller.setAttribute('role', 'region');
+  scroller.setAttribute('aria-label', label);
+  scroller.setAttribute('tabindex', '0');
+  scroller.appendChild(table);
+  return scroller;
+}
+
 function renderWork(root, snap) {
   const parent = root.querySelector('#work');
   parent.replaceChildren();
@@ -415,17 +434,8 @@ function renderWork(root, snap) {
         }
         table.appendChild(row);
       }
-      // The seven-column table is wider than a phone viewport (581px at its narrowest),
-      // so a block wrapper with overflow-x keeps the scrolling inside the panel instead
-      // of widening the page. The tabindex, role and label make the region reachable by
-      // keyboard (WCAG 2.1.1): Chrome 127+ focuses scroll containers on its own, Firefox
-      // and Safari do not, and the tab stop on #work cannot scroll this descendant.
-      const scroller = make('div', 'table-scroll');
-      scroller.setAttribute('role', 'region');
-      scroller.setAttribute('aria-label', 'Claims and worktrees table');
-      scroller.setAttribute('tabindex', '0');
-      scroller.appendChild(table);
-      parent.appendChild(scroller);
+      // The seven-column table is wider than a phone viewport (581px at its narrowest).
+      parent.appendChild(tableScroller(table, 'Claims and worktrees table'));
     }
   }
   const card = make('div', 'card');
@@ -671,7 +681,9 @@ function renderTaskMap(target, brief, restoreSearchFocus) {
       }
       table.appendChild(row);
     }
-    card.appendChild(table);
+    // Node labels and evidence are unbroken paths (measured: a 1160px-wide table against
+    // a 390px viewport), so the list view gets the same scroll region as the claims table.
+    card.appendChild(tableScroller(table, 'Task map table'));
   } else {
     const grid = make('div', 'mapgrid');
     for (const kind of ['file', 'module', 'check', 'unknown']) {
@@ -923,6 +935,56 @@ function syncTabs() {
   }
 }
 
+/**
+ * Keep the header's repository path from widening the page, without touching the layout
+ * when it already fits. Measured on the header itself (scrollWidth against clientWidth),
+ * never on the page, so unrelated wide content cannot wrap the header. Stage 1 adds
+ * header.header-wrap so the stamp and Refresh move to their own line; stage 2, only if
+ * the path alone is still wider than its line, inserts <wbr> between the parts split at
+ * separators: breaks at path boundaries, never the character-by-character slivers of the
+ * #148 regression. wbr is invisible to text, so the accessible text keeps the whole path.
+ * Every run first restores the plain single-line header, so a wider viewport reverses both
+ * stages. A single segment with no separator longer than the viewport stays an accepted,
+ * documented overflow.
+ */
+function fitScope() {
+  const header = document.querySelector('header');
+  const scope = document.querySelector('#scope');
+  if (!header || !scope || !scope.textContent) return;
+  // The fake-DOM test harness exposes no layout: fitting is a browser-only refinement.
+  if (typeof header.scrollWidth !== 'number' || typeof header.clientWidth !== 'number') return;
+  const path = scope.textContent;
+  const overflows = function () { return header.scrollWidth > header.clientWidth; };
+  // Element.children excludes text nodes, so a plain scope looks empty there but a
+  // broken one holds wbr elements. Ask for a wbr explicitly; the class covers stage 1.
+  if (scope.querySelector('wbr') || header.classList.contains('header-wrap')) {
+    scope.replaceChildren(document.createTextNode(path));
+    header.classList.remove('header-wrap');
+  }
+  if (!overflows()) return;
+  header.classList.add('header-wrap');
+  if (!overflows()) return;
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < path.length; i++) {
+    if (path[i] === '/' || path[i] === '\\\\') {
+      parts.push(path.slice(start, i + 1));
+      start = i + 1;
+    }
+  }
+  parts.push(path.slice(start));
+  scope.replaceChildren();
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i]) scope.appendChild(document.createTextNode(parts[i]));
+    // Only between parts: a trailing wbr would offer a break after the path's end.
+    if (i < parts.length - 1) scope.appendChild(document.createElement('wbr'));
+  }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('resize', fitScope);
+}
+
 function render() {
   renderRefreshError();
   const snap = state.snapshot;
@@ -936,6 +998,7 @@ function render() {
   root.querySelector('#stamp').textContent = 'snapshot ' + snap.fetchedAt;
   const ready = snap.repository.ready;
   if (ready && ready.ok && ready.data && ready.data.root) root.querySelector('#scope').textContent = ready.data.root;
+  fitScope();
   root.querySelector('#notes').textContent = snap.notes.join(' ');
   renderTask(root, snap);
   renderRepository(root, snap);
