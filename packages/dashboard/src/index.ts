@@ -18,6 +18,7 @@ export {
 export { CSS, HTML, JS } from './assets.ts'
 export {
   OFFICE_CSS,
+  OFFICE_FLOOR_HIGHLIGHT,
   OFFICE_HTML,
   OFFICE_HTML_TEMPLATE,
   OFFICE_JS,

@@ -212,7 +212,6 @@ class OfficeDomElement {
   textContent = ''
   className = ''
   hidden = false
-  open = true
   disabled = false
   scrollTop = 0
   scrollLeft = 0
@@ -221,11 +220,22 @@ class OfficeDomElement {
   scrollCalls: Array<{ block?: string; inline?: string; behavior?: string }> = []
   readonly tag: string
   private identifier = ''
+  private openState = true
   private readonly register: (id: string, element: OfficeDomElement) => void
 
   constructor(tag: string, register: (id: string, element: OfficeDomElement) => void) {
     this.tag = tag
     this.register = register
+  }
+
+  get open(): boolean {
+    return this.openState
+  }
+
+  set open(value: boolean) {
+    if (value === this.openState) return
+    this.openState = value
+    for (const listener of this.listeners.toggle ?? []) listener()
   }
 
   get id(): string {
@@ -309,6 +319,7 @@ interface OfficeDom {
   document: { createElement(tag: string): OfficeDomElement; getElementById(id: string): OfficeDomElement | null }
   registry: Map<string, OfficeDomElement>
   links: Array<{ href: string; text: string }>
+  narrowListeners: Array<(event: { matches: boolean }) => void>
 }
 
 function createOfficeDom(): OfficeDom {
@@ -355,7 +366,7 @@ function createOfficeDom(): OfficeDom {
     return { href, text }
   })
 
-  return { document, registry, links }
+  return { document, registry, links, narrowListeners: [] }
 }
 
 function collect(element: OfficeDomElement): OfficeDomElement[] {
@@ -374,6 +385,11 @@ function withClass(root: OfficeDomElement, className: string): OfficeDomElement[
 
 function fire(element: OfficeDomElement, type: 'focus' | 'blur'): void {
   for (const listener of element.listeners[type] ?? []) listener()
+}
+
+function fireNarrow(dom: OfficeDom, matches: boolean): void {
+  assert.ok(dom.narrowListeners.length > 0, 'the client must subscribe to the narrow-width change')
+  for (const listener of dom.narrowListeners) listener({ matches })
 }
 
 function floorPlane(dom: OfficeDom): OfficeDomElement {
@@ -426,6 +442,9 @@ async function renderOfficeClient(options: {
       : {
           matchMedia: (query: string) => ({
             matches: query === '(max-width: 63.99rem)' ? options.narrow : false,
+            addEventListener: (type: string, listener: (event: { matches: boolean }) => void): void => {
+              if (query === '(max-width: 63.99rem)' && type === 'change') dom.narrowListeners.push(listener)
+            },
           }),
         }),
     fetch: async (input: string): Promise<{ ok: boolean; status: number; json(): Promise<unknown> }> => {
@@ -1722,6 +1741,52 @@ describe('Office narrow-width collapse and skip link', () => {
       assert.ok(element, `${id} must exist`)
       assert.equal(element.open, true, `${id} must stay open on a wide viewport`)
     }
+  })
+
+  test('a form the script closed re-opens when the viewport widens and closes again while untouched', async () => {
+    const dom = await renderOfficeClient({ imageOk: true, narrow: true })
+    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
+      assert.equal(dom.registry.get(id)?.open, false, `${id} must start collapsed on a narrow viewport`)
+    }
+
+    fireNarrow(dom, false)
+    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
+      assert.equal(dom.registry.get(id)?.open, true, `${id} must re-open after the viewport widens`)
+    }
+
+    fireNarrow(dom, true)
+    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
+      assert.equal(dom.registry.get(id)?.open, false, `${id} must collapse again while the user is untouched`)
+    }
+  })
+
+  test('a user toggle wins over later width changes in both directions', async () => {
+    const dom = await renderOfficeClient({ imageOk: true, narrow: true })
+    const questions = dom.registry.get('office-questions-collapse')
+    const handoff = dom.registry.get('office-handoff-collapse')
+    assert.ok(questions && handoff)
+    assert.equal(questions.open, false)
+    assert.equal(handoff.open, false)
+
+    // The user opens only the questions form; the hand-off form stays script-closed.
+    questions.open = true
+    fireNarrow(dom, false)
+    assert.equal(questions.open, true, 'a user-opened form stays open after a widen')
+    assert.equal(handoff.open, true, 'an untouched script-closed form still re-opens on a widen')
+
+    fireNarrow(dom, true)
+    assert.equal(questions.open, true, 'a user-opened form stays open after a narrow')
+    assert.equal(handoff.open, false, 'an untouched form collapses again on a narrow')
+
+    // The user closes the questions form on the narrow viewport; widening must not reopen it.
+    questions.open = false
+    fireNarrow(dom, false)
+    assert.equal(questions.open, false, 'a user-closed form stays closed after a widen')
+    assert.equal(handoff.open, true, 'the untouched form still follows the widen')
+
+    fireNarrow(dom, true)
+    assert.equal(questions.open, false, 'a user-closed form stays closed after a narrow')
+    assert.equal(handoff.open, false, 'the untouched form still follows the narrow')
   })
 
   test('the skip link is shown only while the floor exists', async () => {

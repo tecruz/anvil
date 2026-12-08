@@ -5,13 +5,22 @@
 
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { inflateSync } from 'node:zlib'
 import {
   buildOfficeViewModel,
+  bundledOfficeAtlas,
+  OFFICE_ATLAS_CELL_SIZE,
+  OFFICE_ATLAS_SLOTS,
+  OFFICE_ATLAS_TILE_HEIGHT,
+  OFFICE_ATLAS_TILE_WIDTH,
   OFFICE_CLIENT_SCRIPT,
   OFFICE_CSS,
+  OFFICE_FLOOR_HIGHLIGHT,
   OFFICE_HTML,
   OFFICE_PALETTE,
   OFFICE_PALETTE_DARK,
+  OFFICE_ROOM_FLOOR_SLOTS,
+  OFFICE_ROOM_KEYS,
   OFFICE_ROOM_LABELS,
   OFFICE_SLOT_NAMES,
   type OfficeSnapshot,
@@ -23,14 +32,20 @@ function channel(value: number): number {
   return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4
 }
 
+type Rgb = readonly [number, number, number]
+
+function rgbLuminance(rgb: Rgb): number {
+  return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2])
+}
+
 function luminance(hex: string): number {
   const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex)
   assert.ok(match, `expected a six-digit hex colour, got ${hex}`)
-  return (
-    0.2126 * channel(Number.parseInt(match[1] ?? '00', 16)) +
-    0.7152 * channel(Number.parseInt(match[2] ?? '00', 16)) +
-    0.0722 * channel(Number.parseInt(match[3] ?? '00', 16))
-  )
+  return rgbLuminance([
+    Number.parseInt(match[1] ?? '00', 16),
+    Number.parseInt(match[2] ?? '00', 16),
+    Number.parseInt(match[3] ?? '00', 16),
+  ])
 }
 
 function contrast(left: string, right: string): number {
@@ -39,6 +54,69 @@ function contrast(left: string, right: string): number {
   const brighter = Math.max(a, b)
   const darker = Math.min(a, b)
   return (brighter + 0.05) / (darker + 0.05)
+}
+
+function contrastRgb(left: Rgb, right: Rgb): number {
+  const a = rgbLuminance(left)
+  const b = rgbLuminance(right)
+  const brighter = Math.max(a, b)
+  const darker = Math.min(a, b)
+  return (brighter + 0.05) / (darker + 0.05)
+}
+
+function rgb(hex: string): Rgb {
+  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex)
+  assert.ok(match, `expected a six-digit hex colour, got ${hex}`)
+  return [
+    Number.parseInt(match[1] ?? '00', 16),
+    Number.parseInt(match[2] ?? '00', 16),
+    Number.parseInt(match[3] ?? '00', 16),
+  ]
+}
+
+/** Decode the shipped RGBA atlas; its generator writes filter type 0 on every row. */
+function decodeOfficeAtlas(bytes: Buffer): { width: number; height: number; pixels: Buffer } {
+  assert.ok(bytes.length > 8, 'the bundled atlas must not be empty')
+  let offset = 8
+  let header: Buffer | null = null
+  const idat: Buffer[] = []
+  while (offset < bytes.length) {
+    const length = bytes.readUInt32BE(offset)
+    const type = bytes.toString('ascii', offset + 4, offset + 8)
+    const data = bytes.subarray(offset + 8, offset + 8 + length)
+    if (type === 'IHDR') header = Buffer.from(data)
+    if (type === 'IDAT') idat.push(Buffer.from(data))
+    offset += 12 + length
+  }
+  assert.ok(header, 'the atlas must have an IHDR chunk')
+  assert.ok(idat.length > 0, 'the atlas must have IDAT data')
+  assert.equal(header[8], 8, 'the atlas must be 8 bits per channel')
+  assert.equal(header[9], 6, 'the atlas must be truecolour with alpha')
+  assert.equal(header[12], 0, 'the atlas must not be interlaced')
+  const width = header.readUInt32BE(0)
+  const height = header.readUInt32BE(4)
+  const rowBytes = width * 4
+  const filtered = inflateSync(Buffer.concat(idat))
+  const pixels = Buffer.alloc(rowBytes * height)
+  for (let y = 0; y < height; y++) {
+    const start = y * (rowBytes + 1)
+    assert.equal(filtered[start], 0, 'the shipped atlas rows must use filter type 0')
+    filtered.copy(pixels, y * rowBytes, start + 1, start + 1 + rowBytes)
+  }
+  return { width, height, pixels }
+}
+
+function cssRule(selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(`${escaped}\\s*{([^}]*)}`, 's').exec(OFFICE_CSS)
+  assert.ok(match, `${selector} must have a CSS rule`)
+  return match[1] ?? ''
+}
+
+function gradientColours(selector: string): string[] {
+  const gradient = /linear-gradient\(([^)]*)\)/.exec(cssRule(selector))
+  assert.ok(gradient, `${selector} must define a linear gradient`)
+  return [...(gradient[1] ?? '').matchAll(/#[0-9a-f]{6}/gi)].map((match) => match[0])
 }
 
 const AT = '2026-12-03T10:00:00.000Z'
@@ -115,9 +193,14 @@ describe('Office contrast', () => {
   }
 
   function assertNonTextContrast(palette: Record<keyof typeof OFFICE_PALETTE, string>, name: string): void {
-    for (const key of ['focus', 'border'] as const) {
-      const ratio = contrast(palette[key], palette.panel)
-      assert.ok(ratio >= 3, `${name} ${key} on panel is ${ratio.toFixed(2)}:1, expected at least 3:1`)
+    const pairs: Array<[keyof typeof OFFICE_PALETTE, keyof typeof OFFICE_PALETTE]> = [
+      ['focus', 'panel'],
+      ['border', 'panel'],
+      ['focus', 'background'],
+    ]
+    for (const [foreground, background] of pairs) {
+      const ratio = contrast(palette[foreground], palette[background])
+      assert.ok(ratio >= 3, `${name} ${foreground} on ${background} is ${ratio.toFixed(2)}:1, expected at least 3:1`)
     }
   }
 
@@ -152,6 +235,143 @@ describe('Office contrast', () => {
     // The swatch is decorative and aria-hidden, so its floor crop needs no contrast ratio;
     // the outlined swatch still uses the tested 3:1 border colour.
     assert.match(OFFICE_CSS, /\.office-legend-swatch\s*{[^}]*border:\s*1px solid var\(--office-border\)/s)
+  })
+})
+
+describe('Office floor highlight contrast', () => {
+  test('every shipped floor pixel, blended seam and CSS surface keeps one band at 3:1 in both themes', () => {
+    const { width, pixels } = decodeOfficeAtlas(bundledOfficeAtlas())
+    const floor = new Map<string, Rgb>()
+    for (const room of OFFICE_ROOM_KEYS) {
+      const slot = OFFICE_ATLAS_SLOTS[OFFICE_ROOM_FLOOR_SLOTS[room]]
+      assert.ok(slot, `${room} must have a floor atlas slot`)
+      const startY =
+        slot.row * OFFICE_ATLAS_CELL_SIZE + Math.round((OFFICE_ATLAS_CELL_SIZE - OFFICE_ATLAS_TILE_HEIGHT) / 2)
+      for (let y = startY; y < startY + OFFICE_ATLAS_TILE_HEIGHT; y++) {
+        for (
+          let x = slot.col * OFFICE_ATLAS_CELL_SIZE;
+          x < slot.col * OFFICE_ATLAS_CELL_SIZE + OFFICE_ATLAS_TILE_WIDTH;
+          x++
+        ) {
+          const offset = (y * width + x) * 4
+          if (pixels[offset + 3] === 0) continue
+          const colour: Rgb = [pixels[offset] ?? 0, pixels[offset + 1] ?? 0, pixels[offset + 2] ?? 0]
+          floor.set(colour.join(','), colour)
+        }
+      }
+    }
+    assert.ok(floor.size >= 12, 'the floor sample must cover every flat room surface')
+
+    const hexLabel = (colour: Rgb): string => `#${colour.map((part) => part.toString(16).padStart(2, '0')).join('')}`
+    const surfaces: Array<{ label: string; colour: Rgb }> = []
+    for (const colour of floor.values()) surfaces.push({ label: `floor ${hexLabel(colour)}`, colour })
+
+    // Antialiasing or a future redraw can put any pair of floor colours next to each
+    // other, so blend every distinct pair in 19 steps rather than trusting flat fills.
+    const floorColours = [...floor.values()]
+    for (let left = 0; left < floorColours.length; left++) {
+      for (let right = left + 1; right < floorColours.length; right++) {
+        const from = floorColours[left]
+        const to = floorColours[right]
+        assert.ok(from && to)
+        for (let step = 0; step <= 18; step++) {
+          const t = step / 18
+          const colour: Rgb = [
+            Math.round(from[0] + (to[0] - from[0]) * t),
+            Math.round(from[1] + (to[1] - from[1]) * t),
+            Math.round(from[2] + (to[2] - from[2]) * t),
+          ]
+          surfaces.push({ label: `floor seam ${hexLabel(colour)}`, colour })
+        }
+      }
+    }
+
+    const walkway = /background-color:\s*(#[0-9a-f]{6})/i.exec(cssRule('.office-walkway'))
+    assert.ok(walkway, 'the walkway must declare its stone colour in CSS')
+    const cssSurfaces: Array<{ label: string; colour: Rgb }> = [
+      { label: 'walkway', colour: rgb(walkway[1] ?? '#000000') },
+    ]
+    for (const colour of gradientColours('.office-walkway::before')) {
+      cssSurfaces.push({ label: `walkway inset ${colour}`, colour: rgb(colour) })
+    }
+    for (const colour of gradientColours('.office-floor-viewport')) {
+      cssSurfaces.push({ label: `floor viewport ${colour}`, colour: rgb(colour) })
+    }
+    cssSurfaces.push({ label: 'light page background', colour: rgb(OFFICE_PALETTE.background) })
+    cssSurfaces.push({ label: 'dark page background', colour: rgb(OFFICE_PALETTE_DARK.background) })
+    surfaces.push(...cssSurfaces)
+
+    // The ring sits outline-offset 3px outside the highlighted sprite, so it can also cross
+    // seams between a floor tile and the CSS walkway, viewport or page background. Blend
+    // every floor colour with each of those surfaces in 19 steps as well.
+    for (const floorColour of floorColours) {
+      for (const cssSurface of cssSurfaces) {
+        for (let step = 1; step < 18; step++) {
+          const t = step / 18
+          const colour: Rgb = [
+            Math.round(floorColour[0] + (cssSurface.colour[0] - floorColour[0]) * t),
+            Math.round(floorColour[1] + (cssSurface.colour[1] - floorColour[1]) * t),
+            Math.round(floorColour[2] + (cssSurface.colour[2] - floorColour[2]) * t),
+          ]
+          surfaces.push({ label: `floor/${cssSurface.label} seam ${hexLabel(colour)}`, colour })
+        }
+      }
+    }
+
+    for (const theme of [
+      { name: 'light', bands: OFFICE_FLOOR_HIGHLIGHT.light },
+      { name: 'dark', bands: OFFICE_FLOOR_HIGHLIGHT.dark },
+    ] as const) {
+      const outline = rgb(theme.bands.outline)
+      const halo = rgb(theme.bands.halo)
+      for (const surface of surfaces) {
+        const ratio = Math.max(contrastRgb(outline, surface.colour), contrastRgb(halo, surface.colour))
+        assert.ok(
+          ratio >= 3,
+          `${theme.name} ${surface.label} is ${ratio.toFixed(2)}:1 against the better band, expected at least 3:1`,
+        )
+      }
+    }
+  })
+
+  test('the measured pair is what the stylesheet draws, with Highlight kept for forced colours', () => {
+    assert.equal(OFFICE_FLOOR_HIGHLIGHT.light.halo, OFFICE_PALETTE.panel)
+    assert.equal(OFFICE_FLOOR_HIGHLIGHT.dark.outline, OFFICE_PALETTE_DARK.focus)
+
+    const base = cssRule('.office-floor-highlight')
+    assert.match(base, new RegExp(`outline:\\s*3px dashed ${OFFICE_FLOOR_HIGHLIGHT.light.outline};`, 'i'))
+    assert.match(base, /outline-offset:\s*3px;/)
+    assert.match(base, new RegExp(`box-shadow:\\s*0 0 0 2px ${OFFICE_FLOOR_HIGHLIGHT.light.halo};`, 'i'))
+
+    const darkStart = OFFICE_CSS.indexOf('@media (prefers-color-scheme: dark)')
+    const forcedStart = OFFICE_CSS.indexOf('@media (forced-colors: active)')
+    assert.ok(darkStart > 0 && forcedStart > darkStart)
+    const darkRules = OFFICE_CSS.slice(darkStart, forcedStart)
+    assert.match(
+      darkRules,
+      new RegExp(`\\.office-floor-highlight\\s*{[^}]*outline-color:\\s*${OFFICE_FLOOR_HIGHLIGHT.dark.outline};`, 's'),
+    )
+    assert.match(
+      darkRules,
+      new RegExp(
+        `\\.office-floor-highlight\\s*{[^}]*box-shadow:\\s*0 0 0 2px ${OFFICE_FLOOR_HIGHLIGHT.dark.halo};`,
+        's',
+      ),
+    )
+
+    const forced = OFFICE_CSS.slice(forcedStart)
+    assert.match(forced, /\.office-floor-highlight\s*{\s*outline-color:\s*Highlight;\s*}/s)
+  })
+})
+
+describe('Office skip-link focus', () => {
+  test('the scene target shows an inset ring that rides the focus token in every theme', () => {
+    assert.match(OFFICE_HTML, /<section id="office-scene"[^>]*tabindex="-1"/)
+    const rule = /#office-scene:focus,\s*#office-scene:focus-visible\s*{([^}]*)}/s.exec(OFFICE_CSS)
+    assert.ok(rule, 'the skip link target must have a focus rule for plain :focus and :focus-visible')
+    assert.match(rule[1] ?? '', /outline:\s*3px solid var\(--office-focus\);/)
+    assert.match(rule[1] ?? '', /outline-offset:\s*-3px;/)
+    assert.match(OFFICE_CSS, /@media\s*\(forced-colors:\s*active\)[\s\S]*--office-focus:\s*Highlight;/)
   })
 })
 
@@ -295,6 +515,48 @@ describe('Office layout', () => {
       [...order].sort((a, b) => a - b),
     )
     assert.ok(Math.min(...order) > 0)
+  })
+
+  test('the hand-off preview is an out-of-flow popover anchored below the panel', () => {
+    const handoff = cssRule('.office-handoff')
+    assert.match(handoff, /position:\s*relative;/)
+    assert.doesNotMatch(handoff, /overflow:\s*(?:hidden|auto|scroll);/, 'no ancestor may clip the popover')
+
+    const preview = cssRule('.office-handoff-preview')
+    assert.match(preview, /position:\s*absolute;/)
+    assert.match(preview, /top:\s*100%;/)
+    assert.match(preview, /left:\s*0;/)
+    assert.match(preview, /right:\s*0;/)
+    assert.match(preview, /z-index:\s*4;/)
+    assert.match(preview, /background:\s*var\(--office-panel\);/)
+    assert.match(preview, /max-height:\s*32rem;/)
+    assert.match(preview, /overflow:\s*auto;/)
+    assert.doesNotMatch(
+      preview,
+      /(?:^|[;\s])(?:min-height|height):/,
+      'the popover must reserve no space in the panel flow',
+    )
+
+    const wideStart = OFFICE_CSS.indexOf('@media (min-width: 64rem)')
+    const previewStart = OFFICE_CSS.indexOf('.office-handoff-preview {')
+    assert.ok(wideStart > 0 && previewStart > 0)
+    assert.ok(previewStart < wideStart, 'the popover must work at 390 as well as 1440')
+
+    // The status line lives inside the preview popover, so "Preview ready" or "Copied" never
+    // grows the panel. The clipboard note stays in normal flow after the preview area.
+    assert.doesNotMatch(cssRule('.office-handoff-status'), /position:/)
+    assert.doesNotMatch(
+      cssRule('.office-handoff-note, .office-handoff-version, .office-handoff-clipboard-note'),
+      /position:/,
+    )
+    const handoffStart = OFFICE_HTML.indexOf('<section id="office-handoff"')
+    const sceneStart = OFFICE_HTML.indexOf('<section id="office-scene"')
+    assert.ok(handoffStart > 0 && sceneStart > handoffStart)
+    const panel = OFFICE_HTML.slice(handoffStart, sceneStart)
+    const previewArea = panel.indexOf('id="office-handoff-preview-area"')
+    const status = panel.indexOf('id="office-handoff-status"')
+    const clipboard = panel.indexOf('class="office-handoff-clipboard-note"')
+    assert.ok(previewArea > 0 && status > previewArea && clipboard > status)
   })
 
   test('a compact density at 64rem tightens rhythm without shrinking body or note text or control padding', () => {

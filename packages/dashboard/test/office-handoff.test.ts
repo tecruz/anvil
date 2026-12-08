@@ -808,7 +808,12 @@ describe('Office hand-off: browser client', () => {
 
     fire(panelElement(harness, 'office-handoff-cancel'), 'click')
     assert.equal(area.hidden, true)
-    assert.equal(area.children.length, 0)
+    // The status line lives inside the preview popover; cancel keeps that node and clears its text.
+    assert.deepEqual(
+      area.children.filter((child) => child.id !== 'office-handoff-status'),
+      [],
+    )
+    assert.equal(panelElement(harness, 'office-handoff-status').textContent, '')
     assert.equal(panelElement(harness, 'office-handoff-copy').disabled, true)
     assert.deepEqual(harness.clipboardCalls, [])
     assert.equal(harness.fetchCalls.length, afterLoad, 'cancel must not fetch')
