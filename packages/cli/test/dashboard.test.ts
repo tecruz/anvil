@@ -387,7 +387,11 @@ describe('the dashboard through the real CLI', () => {
         const page = await fetch(new URL('/', started.url), { headers: { cookie } })
         assert.equal(page.status, 200, await page.clone().text())
         const html = await page.text()
-        assert.match(html, /class="tab active" data-view="task"[^>]*>Task brief</)
+        assert.match(
+          html,
+          /id="tab-task" role="tab" aria-controls="task" aria-selected="true" tabindex="0" data-view="task" type="button">Task brief</,
+        )
+        assert.match(html, /<section id="task" role="tabpanel" aria-labelledby="tab-task" tabindex="0">/)
         assert.match(html, /id="task-text"/)
         assert.match(html, /id="task-submit"/)
         assert.match(html, /id="task-suggestions"/)

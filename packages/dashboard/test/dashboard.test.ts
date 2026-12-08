@@ -917,17 +917,33 @@ describe('the snapshot reader', () => {
 })
 
 describe('the dashboard page', () => {
+  type KeyEvent = {
+    key: string
+    altKey?: boolean
+    ctrlKey?: boolean
+    metaKey?: boolean
+    shiftKey?: boolean
+    preventDefault: () => void
+  }
+
+  type KeyModifiers = {
+    altKey?: boolean
+    ctrlKey?: boolean
+    metaKey?: boolean
+    shiftKey?: boolean
+  }
+
   class FakeElement {
     children: FakeElement[] = []
     textContent = ''
     className = ''
     dataset: Record<string, string> = {}
+    attributes: Record<string, string> = {}
     hidden = false
     disabled = false
     value = ''
     focused = false
-    classList = { toggle() {} }
-    listeners: Record<string, Array<() => void>> = {}
+    listeners: Record<string, Array<(event?: KeyEvent) => void>> = {}
 
     focus(): void {
       this.focused = true
@@ -960,13 +976,19 @@ describe('the dashboard page', () => {
       return found
     }
 
-    addEventListener(type: string, callback: () => void): void {
+    addEventListener(type: string, callback: (event?: KeyEvent) => void): void {
       const list = this.listeners[type] ?? []
       list.push(callback)
       this.listeners[type] = list
     }
 
-    setAttribute(): void {}
+    setAttribute(name: string, value: string): void {
+      this.attributes[name] = value
+    }
+
+    getAttribute(name: string): string | null {
+      return this.attributes[name] ?? null
+    }
 
     select(): void {}
 
@@ -974,6 +996,222 @@ describe('the dashboard page', () => {
       return [this.textContent, ...this.children.map((child) => child.text())].filter(Boolean).join('\n')
     }
   }
+
+  function keyEvent(key: string, modifiers: KeyModifiers = {}): KeyEvent {
+    return {
+      key,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      preventDefault() {},
+      ...modifiers,
+    }
+  }
+
+  /** The four view tabs plus the nodes the load-time wiring queries, for a pre-snapshot page. */
+  function tabHarness(views: readonly string[]): {
+    nodes: Map<string, FakeElement>
+    tabs: Map<string, FakeElement>
+    document: {
+      createElement: (tag: string) => FakeElement
+      querySelector: (id: string) => FakeElement | undefined
+      querySelectorAll: (selector: string) => FakeElement[]
+    }
+  } {
+    const nodes = new Map<string, FakeElement>(
+      ['refresh', 'task-submit', ...views].map((id) => [`#${id}`, new FakeElement('section')]),
+    )
+    const tabs = new Map<string, FakeElement>()
+    for (const view of views) {
+      const tab = new FakeElement('button')
+      tab.dataset.view = view
+      tabs.set(view, tab)
+      nodes.set(`#tab-${view}`, tab)
+    }
+    return {
+      nodes,
+      tabs,
+      document: {
+        createElement: (tag: string) => new FakeElement(tag),
+        querySelector: (id: string) => nodes.get(id),
+        querySelectorAll: (selector: string) => (selector === '.tab' ? [...tabs.values()] : []),
+      },
+    }
+  }
+
+  function pressKey(tabs: Map<string, FakeElement>, view: string, key: string, modifiers: KeyModifiers = {}): boolean {
+    for (const tab of tabs.values()) tab.focused = false
+    let prevented = false
+    tabs.get(view)?.listeners.keydown?.[0]?.({
+      ...keyEvent(key, modifiers),
+      preventDefault: () => {
+        prevented = true
+      },
+    })
+    return prevented
+  }
+
+  /** Selection, the roving tabindex and panel visibility must agree, and focus must match. */
+  function assertTabState(
+    tabs: Map<string, FakeElement>,
+    nodes: Map<string, FakeElement>,
+    views: readonly string[],
+    selected: string,
+    focused: string | null,
+  ): void {
+    for (const view of views) {
+      assert.equal(
+        tabs.get(view)?.getAttribute('aria-selected'),
+        view === selected ? 'true' : 'false',
+        `aria-selected on #tab-${view}`,
+      )
+      assert.equal(tabs.get(view)?.getAttribute('tabindex'), view === selected ? '0' : '-1', `tabindex on #tab-${view}`)
+      assert.equal(nodes.get(`#${view}`)?.hidden, view !== selected, `hidden on #${view}`)
+      assert.equal(tabs.get(view)?.focused, view === focused, `focus on #tab-${view}`)
+    }
+  }
+
+  test('ArrowRight and ArrowLeft wrap and move focus, selection and the roving tabindex', () => {
+    const views = ['task', 'repository', 'context', 'work']
+    const { document, tabs, nodes } = tabHarness(views)
+    const context = createContext({ document, console })
+    runInContext(JS.replace('load(false);', ''), context)
+    runInContext('__state = state', context)
+    const stateRef = (context as Record<string, unknown>).__state as { view: string; snapshot: unknown }
+    assert.equal(stateRef.snapshot, null, 'keys are pressed before any snapshot arrives')
+
+    assert.ok(pressKey(tabs, 'task', 'ArrowRight'))
+    assert.equal(stateRef.view, 'repository')
+    assertTabState(tabs, nodes, views, 'repository', 'repository')
+
+    assert.ok(pressKey(tabs, 'work', 'ArrowRight'), 'ArrowRight wraps from the last tab to the first')
+    assert.equal(stateRef.view, 'task')
+    assertTabState(tabs, nodes, views, 'task', 'task')
+
+    assert.ok(pressKey(tabs, 'task', 'ArrowLeft'), 'ArrowLeft wraps from the first tab to the last')
+    assert.equal(stateRef.view, 'work')
+    assertTabState(tabs, nodes, views, 'work', 'work')
+
+    assert.ok(pressKey(tabs, 'context', 'Home'))
+    assert.equal(stateRef.view, 'task')
+    assertTabState(tabs, nodes, views, 'task', 'task')
+
+    assert.ok(pressKey(tabs, 'repository', 'End'))
+    assert.equal(stateRef.view, 'work')
+    assertTabState(tabs, nodes, views, 'work', 'work')
+  })
+
+  test('Tab, Shift+Tab, unhandled arrows and modified keys keep their browser behaviour', () => {
+    const views = ['task', 'repository', 'context', 'work']
+    const { document, tabs } = tabHarness(views)
+    const context = createContext({ document, console })
+    runInContext(JS.replace('load(false);', ''), context)
+    runInContext('__state = state', context)
+    const stateRef = (context as Record<string, unknown>).__state as { view: string }
+
+    const cases: Array<{ key: string } & KeyModifiers> = [
+      { key: 'Tab' },
+      { key: 'Tab', shiftKey: true },
+      { key: 'Enter' },
+      { key: 'ArrowDown' },
+      { key: 'ArrowUp' },
+      { key: 'ArrowRight', altKey: true },
+      { key: 'ArrowLeft', ctrlKey: true },
+      { key: 'Home', metaKey: true },
+    ]
+    for (const { key, ...modifiers } of cases) {
+      const before = stateRef.view
+      const prevented = pressKey(tabs, 'repository', key, modifiers)
+      assert.equal(prevented, false, `${JSON.stringify({ key, ...modifiers })} must not be prevented`)
+      assert.equal(stateRef.view, before, `${key} must not change the view`)
+      for (const tab of tabs.values()) assert.equal(tab.focused, false, 'no focus is moved for an unhandled key')
+    }
+  })
+
+  test('clicking a tab selects it, syncs aria and the panels, and leaves focus alone', () => {
+    const views = ['task', 'repository', 'context', 'work']
+    const { document, tabs, nodes } = tabHarness(views)
+    const context = createContext({ document, console })
+    runInContext(JS.replace('load(false);', ''), context)
+    runInContext('__state = state', context)
+    const stateRef = (context as Record<string, unknown>).__state as { view: string; snapshot: unknown }
+    assert.equal(stateRef.snapshot, null, 'click also works before the first load')
+
+    tabs.get('context')?.listeners.click?.[0]?.()
+    assert.equal(stateRef.view, 'context')
+    assertTabState(tabs, nodes, views, 'context', null)
+  })
+
+  test('the full render path keeps tabs, panels and content in sync with a loaded snapshot', async () => {
+    const views = ['task', 'repository', 'context', 'work']
+    const { document, tabs, nodes } = tabHarness(views)
+    for (const id of [
+      'task-text',
+      'task-error',
+      'task-suggestions',
+      'task-brief',
+      'task-map',
+      'snapshot-error',
+      'refresh-error',
+      'scope',
+      'stamp',
+      'notes',
+    ]) {
+      nodes.set(`#${id}`, new FakeElement('section'))
+    }
+    const source = <T>(data: T) => ({ ok: true, data, error: null, fetchedAt: 'now', command: 'anvil fake' })
+    const snapshot = {
+      schemaVersion: 1 as const,
+      fetchedAt: 'now',
+      repository: {
+        doctor: source({}),
+        ready: source({}),
+        plan: source({ suggestions: [] }),
+        profile: source({ files: [], modules: [] }),
+      },
+      context: { brief: source({}), staged: source({}) },
+      work: { crew: source({ crew: [] }) },
+      verification: {
+        status: 'unavailable' as const,
+        reason: 'unavailable',
+        currentRevision: null,
+        incompleteCount: 0,
+        evidence: [],
+      },
+      notes: [],
+    }
+    const context = createContext({
+      document,
+      console,
+      fetch: async (url: string) =>
+        url.startsWith('/api/snapshot')
+          ? { ok: true, json: async () => snapshot }
+          : { ok: false, status: 404, json: async () => ({}) },
+    })
+    runInContext(JS.replace('load(false);', ''), context)
+    runInContext('__state = state', context)
+    const stateRef = (context as Record<string, unknown>).__state as { view: string }
+
+    await (runInContext('load(false)', context) as Promise<void>)
+    assert.match(nodes.get('#stamp')?.textContent ?? '', /snapshot/, 'the full render ran')
+    assertTabState(tabs, nodes, views, 'task', null)
+
+    for (const [from, to] of [
+      ['task', 'repository'],
+      ['repository', 'context'],
+      ['context', 'work'],
+    ] as const) {
+      assert.ok(pressKey(tabs, from, 'ArrowRight'))
+      assert.equal(stateRef.view, to)
+      assertTabState(tabs, nodes, views, to, to)
+    }
+
+    // Leaving the Work view with ArrowRight wraps to Task and still selects the panel.
+    assert.ok(pressKey(tabs, 'work', 'ArrowRight'))
+    assert.equal(stateRef.view, 'task')
+    assertTabState(tabs, nodes, views, 'task', 'task')
+  })
 
   test('a build during a pending first snapshot is disabled and a finished load clears the brief error', async () => {
     const nodes = new Map<string, FakeElement>(
