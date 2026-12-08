@@ -124,6 +124,8 @@ h3 { font-size: 1.0625rem; line-height: 1.3; margin: 1rem 0 0.35rem; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #8881; padding: 0.5rem; border-radius: 4px; }
 code { font-family: ui-monospace, monospace; }
 table { border-collapse: collapse; width: 100%; }
+.table-scroll { overflow-x: auto; max-width: 100%; }
+.table-scroll:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 th, td { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid #8884; vertical-align: top; }
 label { display: block; margin: 0.5rem 0 0.25rem; }
 textarea { width: 100%; padding: 0.5rem; border: 1px solid var(--control-border); border-radius: 4px; background: transparent; color: inherit; font: inherit; resize: vertical; }
@@ -146,6 +148,11 @@ li { margin: 0.2rem 0; }
 .mapnode.selected:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .mapnode.unknown { border-style: dashed; }
 .mapedge { padding: 0.2rem 0; border-top: 1px solid #8884; overflow-wrap: anywhere; }
+/* Below 23rem the header row (title, repository path, snapshot stamp, Refresh) is wider than the
+   viewport, so let it wrap: the stamp and Refresh move to their own lines instead of widening the page. */
+@media (max-width: 22.99rem) {
+  header { flex-wrap: wrap; }
+}
 `
 
 export const JS = `const state = { view: 'task', snapshot: null, snapshotGeneration: 0, loading: false, brief: null, taskError: null, taskPending: false, mapView: 'map', mapSearch: '', mapSelection: null, actionResult: null, refreshError: null };
@@ -408,7 +415,17 @@ function renderWork(root, snap) {
         }
         table.appendChild(row);
       }
-      parent.appendChild(table);
+      // The seven-column table is wider than a phone viewport (581px at its narrowest),
+      // so a block wrapper with overflow-x keeps the scrolling inside the panel instead
+      // of widening the page. The tabindex, role and label make the region reachable by
+      // keyboard (WCAG 2.1.1): Chrome 127+ focuses scroll containers on its own, Firefox
+      // and Safari do not, and the tab stop on #work cannot scroll this descendant.
+      const scroller = make('div', 'table-scroll');
+      scroller.setAttribute('role', 'region');
+      scroller.setAttribute('aria-label', 'Claims and worktrees table');
+      scroller.setAttribute('tabindex', '0');
+      scroller.appendChild(table);
+      parent.appendChild(scroller);
     }
   }
   const card = make('div', 'card');

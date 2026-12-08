@@ -158,3 +158,34 @@ describe('Dashboard tabs', () => {
     assert.match(CSS, /^a:focus-visible, button:focus-visible[^{]*{[^}]*outline:\s*3px solid var\(--accent\)/m)
   })
 })
+
+describe('Dashboard narrow-viewport overflow', () => {
+  test('the claims table scrolls in its own region instead of widening the page', () => {
+    assert.match(CSS, /^\.table-scroll\s*{[^}]*overflow-x:\s*auto;[^}]*max-width:\s*100%;\s*}/m)
+    // The table itself must stay display: table: display:block regressed the 1440 column widths.
+    assert.match(CSS, /table\s*{[^}]*border-collapse:\s*collapse;[^}]*width:\s*100%;?\s*}/)
+    assert.doesNotMatch(CSS, /table\s*{[^}]*display:\s*block/)
+  })
+
+  test('below 23rem the header wraps instead of widening the page, and wider headers are untouched', () => {
+    assert.match(CSS, /@media \(max-width:\s*22\.99rem\)\s*{\s*header\s*{\s*flex-wrap:\s*wrap;\s*}\s*}/)
+    // The base header stays nowrap, so 390 and 1440 keep their single-line layout.
+    assert.match(CSS, /^header\s*{[^}]*display:\s*flex;[^}]*}/m)
+    assert.doesNotMatch(CSS, /^header\s*{[^}]*flex-wrap:\s*wrap/m)
+    // overflow-wrap: anywhere on a header item lowers its flex min-content size: on #scope it split
+    // "/repo" into one character per line, and on #stamp it squeezed the timestamp into a sliver
+    // when the repository path was long (measured in Chrome).
+    assert.doesNotMatch(CSS, /^#(scope|stamp)\s*{[^}]*overflow-wrap/m)
+  })
+
+  test('the fix never masks page-level overflow', () => {
+    assert.doesNotMatch(CSS, /overflow-x:\s*hidden/)
+  })
+
+  test('the scroll region is keyboard-reachable with the page focus ring', () => {
+    assert.match(
+      CSS,
+      /^\.table-scroll:focus-visible\s*{[^}]*outline:\s*3px solid var\(--accent\);[^}]*outline-offset:\s*2px;?\s*}/m,
+    )
+  })
+})

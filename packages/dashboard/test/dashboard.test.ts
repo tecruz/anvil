@@ -1577,6 +1577,75 @@ describe('the dashboard page', () => {
     assert.doesNotMatch(work, /Ask the office|snapshot already shown|OpenCode v2\.3\.0/)
   })
 
+  test('renderWork puts the claims table inside a labelled, keyboard-scrollable wrapper', () => {
+    const nodes = new Map<string, FakeElement>(
+      ['work', 'refresh', 'task-submit'].map((id) => [`#${id}`, new FakeElement('section')]),
+    )
+    const document = {
+      createElement: (tag: string) => new FakeElement(tag),
+      querySelector: (id: string) => nodes.get(id),
+      querySelectorAll: () => [],
+    }
+    const source = <T>(data: T) => ({ ok: true, data, error: null, fetchedAt: 'now', command: 'anvil fake' })
+    const snapshot = {
+      schemaVersion: 1 as const,
+      fetchedAt: 'now',
+      repository: { doctor: source({}), ready: source({}), plan: source({}), profile: source({}) },
+      context: { brief: source({}), staged: source({}) },
+      work: {
+        crew: source({
+          crew: [
+            {
+              key: 'claim-1',
+              branch: 'feat/one',
+              worktree: '/w',
+              uncommitted: 0,
+              unpushed: 0,
+              agentAlive: true,
+              state: 'active',
+            },
+          ],
+        }),
+      },
+      verification: {
+        status: 'unavailable' as const,
+        reason: 'unavailable',
+        currentRevision: null,
+        incompleteCount: 0,
+        evidence: [],
+      },
+      notes: [],
+    }
+    const context = createContext({ document, console, window: { confirm: () => true } })
+    runInContext(JS.replace('load(false);', ''), context)
+    ;(context as unknown as { __snapshot: DashboardSnapshot }).__snapshot = snapshot as unknown as DashboardSnapshot
+    runInContext('state.snapshot = __snapshot; renderWork(document, __snapshot);', context)
+
+    const panel = nodes.get('#work')
+    assert.ok(panel)
+    const wrappers: FakeElement[] = []
+    const tables: FakeElement[] = []
+    const visit = (node: FakeElement): void => {
+      if (node.tag === 'div' && node.className === 'table-scroll') wrappers.push(node)
+      if (node.tag === 'table') tables.push(node)
+      for (const child of node.children) visit(child)
+    }
+    visit(panel)
+    assert.equal(wrappers.length, 1, 'the claims table must be wrapped exactly once')
+    const wrapper = wrappers[0]
+    assert.ok(wrapper)
+    assert.equal(wrapper.getAttribute('role'), 'region')
+    assert.match(wrapper.getAttribute('aria-label') ?? '', /[Cc]laims/)
+    assert.equal(wrapper.getAttribute('tabindex'), '0')
+    assert.equal(tables.length, 1, 'exactly one table is rendered')
+    assert.equal(wrapper.children[0], tables[0], 'the table lives inside the wrapper')
+    assert.ok(
+      !panel.children.some((child) => child.tag === 'table'),
+      'no table sits directly on the panel: the wrapper, not the page, is the scroller',
+    )
+    assert.equal(tables[0]?.children[0]?.children.length, 7, 'the seven columns are unchanged')
+  })
+
   test('status badges are matched exactly, not by substring', () => {
     const context = createContext({
       document: {
