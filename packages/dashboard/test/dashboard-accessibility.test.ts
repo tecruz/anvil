@@ -163,8 +163,17 @@ describe('Dashboard narrow-viewport overflow', () => {
   test('the claims table scrolls in its own region instead of widening the page', () => {
     assert.match(CSS, /^\.table-scroll\s*{[^}]*overflow-x:\s*auto;[^}]*max-width:\s*100%;\s*}/m)
     // The table itself must stay display: table: display:block regressed the 1440 column widths.
-    assert.match(CSS, /table\s*{[^}]*border-collapse:\s*collapse;[^}]*width:\s*100%;?\s*}/)
-    assert.doesNotMatch(CSS, /table\s*{[^}]*display:\s*block/)
+    assert.match(CSS, /^table\s*{[^}]*border-collapse:\s*collapse;[^}]*width:\s*100%;?\s*}/m)
+    assert.doesNotMatch(CSS, /^table\s*{[^}]*display:\s*block/m)
+  })
+
+  test('a long repository path wraps by measurement, through a script-only class', () => {
+    assert.match(CSS, /^header\.header-wrap\s*{\s*flex-wrap:\s*wrap;\s*}/m)
+    // No always-on or sliver-inducing text property on the path itself: the base header
+    // staying nowrap and the #scope/#stamp overflow-wrap ban are pinned above.
+    assert.doesNotMatch(CSS, /word-break:\s*break-all/)
+    assert.doesNotMatch(CSS, /^#scope\s*{[^}]*white-space:\s*nowrap/m)
+    assert.doesNotMatch(CSS, /^#scope\s*{[^}]*text-overflow/m)
   })
 
   test('below 23rem the header wraps instead of widening the page, and wider headers are untouched', () => {
