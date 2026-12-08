@@ -22,17 +22,17 @@ export const HTML = `<!doctype html>
   <span id="stamp"></span>
   <button id="refresh" type="button">Refresh</button>
 </header>
-<nav>
-  <button class="tab active" data-view="task" type="button">Task brief</button>
-  <button class="tab" data-view="repository" type="button">Repository</button>
-  <button class="tab" data-view="context" type="button">Context</button>
-  <button class="tab" data-view="work" type="button">Work</button>
+<nav role="tablist" aria-label="Views">
+  <button class="tab" id="tab-task" role="tab" aria-controls="task" aria-selected="true" tabindex="0" data-view="task" type="button">Task brief</button>
+  <button class="tab" id="tab-repository" role="tab" aria-controls="repository" aria-selected="false" tabindex="-1" data-view="repository" type="button">Repository</button>
+  <button class="tab" id="tab-context" role="tab" aria-controls="context" aria-selected="false" tabindex="-1" data-view="context" type="button">Context</button>
+  <button class="tab" id="tab-work" role="tab" aria-controls="work" aria-selected="false" tabindex="-1" data-view="work" type="button">Work</button>
 </nav>
 <main>
   <p id="notes" class="notes"></p>
   <p id="refresh-error" class="error" hidden></p>
   <div id="snapshot-error" hidden></div>
-  <section id="task">
+  <section id="task" role="tabpanel" aria-labelledby="tab-task">
     <div class="card">
       <h2>Start from a task</h2>
       <p class="muted">Paste a ticket or a task description, or start from this repository's own findings. The text stays on this loopback page, is limited to 4,000 characters, and is not stored or sent anywhere else.</p>
@@ -51,9 +51,9 @@ export const HTML = `<!doctype html>
     <div id="task-brief"></div>
     <div id="task-map"></div>
   </section>
-  <section id="repository" hidden></section>
-  <section id="context" hidden></section>
-  <section id="work" hidden></section>
+  <section id="repository" role="tabpanel" aria-labelledby="tab-repository" tabindex="0" hidden></section>
+  <section id="context" role="tabpanel" aria-labelledby="tab-context" tabindex="0" hidden></section>
+  <section id="work" role="tabpanel" aria-labelledby="tab-work" tabindex="0" hidden></section>
 </main>
 <script src="/app.js" defer></script>
 </body>
@@ -105,7 +105,7 @@ button:disabled { color: var(--muted); cursor: not-allowed; }
 #refresh:not(:disabled):active, #task-submit:not(:disabled):active { filter: brightness(0.9); }
 select, input { min-height: var(--control-h); padding: 0.25rem 0.5rem; border: 1px solid var(--control-border); border-radius: 0.375rem; background: var(--bg); }
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-.tab.active { font-weight: bold; text-decoration: underline; }
+.tab[aria-selected="true"] { font-weight: bold; text-decoration: underline; }
 section { max-width: 70rem; }
 h2 { font-size: 1.25rem; line-height: 1.25; margin: 1.5rem 0 0.5rem; }
 .card h2 { margin-top: 0; }
@@ -149,6 +149,7 @@ li { margin: 0.2rem 0; }
 `
 
 export const JS = `const state = { view: 'task', snapshot: null, snapshotGeneration: 0, loading: false, brief: null, taskError: null, taskPending: false, mapView: 'map', mapSearch: '', mapSelection: null, actionResult: null, refreshError: null };
+const VIEWS = ['task', 'repository', 'context', 'work'];
 
 function make(tag, className, text) {
   const node = document.createElement(tag);
@@ -887,12 +888,33 @@ function renderRefreshError() {
   target.hidden = !state.refreshError;
 }
 
+/**
+ * The tab state is derived, never toggled in place: aria-selected, the roving tabindex and
+ * each panel's hidden attribute all come from state.view, so they cannot disagree. Runs
+ * before render's early return because a keypress on a page whose first snapshot has not
+ * arrived must still move the selection.
+ */
+function syncTabs() {
+  for (const view of VIEWS) {
+    const tab = document.querySelector('#tab-' + view);
+    if (!tab) continue;
+    const selected = view === state.view;
+    tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+    tab.setAttribute('tabindex', selected ? '0' : '-1');
+    const panel = document.querySelector('#' + view);
+    if (panel) panel.hidden = !selected;
+  }
+}
+
 function render() {
   renderRefreshError();
   const snap = state.snapshot;
   const root = document;
   // Runs before the early return so both build buttons are disabled during a pending load.
   renderBriefEntries(root);
+  // Also before the early return: a keypress or click before the first snapshot must still
+  // move aria-selected, the roving tabindex and the panels.
+  syncTabs();
   if (!snap) return;
   root.querySelector('#stamp').textContent = 'snapshot ' + snap.fetchedAt;
   const ready = snap.repository.ready;
@@ -902,12 +924,6 @@ function render() {
   renderRepository(root, snap);
   renderContext(root, snap);
   renderWork(root, snap);
-  for (const section of ['task', 'repository', 'context', 'work']) {
-    root.querySelector('#' + section).hidden = section !== state.view;
-  }
-  for (const tab of document.querySelectorAll('.tab')) {
-    tab.classList.toggle('active', tab.dataset.view === state.view);
-  }
 }
 
 /** Bind a brief request to the snapshot the page is actually showing. */
@@ -1008,11 +1024,37 @@ async function load(refresh) {
   }
 }
 
+/**
+ * The WAI-ARIA tabs pattern with automatic activation: an arrow press moves focus and
+ * selects in one step, Home and End jump to the ends, and both wrap. Only the four
+ * handled keys are prevented; Tab, Shift+Tab and modified keys such as Alt+Left keep
+ * their browser behaviour. The listener is attached to each tab rather than the nav: a
+ * tablist-level listener would see exactly these events, and this way the handler knows
+ * the focused tab without closest().
+ */
+function tabKeydown(tab, event) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const current = VIEWS.indexOf(tab.dataset.view);
+  if (current < 0) return;
+  let target = -1;
+  if (event.key === 'ArrowRight') target = (current + 1) % VIEWS.length;
+  else if (event.key === 'ArrowLeft') target = (current - 1 + VIEWS.length) % VIEWS.length;
+  else if (event.key === 'Home') target = 0;
+  else if (event.key === 'End') target = VIEWS.length - 1;
+  else return;
+  event.preventDefault();
+  state.view = VIEWS[target];
+  render();
+  const next = document.querySelector('#tab-' + VIEWS[target]);
+  if (next && typeof next.focus === 'function') next.focus();
+}
+
 for (const tab of document.querySelectorAll('.tab')) {
   tab.addEventListener('click', function () {
     state.view = tab.dataset.view;
     render();
   });
+  tab.addEventListener('keydown', function (event) { tabKeydown(tab, event); });
 }
 document.querySelector('#refresh').addEventListener('click', function () { load(true); });
 document.querySelector('#task-submit').addEventListener('click', function () {

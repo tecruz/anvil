@@ -1,13 +1,14 @@
 /**
- * Dependency-free accessibility checks for the single-repo dashboard stylesheet: WCAG contrast
- * for every text, status and control colour (light and dark), the 36px control floor, line
- * height and the heading scale. The pairs are read from the shipped CSS itself, so a colour
- * edited there without re-checking the ratio fails here.
+ * Dependency-free accessibility checks for the single-repo dashboard: WCAG contrast for
+ * every text, status and control colour (light and dark), the 36px control floor, line
+ * height and the heading scale, plus the static WAI-ARIA tabs markup and its stylesheet
+ * hooks. The pairs and selectors are read from the shipped CSS and HTML themselves, so an
+ * edit there without re-checking the contract fails here.
  */
 
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { CSS } from '@anvil/dashboard'
+import { CSS, HTML } from '@anvil/dashboard'
 
 function channel(value: number): number {
   const normalized = value / 255
@@ -120,5 +121,40 @@ describe('Dashboard controls and type', () => {
 
   test('the stylesheet stays within the CSP: no import, url, font face or inline-only construct', () => {
     assert.doesNotMatch(CSS, /@import|url\(|@font-face|:hover/)
+  })
+})
+
+describe('Dashboard tabs', () => {
+  test('the nav is a labelled tablist and every tab is wired to its panel', () => {
+    assert.match(HTML, /<nav role="tablist" aria-label="Views">/)
+    assert.match(
+      HTML,
+      /<button class="tab" id="tab-task" role="tab" aria-controls="task" aria-selected="true" tabindex="0" data-view="task" type="button">Task brief<\/button>/,
+    )
+    // No-JS state: the other three tabs are unselected and out of the tab order.
+    for (const view of ['repository', 'context', 'work']) {
+      assert.match(
+        HTML,
+        new RegExp(
+          `<button class="tab" id="tab-${view}" role="tab" aria-controls="${view}" aria-selected="false" tabindex="-1" data-view="${view}" type="button">`,
+        ),
+      )
+    }
+    assert.doesNotMatch(HTML, /class="tab active"/)
+    // The Task panel always holds its form, so it needs no extra stop; the other panels vary by
+    // snapshot and may hold nothing focusable, so each is a tab stop (APG).
+    assert.match(HTML, /<section id="task" role="tabpanel" aria-labelledby="tab-task">/)
+    for (const view of ['repository', 'context', 'work']) {
+      assert.match(
+        HTML,
+        new RegExp(`<section id="${view}" role="tabpanel" aria-labelledby="tab-${view}" tabindex="0" hidden>`),
+      )
+    }
+  })
+
+  test('the selected style keys off aria-selected, not a class, and the focus ring survives', () => {
+    assert.match(CSS, /\.tab\[aria-selected="true"\]\s*{\s*font-weight:\s*bold;\s*text-decoration:\s*underline;\s*}/)
+    assert.doesNotMatch(CSS, /\.tab\.active/)
+    assert.match(CSS, /^a:focus-visible, button:focus-visible[^{]*{[^}]*outline:\s*3px solid var\(--accent\)/m)
   })
 })
