@@ -203,6 +203,11 @@ export function changedFiles(base: string | null, root: string = repoRoot): stri
 export interface WorkspacePackage {
   dirName: string
   name: string
+  /**
+   * The manifest names of the workspace packages it depends on: declared in its own
+   * `package.json`, or imported by its source or tests. A package that imports
+   * `@anvil/core` without declaring it still has the edge, because the edge is the import.
+   */
   internal: string[]
 }
 
@@ -212,8 +217,13 @@ export interface WorkspaceGraph {
   dirOf: (dirName: string) => string | null
 }
 
-/** Workspace packages, their internal dependencies, and where their tests live. */
-export function readGraph(root: string): WorkspaceGraph {
+/**
+ * Workspace packages, their internal dependencies, and where their tests live.
+ *
+ * `cache` is the same resolved-edge cache `dependenciesOf` uses elsewhere; passing one in
+ * lets a caller that also selects root suites parse each shared file only once.
+ */
+export function readGraph(root: string, cache: Map<string, string[]> = new Map()): WorkspaceGraph {
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { workspaces?: string[] }
   const globs = manifest.workspaces ?? ['packages/*']
   const base = (globs[0] ?? 'packages/*').replace(/\/\*$/, '')
@@ -221,6 +231,7 @@ export function readGraph(root: string): WorkspaceGraph {
   const packages: WorkspacePackage[] = []
   if (!existsSync(dir)) return { packages, dirOf: () => null }
 
+  const members: { dirName: string; name: string; declared: string[] }[] = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue
     const manifestPath = join(dir, entry.name, 'package.json')
@@ -231,12 +242,56 @@ export function readGraph(root: string): WorkspaceGraph {
       devDependencies?: Record<string, string>
       peerDependencies?: Record<string, string>
     }
-    const internal = [
+    const declared = [
       ...Object.keys(member.dependencies ?? {}),
       ...Object.keys(member.devDependencies ?? {}),
       ...Object.keys(member.peerDependencies ?? {}),
     ].filter((dependency) => dependency.startsWith('@anvil/') || dependency === 'anvil')
-    packages.push({ dirName: entry.name, name: member.name, internal })
+    members.push({ dirName: entry.name, name: member.name, declared })
+  }
+
+  /*
+   * Declared dependencies are not the whole graph.
+   *
+   * npm hoists every workspace package into the root `node_modules`, so an undeclared
+   * import resolves anyway -- and a manifest can be silently incomplete for years. The
+   * CLI is deliberately exempt: it is the published package, and declaring the private
+   * `@anvil/*` packages would put unresolvable dependencies in the published manifest.
+   * Reading the imports from source is the only version of this graph that stays true for
+   * every package, and it also catches a test that imports a neighbour its own package
+   * does not.
+   *
+   * Only files that mention `@anvil/` are parsed; the rest cannot contribute an edge, and
+   * parsing all of them would make the selector pay for files with nothing to say.
+   */
+  const nameOfDir = new Map(members.map((member) => [member.dirName, member.name]))
+  for (const member of members) {
+    const internal = new Set(member.declared)
+    const packageDir = join(dir, member.dirName)
+    // Source and tests only: a test importing a neighbour is a dependency of this
+    // package's suite too, and anything else in the package (dist, fixtures) is data,
+    // not a module -- walking it would parse files with nothing to say.
+    for (const sub of ['src', 'test']) {
+      const subDir = join(packageDir, sub)
+      if (!existsSync(subDir)) continue
+      for (const file of readdirSync(subDir, { recursive: true, encoding: 'utf8' })) {
+        if (!file.endsWith('.ts')) continue
+        const path = join(subDir, file)
+        let source: string
+        try {
+          source = readFileSync(path, 'utf8')
+        } catch {
+          continue
+        }
+        if (!source.includes('@anvil/')) continue
+        for (const dependency of dependenciesOf(path, root, cache)) {
+          const dependencyDir = /^packages\/([^/]+)\//.exec(dependency)?.[1]
+          const name = dependencyDir === undefined ? undefined : nameOfDir.get(dependencyDir)
+          if (name !== undefined && name !== member.name) internal.add(name)
+        }
+      }
+    }
+    packages.push({ dirName: member.dirName, name: member.name, internal: [...internal] })
   }
   return {
     packages,
@@ -637,12 +692,16 @@ export function testFilesFor(packages: readonly WorkspacePackage[], graph: Works
  * Two things are deliberately outside static imports: a suite that is deleted is not run
  * (there is nothing to open), and data a suite reads by path at runtime is handled below.
  */
-export function rootTestsFor(files: readonly string[], root: string = repoRoot): string[] {
+export function rootTestsFor(
+  files: readonly string[],
+  root: string = repoRoot,
+  cache: Map<string, string[]> = new Map(),
+): string[] {
   const changed = new Set(files.map((file) => file.replace(/\\/g, '/')))
   const selected = new Set<string>()
   // The suites share most of the same dependency graph; reading each file once keeps a
-  // selection in the low hundreds of milliseconds instead of seconds.
-  const cache = new Map<string, string[]>()
+  // selection in the low hundreds of milliseconds instead of seconds. A caller that also
+  // built the workspace graph passes the same cache, so shared files are parsed once.
 
   for (const suite of allRootTests(root)) {
     const path = join(root, ...suite.split('/'))
@@ -698,7 +757,10 @@ export function main(options: { git?: GitRunner; runTests?: TestRunner } = {}): 
   const gitRunner = options.git ?? systemGit
   const runTests = options.runTests ?? spawnSync
   const wantsFull = process.env.ANVIL_TEST_FULL === '1' || process.argv.includes('--full')
-  const graph = readGraph(repoRoot)
+  // One parse cache for the workspace graph and the root-suite triggers: they share most
+  // of the files they read.
+  const cache = new Map<string, string[]>()
+  const graph = readGraph(repoRoot, cache)
   if (graph.packages.length === 0) {
     console.error('test:changed: no workspace packages found')
     return 1
@@ -736,7 +798,7 @@ export function main(options: { git?: GitRunner; runTests?: TestRunner } = {}): 
     } else {
       const changed = changes.files
       const affected = affectedPackages(changed, graph, repoRoot)
-      rootTests = rootTestsFor(changed, repoRoot)
+      rootTests = rootTestsFor(changed, repoRoot, cache)
       if (affected.length === 0 && rootTests.length === 0) {
         console.log(
           `${color('test:changed:')} ${changed.length} changed file(s), none in a package with tests; nothing to run`,

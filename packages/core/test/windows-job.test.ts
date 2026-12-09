@@ -1245,7 +1245,13 @@ describe('Windows job shepherd: custom-base vetter', () => {
     const previousCwd = process.cwd()
     process.chdir(tempDir())
     try {
-      const env = { LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local', USERPROFILE: 'C:\\Users\\me' }
+      // The base must be inside USERPROFILE to count as default, and it must be writable.
+      // A literal `C:\Users\me` is only creatable by an admin -- a CI runner is one, a
+      // developer machine is not -- so on Windows the profile is the real temp directory.
+      // On POSIX the drive-letter form is kept: the code parses Windows paths there too,
+      // and it resolves as an ordinary relative path.
+      const profile = process.platform === 'win32' ? tempDir() : 'C:\\Users\\me'
+      const env = { LOCALAPPDATA: `${profile}\\AppData\\Local`, USERPROFILE: profile }
       const compiles = stubCache()
       const executables: string[] = []
       cancellationHooks.checkWindowsHelperDir = async (executable) => {

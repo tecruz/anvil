@@ -7,5 +7,10 @@
   "exports": {
     ".": "./src/index.ts",
     "./generated": "./src/generated.ts"
+  },
+  "dependencies": {
+    "@anvil/audit": "*",
+    "@anvil/core": "*",
+    "@anvil/profile": "*"
   }
 }

@@ -84,7 +84,7 @@ own. The import graph below is the real one, read from the source.
 | Package | Responsibility | Imports |
 | --- | --- | --- |
 | `packages/core` | Shared types, config resolution, argument parsing, the output contract, process execution | — |
-| `packages/profile` | Stack detection: the `ProjectProfile` | — |
+| `packages/profile` | Stack detection: the `ProjectProfile` | `core` |
 | `packages/audit` | The readiness rules engine, the findings, the score | `profile` |
 | `packages/playbooks` | The guidance registry: loading, matching, planning, rot checks | `core`, `profile`, `audit` |
 | `packages/discovery` | What the ecosystem published that the curated registry does not know, and the skills already installed on this machine | `core`, `playbooks` |
