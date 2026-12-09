@@ -16,6 +16,7 @@ import {
   detectDocumentedCommands,
   detectGenericTooling,
   detectInstructionFiles,
+  detectWorkflowEnvironment,
   detectWorkflowReferences,
 } from './general.ts'
 import type { CommandKind } from './types.ts'
@@ -208,6 +209,9 @@ export function buildProfile(root: string, vcs: Vcs, options: BuildProfileOption
   // A workflow is a source to read, not a list of commands this profile claims should be run:
   // record the lines a reader can open beside the documented local commands.
   const workflowReferences = detectWorkflowReferences(root, fileSet, boundary)
+  // The names those steps mention, as citations: a secret name is not a secret, and the
+  // profile records no value from the line it appears on.
+  const workflowEnvironment = detectWorkflowEnvironment(root, fileSet, boundary)
 
   // Fail closed: an unknown module must not retain edges from any detector.
   for (const module of draft.modules) {
@@ -228,6 +232,7 @@ export function buildProfile(root: string, vcs: Vcs, options: BuildProfileOption
     files,
     projectDir,
     workflowReferences,
+    workflowEnvironment,
     diagnostics: {
       truncated,
       fileLimit,
