@@ -50,6 +50,7 @@
     "test:coverage": "node --test --experimental-test-coverage --test-reporter=spec \"packages/*/test/**/*.test.ts\"",
     "test:live": "node --test --test-reporter=spec \"packages/providers/test/gh-live.test.ts\" \"packages/discovery/test/live.test.ts\"",
     "test:changed": "node scripts/test-changed.ts",
+    "check:coverage": "node scripts/check-coverage.ts",
     "test:watch": "node --test --watch \"packages/*/test/**/*.test.ts\"",
     "eval": "node scripts/eval.ts",
     "eval:check": "node scripts/eval-check.mjs",

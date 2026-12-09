@@ -1,0 +1,113 @@
+/**
+ * Regression tests for the coverage ratchet's two honest failure modes.
+ *
+ * The ratchet is only worth arming if a real drop is red and a missing package is red
+ * too: a package whose whole suite disappears reports no number at all, and "no number"
+ * must never read as "no problem". The aggregation is tested against repeated lcov
+ * records because Node runs each test file in its own process and every process reports
+ * the same files -- summing those records would count one covered line many times.
+ */
+
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+
+import { aggregateLcov, compareCoverage, linesPercent, parseBaseline, toBaseline } from '../check-coverage.ts'
+
+const LCOV = [
+  'TN:',
+  'SF:packages/core/src/a.ts',
+  'DA:1,1',
+  'DA:2,0',
+  'DA:3,3',
+  'end_of_record',
+  // The same file reported again by another test process: a line's count is the maximum
+  // across records, never a sum.
+  'SF:packages/core/src/a.ts',
+  'DA:1,1',
+  'DA:2,0',
+  'DA:3,1',
+  'end_of_record',
+  'SF:packages/audit/src/b.ts',
+  'DA:1,2',
+  'end_of_record',
+  // A suite's own coverage says nothing about the product, and a fixture is not source.
+  'SF:packages/core/test/core.test.ts',
+  'DA:1,1',
+  'end_of_record',
+  'SF:eval/repos/fixture/x.js',
+  'DA:1,1',
+  'end_of_record',
+  'SF:scripts/eval.ts',
+  'DA:1,1',
+  'DA:2,0',
+  'end_of_record',
+].join('\n')
+
+describe('coverage aggregation', () => {
+  test('groups by package, merges repeated records by maximum, and drops tests and fixtures', () => {
+    assert.deepEqual(aggregateLcov(LCOV), {
+      'packages/core': { hit: 2, total: 3 },
+      'packages/audit': { hit: 1, total: 1 },
+      scripts: { hit: 1, total: 2 },
+    })
+  })
+
+  test('a path with a backslash is the same file as one with a slash', () => {
+    const lcov = 'SF:packages\\core\\src\\a.ts\nDA:1,1\nDA:2,0\nend_of_record'
+    assert.deepEqual(aggregateLcov(lcov), { 'packages/core': { hit: 1, total: 2 } })
+  })
+
+  test('an empty file is zero, not a division by zero', () => {
+    assert.equal(linesPercent({ hit: 0, total: 0 }), 0)
+    assert.equal(linesPercent({ hit: 1, total: 3 }), 33.33)
+    assert.equal(linesPercent({ hit: 2, total: 3 }), 66.67)
+  })
+})
+
+describe('coverage ratchet', () => {
+  const baseline = parseBaseline(
+    JSON.stringify({
+      schemaVersion: 1,
+      note: '',
+      groups: { 'packages/core': { lines: 66.67 }, 'packages/audit': { lines: 100 } },
+    }),
+  )
+
+  test('a run at or above the baseline passes within the tolerance', () => {
+    assert.deepEqual(
+      compareCoverage({ 'packages/core': { hit: 2, total: 3 }, 'packages/audit': { hit: 1, total: 1 } }, baseline),
+      [],
+    )
+    // Half a point of slack: a Windows-only branch can move a cross-OS number slightly.
+    assert.deepEqual(
+      compareCoverage({ 'packages/core': { hit: 2, total: 3 }, 'packages/audit': { hit: 1, total: 1 } }, baseline, 0),
+      [],
+    )
+    assert.deepEqual(
+      compareCoverage({ 'packages/core': { hit: 662, total: 1000 }, 'packages/audit': { hit: 1, total: 1 } }, baseline),
+      [],
+    )
+  })
+
+  test('a real drop fails, naming the group and both numbers', () => {
+    const failures = compareCoverage(
+      { 'packages/core': { hit: 1, total: 3 }, 'packages/audit': { hit: 1, total: 1 } },
+      baseline,
+    )
+    assert.equal(failures.length, 1)
+    assert.match(failures[0] as string, /^packages\/core: 33\.33% is below the baseline 66\.67%$/)
+  })
+
+  test('a package the baseline knows but the run did not measure fails instead of passing by absence', () => {
+    const failures = compareCoverage({ 'packages/core': { hit: 2, total: 3 } }, baseline)
+    assert.deepEqual(failures, ['packages/audit: no coverage recorded; the baseline expects 100.00%'])
+  })
+
+  test('a baseline is validated on read, and written sorted and rounded', () => {
+    assert.throws(() => parseBaseline('{"schemaVersion":2,"groups":{}}'), /schemaVersion 1/)
+    assert.throws(() => parseBaseline('{"schemaVersion":1,"groups":{"x":{}}}'), /group x has no numeric lines/)
+    const written = toBaseline({ scripts: { hit: 1, total: 3 }, 'packages/core': { hit: 2, total: 3 } })
+    assert.deepEqual(Object.keys(written.groups), ['packages/core', 'scripts'])
+    assert.deepEqual(written.groups['packages/core'], { lines: 66.67 })
+  })
+})
