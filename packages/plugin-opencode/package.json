@@ -39,7 +39,7 @@
   },
   "devDependencies": {
     "@anvil/core": "*",
-    "@opencode/plugin": "2.4.5"
+    "@opencode/plugin": "2.3.0"
   },
   "publishConfig": {
     "access": "public"
