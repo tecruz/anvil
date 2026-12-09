@@ -20,7 +20,7 @@ Some of the situations the tool is built for have no usable tracker:
 If a tracker is required for the core workflow, the tool is unusable in exactly those
 situations, and the failure mode is total: nothing works, with no partial path.
 
-There is a real risk in the opposite direction. A local provider built *as a test double*
+There is a real risk in the opposite direction. A local provider built _as a test double_
 is a fake, and a fake that behaves differently from the real thing is worse than no fake,
 because the tests pass and the tool fails on a real repository.
 

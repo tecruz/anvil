@@ -7,15 +7,15 @@ Status: **prepared only**. This refreshes the no-publish rehearsal in
 
 ## Candidate
 
-| Field | Value |
-| --- | --- |
-| Package | `@anvil-workflows/cli` |
-| Version | `0.2.1` (from `packages/cli/package.json`; branch rehearsal, no `v*` tag) |
-| Source commit | `32d1074d5f353c256e4a83371fd7412a8e4d9954` (`main` after #108) |
-| Tarball | `anvil-workflows-cli-0.2.1.tgz` |
-| SHA-256 | `ee884d3f6630ab135e33ede3c4c977cbc881a2bb742ea5531862becb10b4cf20` |
-| Tarball size | 321,281 bytes |
-| npm shasum | `dfa93af68ee75fd60105b3f6c45e3dbbc4becd03` |
+| Field         | Value                                                                     |
+| ------------- | ------------------------------------------------------------------------- |
+| Package       | `@anvil-workflows/cli`                                                    |
+| Version       | `0.2.1` (from `packages/cli/package.json`; branch rehearsal, no `v*` tag) |
+| Source commit | `32d1074d5f353c256e4a83371fd7412a8e4d9954` (`main` after #108)            |
+| Tarball       | `anvil-workflows-cli-0.2.1.tgz`                                           |
+| SHA-256       | `ee884d3f6630ab135e33ede3c4c977cbc881a2bb742ea5531862becb10b4cf20`        |
+| Tarball size  | 321,281 bytes                                                             |
+| npm shasum    | `dfa93af68ee75fd60105b3f6c45e3dbbc4becd03`                                |
 
 The tarball was built **once**: `npm run check` (which includes `npm run build`) on merge
 commit `586eb35d72c01d38a9db15ebed048d4fb304f3aa`, then

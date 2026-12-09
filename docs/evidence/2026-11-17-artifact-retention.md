@@ -13,17 +13,17 @@ dispatch of the `Eval benchmark` workflow ran the hermetic failure rehearsal on 
 
 ## What the job did
 
-| Step | Outcome |
-| --- | --- |
-| discard checked-out evidence | success |
-| run the hermetic matrix (`--fake-agent`) | success |
-| confirm the healthy gate passes | success |
-| tamper with hermetic evidence and write the rehearsal record | success |
-| assert the gate rejects the tampered evidence | success |
-| validate required rehearsal artifacts | success |
-| fail the rehearsal on purpose | **failure (intended)** |
-| upload rehearsal artifacts (`if: always()`) | success |
-| publish rehearsal summary (`if: always()`) | success |
+| Step                                                         | Outcome                |
+| ------------------------------------------------------------ | ---------------------- |
+| discard checked-out evidence                                 | success                |
+| run the hermetic matrix (`--fake-agent`)                     | success                |
+| confirm the healthy gate passes                              | success                |
+| tamper with hermetic evidence and write the rehearsal record | success                |
+| assert the gate rejects the tampered evidence                | success                |
+| validate required rehearsal artifacts                        | success                |
+| fail the rehearsal on purpose                                | **failure (intended)** |
+| upload rehearsal artifacts (`if: always()`)                  | success                |
+| publish rehearsal summary (`if: always()`)                   | success                |
 
 The summary step recorded `HEALTHY_GATE: success`, `TAMPER: success`,
 `GATE_ASSERTION: success`, `VALIDATE_ARTIFACTS: success`,
@@ -42,20 +42,20 @@ The failed run retained one artifact, confirmed through the Actions API after th
 
 Downloaded contents (12 files):
 
-| File | Bytes | SHA-256 |
-| --- | --- | --- |
-| `failure-rehearsal.json` | 438 | `080c4e3fe291811a22b95c90be190b69da8658c809ddc2d7575f97dfd8889a18` |
-| `gate-rejection.log` | 318 | `fc76dbfba6f2e2f68251d1518c54830375d4eb5e189b69b808de6b0673dcd345` |
-| `run.json` | 8,731 | `ee38c3dc6e921ba567fa4cb5ddff921b2398eb1f941384971e240d71d15c3cb4` |
-| `runs/18869353-1a7b-40e2-9abd-cf6aee8a40b5.json` | 8,731 | `ee38c3dc6e921ba567fa4cb5ddff921b2398eb1f941384971e240d71d15c3cb4` |
-| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/medium-code-change--anvil--fake-agent--0.json` | 708 | `9d96132f08ce7d9e0efb32c5a8497ff10d42e68d920ee19d2182677674293d28` |
-| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/medium-code-change--bare--fake-agent--0.json` | 707 | `198b65261477eecc059b6bd8bc7ce163d37f52b6e3095d9ad2eb9f36933f3506` |
-| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/medium-verify-only--anvil--fake-agent--0.json` | 705 | `53d527d03e26a21ab115a7330dada4b487e6e2bcced2656f4666da4bf6e357d6` |
-| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/medium-verify-only--bare--fake-agent--0.json` | 704 | `8fc1a3d8f833fe245c629998792531cebd37f9d15ebf1842deb106848343c6b2` |
-| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/tiny-code-change--anvil--fake-agent--0.json` | 706 | `cecebf13fa4257bb22d22cba22f2eaede6057847590a77f4fb17883c1e098ec5` |
-| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/tiny-code-change--bare--fake-agent--0.json` | 705 | `32613cac1f4ed04e82884fab130f35d38279262606353e4e6e9b43b3ab3546cf` |
-| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/tiny-verify-only--anvil--fake-agent--0.json` | 703 | `b0d28d496ad7d1845c8e634d8a51b0251d3008f0f94f817c849c852b660d5938` |
-| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/tiny-verify-only--bare--fake-agent--0.json` | 702 | `fca6bb105badc2d47f8a6296c2834cd69864edb2aabee22d44641b98253b7b55` |
+| File                                                                                             | Bytes | SHA-256                                                            |
+| ------------------------------------------------------------------------------------------------ | ----- | ------------------------------------------------------------------ |
+| `failure-rehearsal.json`                                                                         | 438   | `080c4e3fe291811a22b95c90be190b69da8658c809ddc2d7575f97dfd8889a18` |
+| `gate-rejection.log`                                                                             | 318   | `fc76dbfba6f2e2f68251d1518c54830375d4eb5e189b69b808de6b0673dcd345` |
+| `run.json`                                                                                       | 8,731 | `ee38c3dc6e921ba567fa4cb5ddff921b2398eb1f941384971e240d71d15c3cb4` |
+| `runs/18869353-1a7b-40e2-9abd-cf6aee8a40b5.json`                                                 | 8,731 | `ee38c3dc6e921ba567fa4cb5ddff921b2398eb1f941384971e240d71d15c3cb4` |
+| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/medium-code-change--anvil--fake-agent--0.json` | 708   | `9d96132f08ce7d9e0efb32c5a8497ff10d42e68d920ee19d2182677674293d28` |
+| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/medium-code-change--bare--fake-agent--0.json`  | 707   | `198b65261477eecc059b6bd8bc7ce163d37f52b6e3095d9ad2eb9f36933f3506` |
+| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/medium-verify-only--anvil--fake-agent--0.json` | 705   | `53d527d03e26a21ab115a7330dada4b487e6e2bcced2656f4666da4bf6e357d6` |
+| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/medium-verify-only--bare--fake-agent--0.json`  | 704   | `8fc1a3d8f833fe245c629998792531cebd37f9d15ebf1842deb106848343c6b2` |
+| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/tiny-code-change--anvil--fake-agent--0.json`   | 706   | `cecebf13fa4257bb22d22cba22f2eaede6057847590a77f4fb17883c1e098ec5` |
+| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/tiny-code-change--bare--fake-agent--0.json`    | 705   | `32613cac1f4ed04e82884fab130f35d38279262606353e4e6e9b43b3ab3546cf` |
+| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/tiny-verify-only--anvil--fake-agent--0.json`   | 703   | `b0d28d496ad7d1845c8e634d8a51b0251d3008f0f94f817c849c852b660d5938` |
+| `checkpoints/18869353-1a7b-40e2-9abd-cf6aee8a40b5/tiny-verify-only--bare--fake-agent--0.json`    | 702   | `fca6bb105badc2d47f8a6296c2834cd69864edb2aabee22d44641b98253b7b55` |
 
 `run.json` and the run archive are byte-identical (same size and hash).
 

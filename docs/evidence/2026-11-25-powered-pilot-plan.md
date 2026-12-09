@@ -1,7 +1,7 @@
 # 2026-11-25 — predeclared powered pilot plan (awaiting decision)
 
 Status: **executed; predeclared threshold not met**. This document fixed the design, seed,
-threshold and stop rules *before* any model call. The maintainer approved this exact run on
+threshold and stop rules _before_ any model call. The maintainer approved this exact run on
 2026-11-25; no design parameter changed between predeclaration and execution. See
 [the results](2026-11-25-powered-pilot-results.md).
 
@@ -19,22 +19,22 @@ so the threshold cannot be chosen after seeing results.
 
 ## Predeclared design
 
-| Field | Value |
-| --- | --- |
-| Scenario | `nested-stale-verification` (unchanged) |
-| Seed | `nested-stale-verification-v2` (new; v1 is never resumed or pooled) |
-| Repetitions | **10** pairs, 20 agent invocations, `--order alternate` |
-| Model | `opencode/hy4-flash-free` (small), `$0` only, no paid fallback |
-| Config | isolated free-only `opencode-config.json`; no subagents, no external-directory tools, no other providers |
-| Per-invocation timeout | 5 minutes (scenario default) |
-| Agent-time bound | 100 minutes if every invocation hits its timeout |
-| Wall-clock stop | 120 minutes local; if reached, retain and report the partial result |
-| Decision rule | **unchanged**: ≥5 usable pairs, ≥3 one-sided wins for the winning variant, margin ≥2 |
-| Promotion | none; subset run stays under `eval-results/pilots/<runId>/` |
+| Field                  | Value                                                                                                    |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- |
+| Scenario               | `nested-stale-verification` (unchanged)                                                                  |
+| Seed                   | `nested-stale-verification-v2` (new; v1 is never resumed or pooled)                                      |
+| Repetitions            | **10** pairs, 20 agent invocations, `--order alternate`                                                  |
+| Model                  | `opencode/hy4-flash-free` (small), `$0` only, no paid fallback                                           |
+| Config                 | isolated free-only `opencode-config.json`; no subagents, no external-directory tools, no other providers |
+| Per-invocation timeout | 5 minutes (scenario default)                                                                             |
+| Agent-time bound       | 100 minutes if every invocation hits its timeout                                                         |
+| Wall-clock stop        | 120 minutes local; if reached, retain and report the partial result                                      |
+| Decision rule          | **unchanged**: ≥5 usable pairs, ≥3 one-sided wins for the winning variant, margin ≥2                     |
+| Promotion              | none; subset run stays under `eval-results/pilots/<runId>/`                                              |
 
 The dry-run for exactly this command reports: 1 scenario, 1 model, 10 repetitions, 20 of 20
-agent runs, 100-minute agent-time bound. It warns that this exceeds the *scheduled
-workflow's* 60-minute ceiling. This run is local, not scheduled, so the local 120-minute
+agent runs, 100-minute agent-time bound. It warns that this exceeds the _scheduled
+workflow's_ 60-minute ceiling. This run is local, not scheduled, so the local 120-minute
 wall-clock stop applies instead; the warning is recorded rather than ignored.
 
 ## Stop rules, fixed in advance

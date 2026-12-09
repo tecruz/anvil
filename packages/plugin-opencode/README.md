@@ -37,9 +37,7 @@ the package's `package.json`. Register the directory in `opencode.json` (or
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": [
-    { "package": "./anvil/packages/plugin-opencode" }
-  ]
+  "plugins": [{ "package": "./anvil/packages/plugin-opencode" }]
 }
 ```
 
@@ -66,12 +64,12 @@ minimum 2.3.0; it does not start a model session).
 
 ## The tools
 
-| Tool | Arguments | What it does |
-| --- | --- | --- |
-| `anvil_doctor` | `layer` | Audits the current repository for AI-readiness and returns the score, the per-layer breakdown, and every finding with file:line evidence and a fix. Read-only. |
-| `anvil_plan` | `tier`, `limit` | Ranked fixes for the current repository, in the derived / official / community tiers. Guidance the repository already satisfies is left out. Read-only. |
-| `anvil_ticket` | — | Reads `.anvil/ticket.md` in the current worktree and returns it, acceptance criteria and verify commands included. This is a local file read: it does not invoke the `anvil` CLI. |
-| `anvil_status` | — | Lists every active claim: branch, worktree, uncommitted changes, unpushed commits. Read-only. |
+| Tool           | Arguments       | What it does                                                                                                                                                                      |
+| -------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `anvil_doctor` | `layer`         | Audits the current repository for AI-readiness and returns the score, the per-layer breakdown, and every finding with file:line evidence and a fix. Read-only.                    |
+| `anvil_plan`   | `tier`, `limit` | Ranked fixes for the current repository, in the derived / official / community tiers. Guidance the repository already satisfies is left out. Read-only.                           |
+| `anvil_ticket` | —               | Reads `.anvil/ticket.md` in the current worktree and returns it, acceptance criteria and verify commands included. This is a local file read: it does not invoke the `anvil` CLI. |
+| `anvil_status` | —               | Lists every active claim: branch, worktree, uncommitted changes, unpushed commits. Read-only.                                                                                     |
 
 `layer` is one of `orientability`, `operability`, `context` or `governance`. `tier` is
 one of `derived`, `official` or `community`. Every argument is optional, and no tool has a
@@ -143,7 +141,7 @@ the conversation and the directory are known. See
 
 **`opencode plugin list` does not mention `anvil`.** That command only lists plugins with a
 TUI part; this plugin is server-only, so a missing row is not evidence it failed to load.
-Confirm the config key is `plugins`, the value is the *package directory* (relative paths
+Confirm the config key is `plugins`, the value is the _package directory_ (relative paths
 resolve from the config file that names them), and the directory contains `package.json`
 and `dist/index.js` — `npm run build` from the repository root produces both. On OpenCode
 older than v2.3.0 the plugin cannot load at all. `npm run smoke:plugin` is the checkout

@@ -6,13 +6,27 @@
     "useIgnoreFile": true
   },
   "files": {
+    // Several trees are data or generated output, not source Biome should restyle:
+    // - `registry/` feeds the repository's own YAML subset parser. Biome's YAML formatter
+    //   rewrites block sequences into multi-line flow style, which `parseYamlSubset`
+    //   rejects, so formatting it breaks `check:generated`.
+    // - `eval/` holds fixture repositories and skills whose bytes are hashed as eval
+    //   inputs; reformatting changes that hash without changing behaviour.
+    // - `.github/workflows`, `.agents/` and `.opencode/commands/` are pinned by tests that
+    //   assert their exact text (release safety, generated context), so a formatter change
+    //   is a test failure, not a style improvement.
     "includes": [
       "**",
       "!**/dist",
       "!**/.anvil",
       "!**/fixtures",
       "!**/package-lock.json",
-      "!**/packages/playbooks/src/generated.ts"
+      "!**/packages/playbooks/src/generated.ts",
+      "!**/registry",
+      "!**/eval",
+      "!**/.github/workflows",
+      "!**/.agents",
+      "!**/.opencode/commands"
     ]
   },
   "formatter": {

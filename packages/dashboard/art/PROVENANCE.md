@@ -30,22 +30,22 @@ The four floor cells use broad, low-contrast surfaces rather than repeated motif
 Presidency, teal Dressing room, cream Medical department and maroon Youth academy. The
 palettes stay distinct, while the room's prop and the legend carry the identity.
 
-| Slot | Column | Row | Content |
-| --- | ---: | ---: | --- |
-| `floorPresidency` | 0 | 0 | Navy floor tile with a soft blue inset |
-| `floorDressingRoom` | 1 | 0 | Teal floor tile with a soft sea-green inset |
-| `floorMedical` | 2 | 0 | Cream floor tile with a soft stone inset |
-| `floorYouthAcademy` | 3 | 0 | Maroon floor tile with a soft rose inset |
-| `presidencyTaskBoard` | 0 | 1 | Presidency task board covered in notes |
-| `dressingRoomLockers` | 1 | 1 | Dressing room lockers |
-| `medicalCot` | 2 | 1 | Medical cot with a red cross |
-| `youthAcademyCones` | 3 | 1 | Youth academy training cones |
-| `sharedDesk` | 4 | 1 | Shared desk with paper and a cup |
-| `sharedChair` | 5 | 1 | Shared chair |
-| `agentAlive` | 0 | 2 | Agent alive: standing figure with an upward mark |
-| `agentNotRunning` | 1 | 2 | Agent not running: seated figure under a pause mark |
-| `agentUnknown` | 2 | 2 | Agent liveness unknown: question-mark silhouette |
-| `agentOrphanOverlay` | 3 | 2 | Independent orphan overlay: broken chain ring |
+| Slot                  | Column | Row | Content                                             |
+| --------------------- | -----: | --: | --------------------------------------------------- |
+| `floorPresidency`     |      0 |   0 | Navy floor tile with a soft blue inset              |
+| `floorDressingRoom`   |      1 |   0 | Teal floor tile with a soft sea-green inset         |
+| `floorMedical`        |      2 |   0 | Cream floor tile with a soft stone inset            |
+| `floorYouthAcademy`   |      3 |   0 | Maroon floor tile with a soft rose inset            |
+| `presidencyTaskBoard` |      0 |   1 | Presidency task board covered in notes              |
+| `dressingRoomLockers` |      1 |   1 | Dressing room lockers                               |
+| `medicalCot`          |      2 |   1 | Medical cot with a red cross                        |
+| `youthAcademyCones`   |      3 |   1 | Youth academy training cones                        |
+| `sharedDesk`          |      4 |   1 | Shared desk with paper and a cup                    |
+| `sharedChair`         |      5 |   1 | Shared chair                                        |
+| `agentAlive`          |      0 |   2 | Agent alive: standing figure with an upward mark    |
+| `agentNotRunning`     |      1 |   2 | Agent not running: seated figure under a pause mark |
+| `agentUnknown`        |      2 |   2 | Agent liveness unknown: question-mark silhouette    |
+| `agentOrphanOverlay`  |      3 |   2 | Independent orphan overlay: broken chain ring       |
 
 The three liveness slots and the orphan overlay differ in shape and glyph, not only in
 colour. The rooms keep their ADR-0028 meanings; the artwork never changes repository
