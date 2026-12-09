@@ -427,6 +427,32 @@ describe('test:changed selection', () => {
     assert.deepEqual(testFilesForSelection([nested], [], fixtureGraph, root), expected)
   })
 
+  test('an undeclared workspace import is still a dependency edge', () => {
+    // npm hoists every workspace package into the root `node_modules`, so an import
+    // resolves even when the manifest never declared it. Reading only the manifests made
+    // the blast radius collapse to the edited package -- the exact failure the reverse
+    // graph exists to prevent. A test-only import counts too: it means that suite
+    // exercises the changed package.
+    const root = fixtureRoot({
+      'package.json': JSON.stringify({ workspaces: ['packages/*'] }),
+      'packages/base/package.json': JSON.stringify({ name: '@anvil/base' }),
+      'packages/base/src/index.ts': 'export const base = 1\n',
+      'packages/base/test/base.test.ts': 'export const t = 1\n',
+      'packages/consumer/package.json': JSON.stringify({ name: '@anvil/consumer' }),
+      'packages/consumer/src/index.ts': "import { base } from '@anvil/base'\nexport const consumer = base\n",
+      'packages/consumer/test/consumer.test.ts': 'export const t = 1\n',
+      'packages/suite-only/package.json': JSON.stringify({ name: '@anvil/suite-only' }),
+      'packages/suite-only/test/suite.test.ts': "import { base } from '@anvil/base'\nexport const t = base\n",
+      'packages/unrelated/package.json': JSON.stringify({ name: '@anvil/unrelated' }),
+      'packages/unrelated/test/unrelated.test.ts': 'export const t = 1\n',
+    })
+    const fixtureGraph = readGraph(root)
+    const affected = affectedPackages(['packages/base/src/index.ts'], fixtureGraph, root)
+      .map((pkg) => pkg.dirName)
+      .sort()
+    assert.deepEqual(affected, ['base', 'consumer', 'suite-only'])
+  })
+
   test('a change to the handshake checker runs the suite that covers it', () => {
     assert.ok(selection(['scripts/check-mcp-handshake.ts']).includes(CHECKER_SUITE))
   })

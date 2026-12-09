@@ -203,6 +203,11 @@ export function changedFiles(base: string | null, root: string = repoRoot): stri
 export interface WorkspacePackage {
   dirName: string
   name: string
+  /**
+   * The manifest names of the workspace packages it depends on: declared in its own
+   * `package.json`, or imported by its source or tests. A package that imports
+   * `@anvil/core` without declaring it still has the edge, because the edge is the import.
+   */
   internal: string[]
 }
 
@@ -221,6 +226,7 @@ export function readGraph(root: string): WorkspaceGraph {
   const packages: WorkspacePackage[] = []
   if (!existsSync(dir)) return { packages, dirOf: () => null }
 
+  const members: { dirName: string; name: string; declared: string[] }[] = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue
     const manifestPath = join(dir, entry.name, 'package.json')
@@ -231,12 +237,53 @@ export function readGraph(root: string): WorkspaceGraph {
       devDependencies?: Record<string, string>
       peerDependencies?: Record<string, string>
     }
-    const internal = [
+    const declared = [
       ...Object.keys(member.dependencies ?? {}),
       ...Object.keys(member.devDependencies ?? {}),
       ...Object.keys(member.peerDependencies ?? {}),
     ].filter((dependency) => dependency.startsWith('@anvil/') || dependency === 'anvil')
-    packages.push({ dirName: entry.name, name: member.name, internal })
+    members.push({ dirName: entry.name, name: member.name, declared })
+  }
+
+  /*
+   * Declared dependencies are not the whole graph.
+   *
+   * npm hoists every workspace package into the root `node_modules`, so an undeclared
+   * import resolves anyway -- and a manifest can be silently incomplete for years. The
+   * CLI is deliberately exempt: it is the published package, and declaring the private
+   * `@anvil/*` packages would put unresolvable dependencies in the published manifest.
+   * Reading the imports from source is the only version of this graph that stays true for
+   * every package, and it also catches a test that imports a neighbour its own package
+   * does not.
+   *
+   * Only files that mention `@anvil/` are parsed; the rest cannot contribute an edge, and
+   * parsing all of them would make the selector pay for files with nothing to say.
+   */
+  const nameOfDir = new Map(members.map((member) => [member.dirName, member.name]))
+  const cache = new Map<string, string[]>()
+  for (const member of members) {
+    const internal = new Set(member.declared)
+    const packageDir = join(dir, member.dirName)
+    for (const file of readdirSync(packageDir, { recursive: true, encoding: 'utf8' })) {
+      const rel = file.replace(/\\/g, '/')
+      // Source and tests: a test importing a neighbour is a dependency of this package's
+      // suite too. Anything else in the package is data, not a module.
+      if (!/^(src|test)\/.+\.ts$/.test(rel)) continue
+      const path = join(packageDir, ...rel.split('/'))
+      let source: string
+      try {
+        source = readFileSync(path, 'utf8')
+      } catch {
+        continue
+      }
+      if (!source.includes('@anvil/')) continue
+      for (const dependency of dependenciesOf(path, root, cache)) {
+        const dependencyDir = /^packages\/([^/]+)\//.exec(dependency)?.[1]
+        const name = dependencyDir === undefined ? undefined : nameOfDir.get(dependencyDir)
+        if (name !== undefined && name !== member.name) internal.add(name)
+      }
+    }
+    packages.push({ dirName: member.dirName, name: member.name, internal: [...internal] })
   }
   return {
     packages,
