@@ -1,0 +1,37 @@
+# Automated dependency updates.
+#
+# The lockfile is committed and dependency changes are a review focus, so updates arrive
+# as small reviewable pull requests instead of drifting silently until a reinstall.
+#
+# GitHub Actions are pinned by commit SHA with the tag in a comment. Dependabot rewrites
+# the SHA and the comment together, which is the only way an update stays reviewable: a
+# moved tag is code nobody reviewed running with this repository's token.
+#
+# Minor and patch updates are grouped into one pull request per ecosystem. A major
+# update keeps its own pull request, because an engines floor or a breaking API change
+# has to be read, not skimmed in a bundle.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      actions-minor-patch:
+        update-types:
+          - minor
+          - patch

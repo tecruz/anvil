@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@anvil/audit": "*",
+    "@anvil/core": "*",
     "@anvil/playbooks": "*",
     "@anvil/profile": "*"
   }
