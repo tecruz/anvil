@@ -49,6 +49,7 @@ export {
   detectDocumentedCommands,
   detectGenericTooling,
   detectInstructionFiles,
+  detectWorkflowEnvironment,
   detectWorkflowReferences,
   globToRegExp,
   makefileTargets,
@@ -102,6 +103,7 @@ export {
   toPosix,
   type Vcs,
   type VcsHost,
+  type WorkflowEnvironmentReference,
   type WorkflowReference,
 } from './types.ts'
 export {
