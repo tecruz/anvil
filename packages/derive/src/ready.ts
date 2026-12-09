@@ -130,6 +130,26 @@ export interface ReadyEnvVar {
 }
 
 /**
+ * A name a CI workflow references, as a citation rather than a verified requirement.
+ *
+ * Anvil does not read a workflow's value or decide whether the workflow needs the name at
+ * this moment: it reports what the files say, so a reviewer can open the cited line. A name
+ * here never decides the report's status -- a CI secret is not a local need.
+ */
+export interface ReadyCiEnvironment {
+  /** The environment variable or secret name. Anvil never reads a value. */
+  name: string
+  /** Repo-relative `file:line` citations, deduplicated and in workflow order. */
+  evidence: string[]
+  /**
+   * True when `anvil.config.json` declares the same name as an environment variable,
+   * credential or access requirement, so another section already carries its observed
+   * status. A name only referenced by a workflow stays unverified.
+   */
+  declared: boolean
+}
+
+/**
  * Whether something is accepting connections on a declared service's port.
  *
  * `reachable` is not `healthy`: it says a socket opened, not that the service is ready to
@@ -264,6 +284,11 @@ export interface ReadyReport {
   access: ReadyAccess[]
   hardware: ReadyHardware[]
   context: ReadyContext[]
+  /**
+   * Names CI workflows reference, with their lines. Informational: they are never required,
+   * never verified, and never decide `status` or the summary.
+   */
+  ciEnvironment: ReadyCiEnvironment[]
   actions: ReadyAction[]
   warnings: string[]
 }
@@ -996,6 +1021,7 @@ export async function buildReadyReport(options: BuildReadyOptions): Promise<Read
   const access = collectAccess(declared.access, check, environment)
   const hardware = collectHardware(declared.hardware, check, environment)
   const context = collectContext(profile)
+  const ciEnvironment = collectCiEnvironment(profile, declared)
   const warnings = collectWarnings(profile, declared.commands)
   const actions = proposeActions(tools, env, services, references, credentials, access, hardware, context)
   // Only required needs decide the status. An optional, playbook-suggested tool or a
@@ -1064,6 +1090,7 @@ export async function buildReadyReport(options: BuildReadyOptions): Promise<Read
     access,
     hardware,
     context,
+    ciEnvironment,
     actions,
     warnings,
   }
@@ -1331,6 +1358,33 @@ function envState(item: ReadyEnvVar): ReadinessState {
   if (item.status === 'unknown') return 'unknown'
   // `missing` and `empty` both block: an empty value is not a usable configuration.
   return 'blocked'
+}
+
+/**
+ * Names the CI workflows reference, grouped by name.
+ *
+ * A workflow name is not a requirement: it may be optional, runner-provided, or already
+ * declared. Grouping keeps one entry per name with every citing line, and a declared name
+ * is marked so the report does not present the same need twice as unrelated facts.
+ */
+function collectCiEnvironment(profile: ProjectProfile, declared: ProjectConfig): ReadyCiEnvironment[] {
+  const declaredNames = new Set([
+    ...declared.env.map((entry) => entry.name),
+    ...declared.credentials.flatMap((entry) => entry.env ?? []),
+    ...declared.access.flatMap((entry) => entry.env ?? []),
+  ])
+  const byName = new Map<string, string[]>()
+  // Additive in schema version 1: an older profile has no field, which is an empty list
+  // here, never a reason to fail the report.
+  for (const reference of profile.workflowEnvironment ?? []) {
+    const citation = `${reference.file}:${reference.line}`
+    const citations = byName.get(reference.name) ?? []
+    if (!citations.includes(citation)) citations.push(citation)
+    byName.set(reference.name, citations)
+  }
+  return [...byName.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, evidence]) => ({ name, evidence, declared: declaredNames.has(name) }))
 }
 
 /**
