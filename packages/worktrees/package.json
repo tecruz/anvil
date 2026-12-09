@@ -16,5 +16,8 @@
     "@anvil/pr": "*",
     "@anvil/profile": "*",
     "@anvil/tickets": "*"
+  },
+  "devDependencies": {
+    "@anvil/providers": "*"
   }
 }

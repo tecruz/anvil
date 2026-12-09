@@ -41,8 +41,9 @@ const BASELINE_PATH = join(repoRoot, 'coverage-baseline.json')
  * A point of slack, in percentage points.
  *
  * Coverage is not perfectly identical across operating systems: a Windows-only branch
- * exists and a POSIX-only one does too. Half a point is smaller than any real regression
- * worth missing and larger than the noise those branches produce.
+ * exists and a POSIX-only one does too. Half a point is a provisional allowance for that
+ * noise -- it has to be confirmed once a baseline is armed, because a baseline measured on
+ * one OS is only honest if the other OSes land within it.
  */
 const DEFAULT_TOLERANCE = 0.5
 
@@ -123,7 +124,10 @@ export function aggregateLcov(lcov: string, root: string = repoRoot): Record<str
 
 /** Read and validate a baseline file. Throws with the field that is wrong, not a stack. */
 export function parseBaseline(text: string): CoverageBaseline {
-  const value = JSON.parse(text) as Partial<CoverageBaseline>
+  const value = JSON.parse(text) as Partial<CoverageBaseline> | null
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('coverage baseline: expected a JSON object')
+  }
   if (value.schemaVersion !== 1) throw new Error('coverage baseline: expected schemaVersion 1')
   if (typeof value.groups !== 'object' || value.groups === null || Array.isArray(value.groups)) {
     throw new Error('coverage baseline: expected a groups object')
@@ -131,6 +135,9 @@ export function parseBaseline(text: string): CoverageBaseline {
   for (const [group, entry] of Object.entries(value.groups)) {
     if (typeof entry?.lines !== 'number' || !Number.isFinite(entry.lines)) {
       throw new Error(`coverage baseline: group ${group} has no numeric lines value`)
+    }
+    if (entry.lines < 0 || entry.lines > 100) {
+      throw new Error(`coverage baseline: group ${group} has lines ${entry.lines}, outside 0..100`)
     }
   }
   return value as CoverageBaseline
@@ -160,6 +167,14 @@ export function compareCoverage(
     if (percent + tolerance < expected) {
       failures.push(`${group}: ${percent.toFixed(2)}% is below the baseline ${expected.toFixed(2)}%`)
     }
+  }
+  // A group this run measured but the baseline does not know is new code the ratchet
+  // would otherwise ignore forever. Arming the baseline is a deliberate, reviewed step.
+  for (const group of Object.keys(measured).sort()) {
+    if (baseline.groups[group] !== undefined) continue
+    failures.push(
+      `${group}: ${linesPercent(measured[group] as GroupCoverage).toFixed(2)}% measured but not in the baseline; re-arm with --write-baseline`,
+    )
   }
   return failures
 }
@@ -206,18 +221,38 @@ function measure(): { lcov: string } | { status: number } {
   }
 }
 
+/**
+ * The value after `flag`: undefined when absent, null when the flag has no value.
+ *
+ * A flag with no value must be an error, not a silent fallback to the default: `--lcov`
+ * alone would otherwise measure the whole suite and `--baseline` alone would compare
+ * against the committed baseline, and both look like they did what was asked.
+ */
+function optionValue(argv: string[], flag: string): string | undefined | null {
+  const index = argv.indexOf(flag)
+  if (index === -1) return undefined
+  return argv[index + 1] ?? null
+}
+
 function main(): number {
   const argv = process.argv.slice(2)
   const writeBaseline = argv.includes('--write-baseline')
-  const lcovIndex = argv.indexOf('--lcov')
-  const lcovPath = lcovIndex === -1 ? undefined : argv[lcovIndex + 1]
-  const baselineIndex = argv.indexOf('--baseline')
-  const baselineArg = baselineIndex === -1 ? undefined : argv[baselineIndex + 1]
+  const lcovPath = optionValue(argv, '--lcov')
+  const baselineArg = optionValue(argv, '--baseline')
+  if (lcovPath === null || baselineArg === null) {
+    console.error('usage: check-coverage [--write-baseline] [--lcov <path>] [--baseline <path>]')
+    return 1
+  }
   const baselinePath = baselineArg === undefined ? BASELINE_PATH : resolve(baselineArg)
 
   let lcov: string
   if (lcovPath !== undefined) {
-    lcov = readFileSync(resolve(lcovPath), 'utf8')
+    const path = resolve(lcovPath)
+    if (!existsSync(path)) {
+      console.error(`coverage: no such lcov file: ${lcovPath}`)
+      return 1
+    }
+    lcov = readFileSync(path, 'utf8')
   } else {
     const result = measure()
     if ('status' in result) return result.status
@@ -227,6 +262,12 @@ function main(): number {
   const measured = aggregateLcov(lcov)
 
   if (writeBaseline) {
+    // An empty baseline passes forever: every group would be "unknown" and no check would
+    // ever run. Refuse rather than arm a ratchet that cannot fail.
+    if (Object.keys(measured).length === 0) {
+      console.error('coverage: nothing measured; refusing to write an empty baseline')
+      return 1
+    }
     writeFileSync(baselinePath, `${JSON.stringify(toBaseline(measured), null, 2)}\n`)
     for (const [group, coverage] of Object.entries(measured).sort()) {
       console.log(

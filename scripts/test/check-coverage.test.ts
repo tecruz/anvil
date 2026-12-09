@@ -9,7 +9,12 @@
  */
 
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { aggregateLcov, compareCoverage, linesPercent, parseBaseline, toBaseline } from '../check-coverage.ts'
 
@@ -106,8 +111,53 @@ describe('coverage ratchet', () => {
   test('a baseline is validated on read, and written sorted and rounded', () => {
     assert.throws(() => parseBaseline('{"schemaVersion":2,"groups":{}}'), /schemaVersion 1/)
     assert.throws(() => parseBaseline('{"schemaVersion":1,"groups":{"x":{}}}'), /group x has no numeric lines/)
+    assert.throws(() => parseBaseline('null'), /expected a JSON object/)
+    assert.throws(() => parseBaseline('[]'), /expected a JSON object/)
+    assert.throws(() => parseBaseline('{"schemaVersion":1,"groups":{"x":{"lines":101}}}'), /outside 0\.\.100/)
     const written = toBaseline({ scripts: { hit: 1, total: 3 }, 'packages/core': { hit: 2, total: 3 } })
     assert.deepEqual(Object.keys(written.groups), ['packages/core', 'scripts'])
     assert.deepEqual(written.groups['packages/core'], { lines: 66.67 })
+  })
+
+  test('a measured group the baseline does not know fails instead of being ignored', () => {
+    const failures = compareCoverage(
+      {
+        'packages/core': { hit: 2, total: 3 },
+        'packages/audit': { hit: 1, total: 1 },
+        'packages/new': { hit: 1, total: 2 },
+      },
+      baseline,
+    )
+    assert.deepEqual(failures, ['packages/new: 50.00% measured but not in the baseline; re-arm with --write-baseline'])
+  })
+})
+
+describe('coverage command', () => {
+  const script = fileURLToPath(new URL('../check-coverage.ts', import.meta.url))
+
+  function run(args: string[]): { status: number | null; stderr: string } {
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
+    return { status: result.status, stderr: result.stderr }
+  }
+
+  test('a flag with no value is a usage error, not a silent fallback to a full run', () => {
+    const result = run(['--lcov'])
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /usage: check-coverage/)
+  })
+
+  test('refuses to arm an empty baseline: an lcov with no product lines would pass forever', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'anvil-coverage-test-'))
+    try {
+      const lcov = join(dir, 'lcov.info')
+      const baseline = join(dir, 'baseline.json')
+      writeFileSync(lcov, 'SF:packages/core/test/core.test.ts\nDA:1,1\nend_of_record\n')
+      const result = run(['--lcov', lcov, '--write-baseline', '--baseline', baseline])
+      assert.equal(result.status, 1)
+      assert.match(result.stderr, /refusing to write an empty baseline/)
+      assert.equal(existsSync(baseline), false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

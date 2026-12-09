@@ -10,5 +10,9 @@
   "dependencies": {
     "@anvil/profile": "*",
     "@anvil/tickets": "*"
+  },
+  "devDependencies": {
+    "@anvil/providers": "*",
+    "@anvil/worktrees": "*"
   }
 }
