@@ -30,6 +30,7 @@ import type {
 } from '@anvil/tickets'
 import { repositoryOf } from '@anvil/tickets'
 import type { ForgeTransport } from '@anvil/worktrees/ship'
+import { extractAcceptance } from './acceptance.ts'
 
 export interface RunResult {
   stdout: string
@@ -549,19 +550,6 @@ export function parseGhIssue(json: string, ref: TicketRef): Ticket {
     acceptance: extractAcceptance(raw.body),
     raw,
   }
-}
-
-/** Acceptance criteria, from either a checklist or a headed section. */
-function extractAcceptance(body: string | undefined): string[] {
-  if (body === undefined) return []
-  const checks = [...body.matchAll(/^\s*[-*]\s*\[[ xX]\]\s*(.+)$/gm)].map((m) => (m[1] ?? '').trim())
-  if (checks.length > 0) return checks
-  const section = /#+ *acceptance criteria[^\n]*\n([\s\S]*?)(?=\n#|$)/i.exec(body)
-  if (section === null) return []
-  return (section[1] ?? '')
-    .split('\n')
-    .map((l) => l.replace(/^\s*[-*]\s*/, '').trim())
-    .filter((l) => l !== '')
 }
 
 /** Detect the GitHub host from a remote URL, including GHE. */
