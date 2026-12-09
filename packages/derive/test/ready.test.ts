@@ -2708,3 +2708,84 @@ describe('buildReadyReport: context and conflicts stay visible', () => {
     assert.ok(report.warnings.some((w) => w.includes('stopped at 20000 files')))
   })
 })
+
+describe('buildReadyReport: CI environment names are citations', () => {
+  test('workflow names are listed with evidence and do not decide the status', async () => {
+    const report = await buildReadyReport({
+      profile: profileOf({
+        commands: { test: [{ cmd: 'npm test', source: 'detected', evidence: 'package.json:7' }] },
+        workflowEnvironment: [
+          { name: 'SUMMARY_API_KEY', file: '.github/workflows/ci.yml', line: 4 },
+          { name: 'GEMINI_API_KEY', file: '.github/workflows/ci.yml', line: 12 },
+          { name: 'GEMINI_API_KEY', file: '.github/workflows/release.yml', line: 20 },
+        ],
+      }),
+      matches: [],
+      declared: noDeclared,
+      check: true,
+      environment: env({ found: ['npm'] }),
+    })
+    assert.equal(report.status, 'verified')
+    assert.deepEqual(report.ciEnvironment, [
+      {
+        name: 'GEMINI_API_KEY',
+        evidence: ['.github/workflows/ci.yml:12', '.github/workflows/release.yml:20'],
+        declared: false,
+      },
+      { name: 'SUMMARY_API_KEY', evidence: ['.github/workflows/ci.yml:4'], declared: false },
+    ])
+  })
+
+  test('a name also declared in the config is marked, not presented as an unrelated fact', async () => {
+    const report = await buildReadyReport({
+      profile: profileOf({
+        workflowEnvironment: [{ name: 'GEMINI_API_KEY', file: '.github/workflows/ci.yml', line: 12 }],
+      }),
+      matches: [],
+      declared: { ...noDeclared, env: [{ name: 'GEMINI_API_KEY', required: false }] },
+      check: false,
+      environment: env(),
+    })
+    assert.equal(report.ciEnvironment[0]?.declared, true)
+    assert.equal(report.env[0]?.name, 'GEMINI_API_KEY')
+  })
+
+  test('a name declared as credential or access evidence is marked declared too', async () => {
+    const report = await buildReadyReport({
+      profile: profileOf({
+        workflowEnvironment: [
+          { name: 'API_TOKEN', file: '.github/workflows/ci.yml', line: 3 },
+          { name: 'VPN_UP', file: '.github/workflows/ci.yml', line: 4 },
+        ],
+      }),
+      matches: [],
+      declared: {
+        ...noDeclared,
+        credentials: [{ id: 'api', env: ['API_TOKEN'], required: false }],
+        access: [{ id: 'vpn', kind: 'vpn', env: ['VPN_UP'], required: false }],
+      },
+      check: false,
+      environment: env(),
+    })
+    assert.deepEqual(
+      report.ciEnvironment.map((entry) => [entry.name, entry.declared]),
+      [
+        ['API_TOKEN', true],
+        ['VPN_UP', true],
+      ],
+    )
+  })
+
+  test('an older profile without the additive field is an empty list, not a crash', async () => {
+    const legacy = JSON.parse(JSON.stringify(profileOf())) as ProjectProfile
+    delete (legacy as Partial<ProjectProfile>).workflowEnvironment
+    const report = await buildReadyReport({
+      profile: legacy,
+      matches: [],
+      declared: noDeclared,
+      check: false,
+      environment: env(),
+    })
+    assert.deepEqual(report.ciEnvironment, [])
+  })
+})

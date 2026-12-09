@@ -698,6 +698,13 @@ reports three states and never guesses between them.
   is touched. Without `--check` every hardware check is `unknown`.
 - **Context** — what the agent reads first. A global instruction file is not repository
   context, so a global-only setup is `unknown`, not `verified`.
+- **CI environment** — environment and secret names referenced by the repository's GitHub
+  workflow files (`${{ secrets.X }}`, `${{ env.X }}`, and keys under an `env:` mapping),
+  grouped by name with `file:line` evidence. A reference is a citation, not a requirement:
+  anvil never reads the value, never decides whether a workflow needs the name at this
+  moment, and these entries never change the report's status or summary. A name the owner
+  also declared in `project.env` is marked `declared`, and that declared entry carries the
+  observed status.
 
 `--check` never runs repository-controlled code. A bare tool name that resolves outside the
 repository is probed with a bounded, tool-specific command (`go version`, not `go --version`;
@@ -844,6 +851,10 @@ Presidency board: the next actions across up to three explicitly named checkouts
 order `anvil`, `CountryTracker` and `cannon-clash`. It does not scan siblings, enumerate
 GitHub, clone a repository or query the directory you launched it from. A missing checkout is
 shown as unavailable and does not stop the board from starting.
+
+The Office is opt-in and per-machine: the three slot names are fixed, and the roots come
+from your flags or your user-global `office.json`. It is a local view over the checkouts you
+name, not a hosted or shared team dashboard.
 
 Configure each slot with a repeatable flag:
 

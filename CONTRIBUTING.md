@@ -291,3 +291,21 @@ which is why the workflow also fails a run where nothing passed.
 
 `anvil playbook check` and the live suite are the only two checks that touch the network. If
 you change a command anvil sends to `gh`, or edit a playbook URL, run both.
+
+## High-risk changes with one maintainer
+
+`.github/workflows/**` is high risk because a change there can silently disable a check that
+everything else relies on. This repository has one maintainer, so "get a second pair of eyes"
+cannot mean a required approving review. What it means here:
+
+- The pull request says which workflow changed, what it now runs, and which required check
+  could be weakened, renamed or skipped by the change.
+- A change that removes, renames or makes a job non-blocking carries the before/after job list
+  and a green run on the final commit. Branch protection requires the eight CI contexts by
+  name, so a removed or renamed job blocks the merge until the repository settings are
+  deliberately updated. That catches the blunt case only: a job that keeps its name can still
+  be skipped or weakened (`if:`, `continue-on-error`, a removed step) while the run reports
+  green. Review the job's steps and conditions themselves, not only the colour of the run.
+- Ask for a review when another reviewer is available, and ask them to check that semantics
+  pass rather than the green check. When none is, the self-review above is written down in the
+  pull request rather than assumed.

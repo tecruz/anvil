@@ -202,6 +202,14 @@ export interface ProjectProfile {
    * without the field carries no pointers, never a claim that CI runs nothing.
    */
   workflowReferences: WorkflowReference[]
+  /**
+   * Environment, secret and variable names CI workflows reference, each with its line.
+   *
+   * A name is a citation, not a requirement: the workflow may be optional, the runner may
+   * provide it, and a name is never a value. Additive in schema version 1 -- an older profile
+   * without the field names no variables, never a claim that CI needs none.
+   */
+  workflowEnvironment: WorkflowEnvironmentReference[]
   /** How complete the walk and detector run were. Additive in schema version 1. */
   diagnostics: ProfileDiagnostics
 }
@@ -211,6 +219,21 @@ export interface WorkflowReference {
   /** Repo-relative POSIX path to a `.github/workflows/*.yml` file. */
   file: string
   /** One-based line number of a `run:` or `script:` key. */
+  line: number
+}
+
+/**
+ * One environment or secret name a workflow mentions, recorded as a citation.
+ *
+ * The value beside it is deliberately not carried: a profile is a document an agent reads,
+ * and a secret written into it would leak from there. Only the name and the line are kept.
+ */
+export interface WorkflowEnvironmentReference {
+  /** The variable name as written, e.g. `GEMINI_API_KEY`. Never its value. */
+  name: string
+  /** Repo-relative POSIX path to the workflow file. */
+  file: string
+  /** One-based line number of the reference. */
   line: number
 }
 
@@ -259,6 +282,7 @@ export function emptyProfile(root: string, vcs: Vcs): ProjectProfile {
     files: [],
     projectDir: '',
     workflowReferences: [],
+    workflowEnvironment: [],
     diagnostics: {
       truncated: false,
       fileLimit: 0,

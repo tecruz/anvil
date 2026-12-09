@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
-import { buildProfile, detectWorkflowReferences } from '@anvil/profile'
+import { buildProfile, detectWorkflowEnvironment, detectWorkflowReferences } from '@anvil/profile'
 
 const temps: string[] = []
 after(() => {
@@ -104,5 +104,100 @@ jobs:
     const { profile } = buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null })
     assert.deepEqual(profile.workflowReferences, [{ file, line: 4 }])
     assert.equal('ciChecks' in profile, false)
+  })
+})
+
+describe('detectWorkflowEnvironment', () => {
+  test('records env and secret names with their lines, never the values', () => {
+    const dir = repo({
+      [file]: `name: CI
+env:
+  GLOBAL_TOKEN: \${{ secrets.GLOBAL_TOKEN }}
+  PLAIN: hunter2
+jobs:
+  build:
+    steps:
+      - run: node deploy.js
+        env:
+          SUMMARY_API_KEY: \${{ secrets.SUMMARY }}
+          OTHER: \${{ env.SHARED }}
+`,
+    })
+    const found = detectWorkflowEnvironment(dir, new Set([file]))
+    assert.deepEqual(found, [
+      { name: 'GLOBAL_TOKEN', file, line: 3 },
+      { name: 'PLAIN', file, line: 4 },
+      { name: 'SUMMARY', file, line: 10 },
+      { name: 'SUMMARY_API_KEY', file, line: 10 },
+      { name: 'SHARED', file, line: 11 },
+      { name: 'OTHER', file, line: 11 },
+    ])
+    assert.equal(JSON.stringify(found).includes('hunter2'), false, 'a value is never carried')
+  })
+
+  test('a repeated reference is one citation, and non-workflow files are ignored', () => {
+    const dir = repo({
+      [file]: `jobs:\n  build:\n    steps:\n      - run: echo \${{ secrets.TOKEN }} \${{ secrets.TOKEN }}\n`,
+      'README.md': `TOKEN: \${{ secrets.README_ONLY }}\n`,
+    })
+    assert.deepEqual(detectWorkflowEnvironment(dir, new Set([file, 'README.md'])), [{ name: 'TOKEN', file, line: 4 }])
+  })
+
+  test('a profile exposes the names without turning them into checks', () => {
+    const dir = repo({ [file]: `env:\n  API_KEY: \${{ secrets.API_KEY }}\n` })
+    const { profile } = buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null })
+    assert.deepEqual(profile.workflowEnvironment, [{ name: 'API_KEY', file, line: 2 }])
+  })
+
+  test('a block scalar value is text, not env keys, but its expressions are still cited', () => {
+    const dir = repo({
+      [file]: `env:
+  SCRIPT: |
+    NOT_A_KEY: value
+    echo \${{ secrets.IN_SCRIPT }}
+`,
+    })
+    assert.deepEqual(detectWorkflowEnvironment(dir, new Set([file])), [
+      { name: 'SCRIPT', file, line: 2 },
+      // A run body is a script, but GitHub still expands expressions inside it.
+      { name: 'IN_SCRIPT', file, line: 4 },
+    ])
+  })
+
+  test('a one-line flow env mapping is read, and a URL in it is not a key', () => {
+    const dir = repo({ [file]: `env: { API_KEY: value, BASE_URL: 'https://example.test' }\n` })
+    assert.deepEqual(detectWorkflowEnvironment(dir, new Set([file])), [
+      { name: 'API_KEY', file, line: 1 },
+      { name: 'BASE_URL', file, line: 1 },
+    ])
+  })
+
+  test('a multi-line scalar continuation keeps the env mapping open', () => {
+    const dir = repo({
+      [file]: `env:
+  LONG: some text
+    continued text
+  AFTER: value
+`,
+    })
+    assert.deepEqual(detectWorkflowEnvironment(dir, new Set([file])), [
+      { name: 'LONG', file, line: 2 },
+      { name: 'AFTER', file, line: 4 },
+    ])
+  })
+
+  test('a step-level block scalar does not swallow the env mapping after it', () => {
+    const dir = repo({
+      [file]: `jobs:
+  build:
+    steps:
+      - run: |
+          echo hi
+        name: after
+        env:
+          LATE: value
+`,
+    })
+    assert.deepEqual(detectWorkflowEnvironment(dir, new Set([file])), [{ name: 'LATE', file, line: 8 }])
   })
 })
