@@ -218,6 +218,19 @@ function renderReady(report: ReadyReport, style: Style): string {
   )
 
   out.push('')
+  out.push(s.bold('CI environment'))
+  out.push(
+    report.ciEnvironment.length === 0
+      ? s.dim('  (no workflow references)')
+      : report.ciEnvironment
+          .map((e) => {
+            const declared = e.declared ? s.dim(' declared in anvil.config.json') : ''
+            return `  ${e.name.padEnd(24)} ${statusTag('unknown', s)}${declared} ${s.dim(e.evidence.join(', '))}`
+          })
+          .join('\n'),
+  )
+
+  out.push('')
   out.push(s.bold('Services'))
   out.push(
     report.services.length === 0

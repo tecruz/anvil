@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
 
 /**
@@ -25,7 +25,10 @@ function repo(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), 'anvil-ready-'))
   temps.push(dir)
   execFileSync('git', ['init', '--initial-branch=main'], { cwd: dir, stdio: 'pipe' })
-  for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), content)
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true })
+    writeFileSync(join(dir, name), content)
+  }
   return dir
 }
 
@@ -295,5 +298,38 @@ describe('anvil ready', () => {
     )
     assert.equal(action?.command, 'echo install-it-yourself')
     assert.equal(action?.requiresApproval, true)
+  })
+
+  test('workflow environment names are rendered as citations, and a declared one is marked', () => {
+    const dir = repo({
+      'AGENTS.md': '# Notes\n\nNothing to run yet.\n',
+      'anvil.config.json': JSON.stringify({ project: { env: [{ name: 'GEMINI_API_KEY', required: false }] } }),
+      '.github/workflows/ci.yml': [
+        'name: CI',
+        'jobs:',
+        '  build:',
+        '    steps:',
+        `      - run: echo \${{ secrets.GEMINI_API_KEY }} \${{ secrets.UNKNOWN_TOKEN }}`,
+        '',
+      ].join('\n'),
+    })
+
+    // The JSON contract carries one entry per name, with every citing line.
+    const json = runReady(dir, ['--json'])
+    assert.equal(json.code, 0, json.stderr)
+    assert.deepEqual(dataOf(json).ciEnvironment, [
+      { name: 'GEMINI_API_KEY', evidence: ['.github/workflows/ci.yml:5'], declared: true },
+      { name: 'UNKNOWN_TOKEN', evidence: ['.github/workflows/ci.yml:5'], declared: false },
+    ])
+
+    // The human report names the section, the citation, and only the declared name's origin.
+    const human = runReady(dir, [])
+    assert.equal(human.code, 0, human.stderr)
+    assert.match(human.stdout, /CI environment/)
+    assert.match(
+      human.stdout,
+      /GEMINI_API_KEY\s+unknown\s+declared in anvil\.config\.json\s+\.github\/workflows\/ci\.yml:5/,
+    )
+    assert.match(human.stdout, /UNKNOWN_TOKEN\s+unknown\s+\.github\/workflows\/ci\.yml:5/)
   })
 })

@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { addCommand, addRisk, addTool, COMMIT_HOOK_FILES, type ProfileDraft } from './detector.ts'
 import { evidence } from './manifest.ts'
-import type { CommandKind, Docs, InstructionFile, WorkflowReference } from './types.ts'
+import type { CommandKind, Docs, InstructionFile, WorkflowEnvironmentReference, WorkflowReference } from './types.ts'
 import { firstExisting, type ProfileReadBoundary, readText } from './walk.ts'
 
 function readAt(boundary: ProfileReadBoundary | undefined, path: string) {
@@ -669,6 +669,119 @@ export function detectWorkflowReferences(
     }
   }
   return references
+}
+
+const MAX_WORKFLOW_ENVIRONMENT = 200
+
+/** An expression that names a secret or environment variable: `${{ secrets.NAME }}`. */
+const WORKFLOW_ENV_EXPRESSION = /\$\{\{\s*(?:secrets|env)\.([A-Za-z_][A-Za-z0-9_]*)/g
+
+/** An `env:` key opening a block mapping, with the indent before its dash. */
+const WORKFLOW_ENV_BLOCK = /^(\s*(?:-\s+)?)env\s*:\s*(?:#.*)?$/
+
+/** The same key with a one-line flow mapping: `env: { API_KEY: value }`. */
+const WORKFLOW_ENV_FLOW = /^(\s*(?:-\s+)?)env\s*:\s*\{(.*)\}\s*(?:#.*)?$/
+
+/** Keys inside a flow mapping, anchored after `{` or `,` so a URL is not read as a key. */
+const FLOW_KEY = /(?:^|[,{])\s*([A-Za-z_][A-Za-z0-9_]*)\s*:/g
+
+/** A mapping key inside an `env:` block, the prefix that sets its effective indent, and its value. */
+const WORKFLOW_KEY = /^(\s*(?:-\s+)?)([A-Za-z_][A-Za-z0-9_]*)\s*:(.*)$/
+
+/** A mapping value that opens a block scalar (`|` or `>`, with optional modifiers). */
+const BLOCK_SCALAR_VALUE = /^\s*[|>][0-9+-]*\s*(?:#.*)?$/
+
+/** Any mapping key whose value opens a block scalar, at any indent. */
+const BLOCK_SCALAR_KEY = /^(\s*(?:-\s+)?)[A-Za-z_][A-Za-z0-9_.-]*\s*:\s*[|>][0-9+-]*\s*(?:#.*)?$/
+
+/**
+ * Environment and secret names a workflow references, with `file:line` evidence.
+ *
+ * This is the same citation-only contract as {@link detectWorkflowReferences}: a name is
+ * recorded because a file says it, not because the project needs it. The value beside a
+ * name is never read into the profile -- the line is scanned for the name alone -- so a
+ * secret cannot leak through the profile an agent later reads.
+ *
+ * It is a line scan, not a YAML parser. It reads `${{ secrets.X }}` / `${{ env.X }}`
+ * expressions anywhere (a block-script line included, because GitHub expands expressions
+ * there), keys of a block `env:` mapping, and keys of a one-line flow `env: { ... }`.
+ * Block-scalar content is not read as mapping structure, so a `KEY:` inside a shell script
+ * is not mistaken for an env key, but a multi-line flow mapping is not read either. A name
+ * under an `env:` mapping is included because that is where a workflow usually turns a
+ * secret into the variable a step actually uses.
+ */
+export function detectWorkflowEnvironment(
+  root: string,
+  files: ReadonlySet<string>,
+  boundary?: ProfileReadBoundary,
+): WorkflowEnvironmentReference[] {
+  const out: WorkflowEnvironmentReference[] = []
+  const seen = new Set<string>()
+  const add = (name: string, file: string, line: number): boolean => {
+    const key = `${file}\0${line}\0${name}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push({ name, file, line })
+    }
+    // A duplicate is not a reason to stop; only the cap is.
+    return out.length < MAX_WORKFLOW_ENVIRONMENT
+  }
+
+  for (const rel of [...files].sort()) {
+    if (!rel.startsWith('.github/workflows/') || !/\.ya?ml$/.test(rel)) continue
+    const { text } = readAt(boundary, join(root, ...rel.split('/')))
+    if (text === null) continue
+    // The effective indent of the `env:` mapping currently open, or null when none is.
+    // Keys at a deeper indent belong to it; a line at or above it closes the mapping.
+    let envIndent: number | null = null
+    // The effective indent of a block-scalar key whose content is still being read.
+    let scalarIndent: number | null = null
+    for (const [index, line] of text.split('\n').entries()) {
+      const lineNumber = index + 1
+      // Expressions are read everywhere, including inside a block script: GitHub expands
+      // them there, so a secret reference in a run body is real.
+      for (const match of line.matchAll(WORKFLOW_ENV_EXPRESSION)) {
+        if (!add(match[1] as string, rel, lineNumber)) return out
+      }
+      const indent = (/^\s*/.exec(line) as RegExpExecArray)[0].length
+      if (scalarIndent !== null) {
+        // A block scalar's content ends at the first line not indented past its key.
+        if (line.trim() === '' || indent > scalarIndent) continue
+        scalarIndent = null
+      }
+      const flow = WORKFLOW_ENV_FLOW.exec(line)
+      if (flow !== null) {
+        for (const match of (flow[2] as string).matchAll(FLOW_KEY)) {
+          if (!add(match[1] as string, rel, lineNumber)) return out
+        }
+        envIndent = null
+        continue
+      }
+      const envKey = WORKFLOW_ENV_BLOCK.exec(line)
+      if (envKey !== null) {
+        envIndent = (envKey[1] as string).length
+        continue
+      }
+      if (envIndent !== null) {
+        if (line.trim() === '' || /^\s*#/.test(line)) continue
+        if (indent <= envIndent) {
+          envIndent = null
+        } else {
+          const key = WORKFLOW_KEY.exec(line)
+          // A line at a deeper indent without a key is a continuation of the previous
+          // value, not the end of the mapping.
+          if (key !== null) {
+            if (!add(key[2] as string, rel, lineNumber)) return out
+            if (BLOCK_SCALAR_VALUE.test(key[3] as string)) scalarIndent = (key[1] as string).length
+          }
+          continue
+        }
+      }
+      const block = BLOCK_SCALAR_KEY.exec(line)
+      if (block !== null) scalarIndent = (block[1] as string).length
+    }
+  }
+  return out
 }
 
 function looksLikeCommandLine(line: string, inFence = false): boolean {
