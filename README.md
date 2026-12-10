@@ -4,7 +4,7 @@ An AI-ready dev harness. It audits a repository for AI-readiness, derives the ag
 from what it actually detects, and works tickets in parallel git worktrees.
 
 The premise is narrow and falsifiable: an agent that cannot verify its own work produces
-diffs nobody can review. So everything here is built around *evidence* — every command anvil
+diffs nobody can review. So everything here is built around _evidence_ — every command anvil
 reports is backed by a file and a line number, and a rule that cannot prove its claim says so
 rather than guessing.
 
@@ -66,12 +66,12 @@ Three things worth knowing:
 Start with `anvil doctor` on a repository you know. Here is one real finding from this
 repository, condensed from the full report:
 
-| From the real report | What it means |
-| --- | --- |
-| `TEST_FAST` | The rule passed, with both claims found. |
-| `test:changed` | The npm script behind the command, labelled `documented` and `detected`. |
-| `README.md:172` | The line in this document that names the command. |
-| `package.json:51` | The line that defines the script. |
+| From the real report | What it means                                                            |
+| -------------------- | ------------------------------------------------------------------------ |
+| `TEST_FAST`          | The rule passed, with both claims found.                                 |
+| `test:changed`       | The npm script behind the command, labelled `documented` and `detected`. |
+| `README.md:172`      | The line in this document that names the command.                        |
+| `package.json:51`    | The line that defines the script.                                        |
 
 Anvil reports both because a documented command that no longer runs is a defect and an
 executable command nobody documented is invisible to an agent. When a finding is `fail` or `na`,

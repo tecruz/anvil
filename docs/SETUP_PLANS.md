@@ -33,17 +33,17 @@ declared command is intended to be displayed. Refer to environment variable name
 
 The normal CLI envelope carries a `SetupPlan` in its `data` field:
 
-| Field | Meaning |
-| --- | --- |
-| `schemaVersion`, `kind` | `1`, `"setup-plan"` |
-| `status` | Always `"proposed"`, never verified or completed |
-| `executed`, `executionSupported` | Both `false` |
-| `approval` | Always `"not-granted"` |
-| `repository` | Physical root, HEAD commit or `null`, and Git worktree state |
-| `inputsDigest` | SHA-256 of the fields actions are built from: each `install` command's index, text and directory; each tool with an `install`, its index, id, install text, version range and `required`; and the default working directory |
-| `actions` | Ordered owner-declared install proposals |
-| `warnings` | Explicit limits and missing knowledge |
-| `digest` | SHA-256 of the canonical payload excluding `digest` itself |
+| Field                            | Meaning                                                                                                                                                                                                                     |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schemaVersion`, `kind`          | `1`, `"setup-plan"`                                                                                                                                                                                                         |
+| `status`                         | Always `"proposed"`, never verified or completed                                                                                                                                                                            |
+| `executed`, `executionSupported` | Both `false`                                                                                                                                                                                                                |
+| `approval`                       | Always `"not-granted"`                                                                                                                                                                                                      |
+| `repository`                     | Physical root, HEAD commit or `null`, and Git worktree state                                                                                                                                                                |
+| `inputsDigest`                   | SHA-256 of the fields actions are built from: each `install` command's index, text and directory; each tool with an `install`, its index, id, install text, version range and `required`; and the default working directory |
+| `actions`                        | Ordered owner-declared install proposals                                                                                                                                                                                    |
+| `warnings`                       | Explicit limits and missing knowledge                                                                                                                                                                                       |
+| `digest`                         | SHA-256 of the canonical payload excluding `digest` itself                                                                                                                                                                  |
 
 Each action records a stable declaration-index id, its configuration field in `source`,
 kind, tool id if applicable, exact command, repository-relative `cwd`, whether the action is
@@ -157,22 +157,22 @@ Containment is decided before the source is read, and an unreadable or unresolva
 
 The normal CLI envelope carries a `SetupExecutionPlan` in its `data` field:
 
-| Field | Meaning |
-| --- | --- |
-| `schemaVersion`, `kind` | `1`, `"setup-execution-plan"` |
-| `status` | Always `"proposed"` |
+| Field                            | Meaning                                                                                                                                                                          |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schemaVersion`, `kind`          | `1`, `"setup-execution-plan"`                                                                                                                                                    |
+| `status`                         | Always `"proposed"`                                                                                                                                                              |
 | `executed`, `executionSupported` | `executed` is false and `executionSupported` is true: the adapter can be applied, but this plan is not authority. Application requires a separate grant and `anvil setup apply`. |
-| `approval` | Always `"not-granted"` |
-| `adapter`, `adapterFingerprint` | `"local-skill/v1"` and a hash of its behaviour descriptor |
-| `repository` | Physical root, HEAD commit or `null`, and Git worktree state |
-| `inputsDigest` | SHA-256 of the adapter, fingerprint, name and source path |
-| `skill` | Validated skill name and exact destination path |
-| `source` | Repository-relative path, exact SHA-256, byte length and decoded content |
-| `operations` | Ordered directory and file operations, each with its precondition |
-| `effects` | Filesystem-only writes; no processes, network, credentials, deletion or overwrite |
-| `verification` | The narrow check a later verifier may run and what it cannot prove |
-| `warnings` | Explicit limits and missing knowledge |
-| `digest` | SHA-256 of the canonical payload excluding `digest` itself |
+| `approval`                       | Always `"not-granted"`                                                                                                                                                           |
+| `adapter`, `adapterFingerprint`  | `"local-skill/v1"` and a hash of its behaviour descriptor                                                                                                                        |
+| `repository`                     | Physical root, HEAD commit or `null`, and Git worktree state                                                                                                                     |
+| `inputsDigest`                   | SHA-256 of the adapter, fingerprint, name and source path                                                                                                                        |
+| `skill`                          | Validated skill name and exact destination path                                                                                                                                  |
+| `source`                         | Repository-relative path, exact SHA-256, byte length and decoded content                                                                                                         |
+| `operations`                     | Ordered directory and file operations, each with its precondition                                                                                                                |
+| `effects`                        | Filesystem-only writes; no processes, network, credentials, deletion or overwrite                                                                                                |
+| `verification`                   | The narrow check a later verifier may run and what it cannot prove                                                                                                               |
+| `warnings`                       | Explicit limits and missing knowledge                                                                                                                                            |
+| `digest`                         | SHA-256 of the canonical payload excluding `digest` itself                                                                                                                       |
 
 The file operation records `overwrite: false` and `publish: "temp-file-no-replace"`. The
 directory operations distinguish an existing real directory (`absent-or-real-directory`)
@@ -215,9 +215,9 @@ after decoding, and freezes the bytes in the protected store.
 
 The cache separates content from origin:
 
-| Record | Location | Binds |
-| --- | --- | --- |
-| Blob | `fetched/blobs/<sha256>` | The exact bytes, named by their hash |
+| Record | Location                    | Binds                                                                                            |
+| ------ | --------------------------- | ------------------------------------------------------------------------------------------------ |
+| Blob   | `fetched/blobs/<sha256>`    | The exact bytes, named by their hash                                                             |
 | Origin | `fetched/origins/<id>.json` | Host, repository, commit, path, blob hash, byte count, fetch time and the ref that was requested |
 
 Both records are written no-replace. A commit cannot change its content, so a second fetch of
@@ -287,19 +287,19 @@ Two record shapes exist. `local-skill/v1` keeps the shipped **v1** grant, byte-i
 saved plans and in-flight grants stay valid. `pinned-skill/v1` writes a **v2** grant, which
 duplicates the adapter's canonical `bindings` instead of a local `source` path:
 
-| Field | v1 (`local-skill/v1`) | v2 (`pinned-skill/v1`) |
-| --- | --- | --- |
-| `schemaVersion`, `kind` | `1`, `"setup-approval-grant"` | `2`, `"setup-approval-grant"` |
-| `permission` | `"apply-local-skill-once"` | `"apply-setup-plan-once"` |
-| `planDigest`, `adapter`, `adapterFingerprint` | The exact plan and adapter behaviour approved | Same |
-| `repository` | Physical root and the clean HEAD the grant was approved against | Same |
-| `source` | Repository-relative path, exact SHA-256 and byte length | Not present |
-| `bindings` | Not present | The origin block, the frozen content hash and size, and the skill name and destination |
-| `bindingsDigest` | Not present | SHA-256 of the canonical `bindings` object |
-| `skill` | The approved name and destination | The approved name and destination, duplicated inside `bindings` |
-| `operationsDigest` | SHA-256 of the ordered operations, including their preconditions | Same |
-| `issuedAt`, `expiresAt` | A short lifetime (ten minutes by default) | Same |
-| `maxAttempts` | Always `1` | Always `1` |
+| Field                                         | v1 (`local-skill/v1`)                                            | v2 (`pinned-skill/v1`)                                                                 |
+| --------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `schemaVersion`, `kind`                       | `1`, `"setup-approval-grant"`                                    | `2`, `"setup-approval-grant"`                                                          |
+| `permission`                                  | `"apply-local-skill-once"`                                       | `"apply-setup-plan-once"`                                                              |
+| `planDigest`, `adapter`, `adapterFingerprint` | The exact plan and adapter behaviour approved                    | Same                                                                                   |
+| `repository`                                  | Physical root and the clean HEAD the grant was approved against  | Same                                                                                   |
+| `source`                                      | Repository-relative path, exact SHA-256 and byte length          | Not present                                                                            |
+| `bindings`                                    | Not present                                                      | The origin block, the frozen content hash and size, and the skill name and destination |
+| `bindingsDigest`                              | Not present                                                      | SHA-256 of the canonical `bindings` object                                             |
+| `skill`                                       | The approved name and destination                                | The approved name and destination, duplicated inside `bindings`                        |
+| `operationsDigest`                            | SHA-256 of the ordered operations, including their preconditions | Same                                                                                   |
+| `issuedAt`, `expiresAt`                       | A short lifetime (ten minutes by default)                        | Same                                                                                   |
+| `maxAttempts`                                 | Always `1`                                                       | Always `1`                                                                             |
 
 A v2 grant is graded by recomputing `bindingsDigest` and comparing every binding with the
 rebuilt plan. The origin, content hash, size and destination must all agree; a duplicated
@@ -341,15 +341,15 @@ it names is removed.
 
 `anvil setup approval --grant <id>` reports one status:
 
-| Status | Meaning |
-| --- | --- |
-| `active` | Valid, current, unexpired, unused and not revoked |
-| `expired` | The expiry has passed |
-| `revoked` | Explicitly withdrawn |
-| `consumed` | An application attempt has already been reserved |
-| `stale` | Current inputs differ from the approved ones |
-| `invalid` | Malformed or inconsistent record |
-| `unknown` | The record, store, or current repository state cannot be inspected reliably |
+| Status     | Meaning                                                                     |
+| ---------- | --------------------------------------------------------------------------- |
+| `active`   | Valid, current, unexpired, unused and not revoked                           |
+| `expired`  | The expiry has passed                                                       |
+| `revoked`  | Explicitly withdrawn                                                        |
+| `consumed` | An application attempt has already been reserved                            |
+| `stale`    | Current inputs differ from the approved ones                                |
+| `invalid`  | Malformed or inconsistent record                                            |
+| `unknown`  | The record, store, or current repository state cannot be inspected reliably |
 
 `anvil setup revoke --grant <id>` is terminal and idempotent; revoking a revoked grant
 reports `revoked`, but a `consumed` grant already started its attempt and cannot be revoked.
@@ -414,12 +414,12 @@ validated name and the exact destination, so an adapter can name what the attemp
 without a local source shape. Every v2 operation is persisted as `attempting` before its
 syscall, which is why an exception after a mutation started is `partial` rather than `failed`.
 
-| Journal state | Meaning |
-| --- | --- |
-| `started` | The attempt is in progress. It is reported as `interrupted` only when it is still `started` after the reader holds the repository lock. |
-| `succeeded` | The reviewed bytes were installed and independently verified. |
-| `failed` | Nothing was mutated; the attempt is over. |
-| `partial` | Something was mutated, or verification failed; the outcome is not a completed integration. |
+| Journal state | Meaning                                                                                                                                 |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `started`     | The attempt is in progress. It is reported as `interrupted` only when it is still `started` after the reader holds the repository lock. |
+| `succeeded`   | The reviewed bytes were installed and independently verified.                                                                           |
+| `failed`      | Nothing was mutated; the attempt is over.                                                                                               |
+| `partial`     | Something was mutated, or verification failed; the outcome is not a completed integration.                                              |
 
 The journal is written with private permissions and read without following links or
 multiply-linked files. It belongs to one grant and one plan; a journal that disagrees with
@@ -429,13 +429,13 @@ them is rejected as `interrupted`, never trusted as success.
 
 `setup apply` reports one status on its payload:
 
-| Status | Meaning |
-| --- | --- |
-| `applied` | The reviewed bytes are installed and the independent verifier passed |
-| `failed` | The attempt was reserved but no repository write completed |
-| `partial` | Something was written, or the installed bytes could not be verified |
+| Status        | Meaning                                                                                                  |
+| ------------- | -------------------------------------------------------------------------------------------------------- |
+| `applied`     | The reviewed bytes are installed and the independent verifier passed                                     |
+| `failed`      | The attempt was reserved but no repository write completed                                               |
+| `partial`     | Something was written, or the installed bytes could not be verified                                      |
 | `interrupted` | An earlier attempt was reserved and no live writer holds its lock, but it has no usable terminal outcome |
-| `refused` | The plan, grant or repository check prevented any attempt |
+| `refused`     | The plan, grant or repository check prevented any attempt                                                |
 
 Only `applied` exits **0**. A recorded `succeeded` journal that still verifies is reported as
 `applied` with `executed: false` and `alreadyApplied: true`, so repeating the command is safe

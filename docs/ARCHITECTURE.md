@@ -1,7 +1,7 @@
 # Architecture
 
 How anvil is put together, and where each piece's state lives. The [ADRs](adr/) record
-*why* each decision was made; this document records what the system actually is today.
+_why_ each decision was made; this document records what the system actually is today.
 
 ## The pipeline
 
@@ -81,26 +81,26 @@ the explicit request for no network at all. See the
 Fourteen packages, one directory each, no package depending on a higher layer than its
 own. The import graph below is the real one, read from the source.
 
-| Package | Responsibility | Imports |
-| --- | --- | --- |
-| `packages/core` | Shared types, config resolution, argument parsing, the output contract, process execution | — |
-| `packages/profile` | Stack detection: the `ProjectProfile` | `core` |
-| `packages/audit` | The readiness rules engine, the findings, the score | `profile` |
-| `packages/playbooks` | The guidance registry: loading, matching, planning, rot checks | `core`, `profile`, `audit` |
-| `packages/discovery` | What the ecosystem published that the curated registry does not know, and the skills already installed on this machine | `core`, `playbooks` |
-| `packages/derive` | The LLM seam: brief, generate, validate, diff, staging | `core`, `profile`, `audit`, `playbooks` |
-| `packages/git` | Git operations, worktree preflight, path normalisation | `core` |
-| `packages/tickets` | The canonical ticket model, reference parsing, and the provider interface | `core`, `profile` |
-| `packages/providers` | The `gh`, Jira Cloud and local-markdown providers, the shared contract tests, and the one place a command resolves which provider to use | `core`, `tickets`, `worktrees` |
-| `packages/pr` | Pull request construction: title, body, risk checklist, reviewers | `profile`, `tickets` |
-| `packages/worktrees` | Claims, the crew, the ship pipeline | `core`, `git`, `pr`, `profile`, `tickets` |
-| `packages/cli` | The command surface: parsing, help, output, exit codes, the stdio MCP server and the loopback dashboards | all of the above |
-| `packages/dashboard` | The optional local read-only overview and the isolated Office portfolio listener: loopback HTTP servers over CLI JSON and staging diffs | — (Node built-ins only) |
-| `packages/plugin-opencode` | The opencode plugin: four tools, a compaction hook, a session recorder | — (it shells out to the CLI) |
+| Package                    | Responsibility                                                                                                                           | Imports                                   |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `packages/core`            | Shared types, config resolution, argument parsing, the output contract, process execution                                                | —                                         |
+| `packages/profile`         | Stack detection: the `ProjectProfile`                                                                                                    | `core`                                    |
+| `packages/audit`           | The readiness rules engine, the findings, the score                                                                                      | `profile`                                 |
+| `packages/playbooks`       | The guidance registry: loading, matching, planning, rot checks                                                                           | `core`, `profile`, `audit`                |
+| `packages/discovery`       | What the ecosystem published that the curated registry does not know, and the skills already installed on this machine                   | `core`, `playbooks`                       |
+| `packages/derive`          | The LLM seam: brief, generate, validate, diff, staging                                                                                   | `core`, `profile`, `audit`, `playbooks`   |
+| `packages/git`             | Git operations, worktree preflight, path normalisation                                                                                   | `core`                                    |
+| `packages/tickets`         | The canonical ticket model, reference parsing, and the provider interface                                                                | `core`, `profile`                         |
+| `packages/providers`       | The `gh`, Jira Cloud and local-markdown providers, the shared contract tests, and the one place a command resolves which provider to use | `core`, `tickets`, `worktrees`            |
+| `packages/pr`              | Pull request construction: title, body, risk checklist, reviewers                                                                        | `profile`, `tickets`                      |
+| `packages/worktrees`       | Claims, the crew, the ship pipeline                                                                                                      | `core`, `git`, `pr`, `profile`, `tickets` |
+| `packages/cli`             | The command surface: parsing, help, output, exit codes, the stdio MCP server and the loopback dashboards                                 | all of the above                          |
+| `packages/dashboard`       | The optional local read-only overview and the isolated Office portfolio listener: loopback HTTP servers over CLI JSON and staging diffs  | — (Node built-ins only)                   |
+| `packages/plugin-opencode` | The opencode plugin: four tools, a compaction hook, a session recorder                                                                   | — (it shells out to the CLI)              |
 
 Two consequences worth knowing:
 
-- **The root manifest is the package.** The root `package.json` *is* the npm package
+- **The root manifest is the package.** The root `package.json` _is_ the npm package
   ([ADR-0007](adr/0007-distribution-git-install.md)), and esbuild inlines every other
   package into one file, `packages/cli/dist/cli.js`. Zero runtime dependencies, one
   file, and it runs in a locked-down network. `packages/cli` keeps its own manifest for
@@ -150,11 +150,11 @@ provider that was actually used, so `ship` and `issue sync` never have to guess.
 unknown provider is refused with the list of the supported ones; a GitLab URL is
 recognised and refused that way rather than parsed as a local ticket.
 
-| Provider | Transport | Account | Network | Capabilities | State mapping |
-| --- | --- | --- | --- | --- | --- |
-| `local` | markdown files in `ANVIL_TICKETS_DIR` | none | none | `create`, `list`, `comment`, `transition`, `link` | native `state:` frontmatter |
-| `github` | `gh`, always `execFile` with an argument array | `gh auth login` | yes, through `gh` | `create`, `list`, `comment`, `transition`, `link` | open/closed; `in_progress`, `in_review`, `wontfix` are labels |
-| `jira` | Jira Cloud REST API v3 over `fetch`, injectable for tests | `JIRA_EMAIL` + `JIRA_API_TOKEN` | yes | `create`, `list`, `comment`, `transition`, `link` | status category, status name for review, resolution for `wontfix` |
+| Provider | Transport                                                 | Account                         | Network           | Capabilities                                      | State mapping                                                     |
+| -------- | --------------------------------------------------------- | ------------------------------- | ----------------- | ------------------------------------------------- | ----------------------------------------------------------------- |
+| `local`  | markdown files in `ANVIL_TICKETS_DIR`                     | none                            | none              | `create`, `list`, `comment`, `transition`, `link` | native `state:` frontmatter                                       |
+| `github` | `gh`, always `execFile` with an argument array            | `gh auth login`                 | yes, through `gh` | `create`, `list`, `comment`, `transition`, `link` | open/closed; `in_progress`, `in_review`, `wontfix` are labels     |
+| `jira`   | Jira Cloud REST API v3 over `fetch`, injectable for tests | `JIRA_EMAIL` + `JIRA_API_TOKEN` | yes               | `create`, `list`, `comment`, `transition`, `link` | status category, status name for review, resolution for `wontfix` |
 
 Three implementation rules make the GitHub provider honest:
 
@@ -190,7 +190,7 @@ Three rules make the Jira provider honest:
   acceptance extractor works. Ticket text is never treated as markup for anything except
   ADF, and an unknown node keeps its text rather than disappearing.
 - **Transitions are workflow-driven.** The provider asks the issue which transitions are
-  available *now* and maps the target state onto them. `in_review` is a review-shaped
+  available _now_ and maps the target state onto them. `in_review` is a review-shaped
   status name within Jira's `indeterminate` category; `wontfix` needs a done status whose
   transition offers a rejection resolution. A target the workflow cannot reach is refused
   with the available names, not silently skipped. `list` narrows with JQL and follows
@@ -220,7 +220,7 @@ no account, no network and no GitHub CLI keeps the whole ticket workflow. Detect
 audit and `doctor` do not build a provider at all, so they gained no network call from
 this.
 
-A separate read-only detector in `packages/profile/src/trackers.ts` reports *candidates*
+A separate read-only detector in `packages/profile/src/trackers.ts` reports _candidates_
 for a tracker from local files: issue templates, contributor/security/README text, issue-key
 conventions and the remote host. It cannot prove a server-side fact such as "Issues
 enabled", so its contract is a candidate set with `file:line` evidence and a confidence,
@@ -235,16 +235,16 @@ Everything that crosses a package boundary is a typed object, and every payload 
 published — the profile, the report, the plan, the brief, the envelope — carries a
 `schemaVersion`, published rather than implied.
 
-| Contract | Defined in | What it carries |
-| --- | --- | --- |
-| `ProjectProfile` | `packages/profile/src/types.ts` | the repository as facts: languages, modules, stacks, commands, read-only workflow `file:line` citations (`workflowReferences`) and the environment/secret names those workflows mention (`workflowEnvironment`, names only, never values), tooling, docs, risk paths, instruction files, and `diagnostics` for scan completeness |
-| `Finding` | `packages/audit/src/types.ts` | one rule's verdict: `pass`, `warn`, `fail` or `na`, a severity, evidence, and a fix |
-| `Plan` | `packages/playbooks/src/plan.ts` | ranked suggestions in three tiers, with the satisfied ones counted and left out |
-| `Brief` | `packages/derive/src/brief.ts` | verified facts, the `gaps` that keep generated guidance honest, the evidence-use rules, and the context questions anvil did not answer |
-| `ReadyReport` | `packages/derive/src/ready.ts` | what an AI needs and whether it is here: commands, tools, environment, services, references, credentials, access, hardware, context, CI environment names cited from workflows (never verified, never deciding status), and the setup actions proposed (never run) |
-| `Ticket` | `packages/tickets/src/index.ts` | the canonical ticket: the provider's own `state`, a normalized one, and the raw payload |
-| `Envelope` | `packages/core/src/output.ts` | the `--json` shape: `{ schemaVersion, ok, command, data \| error }` |
-| `ExitCode` | `packages/core/src/errors.ts` | the process exit code, which is public and does not change |
+| Contract         | Defined in                       | What it carries                                                                                                                                                                                                                                                                                                                  |
+| ---------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ProjectProfile` | `packages/profile/src/types.ts`  | the repository as facts: languages, modules, stacks, commands, read-only workflow `file:line` citations (`workflowReferences`) and the environment/secret names those workflows mention (`workflowEnvironment`, names only, never values), tooling, docs, risk paths, instruction files, and `diagnostics` for scan completeness |
+| `Finding`        | `packages/audit/src/types.ts`    | one rule's verdict: `pass`, `warn`, `fail` or `na`, a severity, evidence, and a fix                                                                                                                                                                                                                                              |
+| `Plan`           | `packages/playbooks/src/plan.ts` | ranked suggestions in three tiers, with the satisfied ones counted and left out                                                                                                                                                                                                                                                  |
+| `Brief`          | `packages/derive/src/brief.ts`   | verified facts, the `gaps` that keep generated guidance honest, the evidence-use rules, and the context questions anvil did not answer                                                                                                                                                                                           |
+| `ReadyReport`    | `packages/derive/src/ready.ts`   | what an AI needs and whether it is here: commands, tools, environment, services, references, credentials, access, hardware, context, CI environment names cited from workflows (never verified, never deciding status), and the setup actions proposed (never run)                                                               |
+| `Ticket`         | `packages/tickets/src/index.ts`  | the canonical ticket: the provider's own `state`, a normalized one, and the raw payload                                                                                                                                                                                                                                          |
+| `Envelope`       | `packages/core/src/output.ts`    | the `--json` shape: `{ schemaVersion, ok, command, data \| error }`                                                                                                                                                                                                                                                              |
+| `ExitCode`       | `packages/core/src/errors.ts`    | the process exit code, which is public and does not change                                                                                                                                                                                                                                                                       |
 
 Three rules hold across the system:
 
@@ -257,20 +257,20 @@ Three rules hold across the system:
 
 ## Where state lives
 
-| Where | What | Lifetime |
-| --- | --- | --- |
-| `<repo>/.anvil/staging/` | the `init` bundle and its manifest | until the next `init` |
-| `<repo>/.anvil/tickets/` | local markdown tickets | until you delete them |
-| `<repo>/.anvil/claims.json` | the claim registry, always in the **main** worktree | until a claim is released |
-| `<worktree>/.anvil/ticket.md` | the ticket context bundle an agent reads first: the task, verify commands, high-risk paths, and up to five optional resources matched to the ticket, with ticket text fenced as untrusted | regenerated by `issue refresh` |
-| `<worktree>/.anvil/AGENTS.md` | the worktree's rule overlay | regenerated with the bundle |
-| `<worktree>/.anvil/hooks/` | the `pre-push` push guard and wrappers for the repository's own hooks | per claim |
-| `<worktree>/.anvil/session.json` | the agent session id, written by the plugin | per session |
-| `~/.anvil/config.json` | the global configuration | your machine |
-| `~/.anvil/playbooks/` | your installed playbooks | your machine |
-| `~/.anvil/approvals/setup/v1/` | single-use approval grants, the application journal, and the fetched pinned-skill cache, deliberately outside the repository | until expiry, revocation or use; the terminal journal stays for inspection |
-| `~/.anvil/cache/discovery/` | the discovery cache | your machine |
-| `<repoParent>/<repoName>-worktrees/` | the worktrees, deliberately outside the repository | until released |
+| Where                                | What                                                                                                                                                                                      | Lifetime                                                                   |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `<repo>/.anvil/staging/`             | the `init` bundle and its manifest                                                                                                                                                        | until the next `init`                                                      |
+| `<repo>/.anvil/tickets/`             | local markdown tickets                                                                                                                                                                    | until you delete them                                                      |
+| `<repo>/.anvil/claims.json`          | the claim registry, always in the **main** worktree                                                                                                                                       | until a claim is released                                                  |
+| `<worktree>/.anvil/ticket.md`        | the ticket context bundle an agent reads first: the task, verify commands, high-risk paths, and up to five optional resources matched to the ticket, with ticket text fenced as untrusted | regenerated by `issue refresh`                                             |
+| `<worktree>/.anvil/AGENTS.md`        | the worktree's rule overlay                                                                                                                                                               | regenerated with the bundle                                                |
+| `<worktree>/.anvil/hooks/`           | the `pre-push` push guard and wrappers for the repository's own hooks                                                                                                                     | per claim                                                                  |
+| `<worktree>/.anvil/session.json`     | the agent session id, written by the plugin                                                                                                                                               | per session                                                                |
+| `~/.anvil/config.json`               | the global configuration                                                                                                                                                                  | your machine                                                               |
+| `~/.anvil/playbooks/`                | your installed playbooks                                                                                                                                                                  | your machine                                                               |
+| `~/.anvil/approvals/setup/v1/`       | single-use approval grants, the application journal, and the fetched pinned-skill cache, deliberately outside the repository                                                              | until expiry, revocation or use; the terminal journal stays for inspection |
+| `~/.anvil/cache/discovery/`          | the discovery cache                                                                                                                                                                       | your machine                                                               |
+| `<repoParent>/<repoName>-worktrees/` | the worktrees, deliberately outside the repository                                                                                                                                        | until released                                                             |
 
 The claim registry lives in the main worktree because the worktrees are disposable and
 the registry must outlive them: a crew of five is five worktrees and one state file, so
@@ -403,24 +403,24 @@ These are not style preferences. Each one is a bug that was found and fixed.
 
 ## Where to read next
 
-| Document | What it answers |
-| --- | --- |
-| [ADR-0001](adr/0001-deterministic-cli-agent-reasons.md) | why the CLI is deterministic and the model writes prose |
-| [ADR-0002](adr/0002-gh-cli-as-first-transport.md) | why `gh` is the first transport |
-| [ADR-0003](adr/0003-diff-first-staging-lifecycle.md) | why nothing is written before a diff |
-| [ADR-0004](adr/0004-local-provider-as-egress-escape-hatch.md) | why the local markdown provider exists |
-| [ADR-0005](adr/0005-governance-ships-in-m4.md) | why governance shipped early |
-| [ADR-0006](adr/0006-single-file-bundle-location.md) | why the bundle lives in `packages/cli/dist` |
-| [ADR-0007](adr/0007-distribution-git-install.md) | why the distribution is a git install |
-| [ADR-0008](adr/0008-live-discovery-keeps-registry-curated.md) | why discovery never writes to the registry |
-| [ADR-0009](adr/0009-guidance-has-to-earn-its-place.md) | why instructions have a budget |
-| [ADR-0010](adr/0010-cost-is-read-from-the-hosts-ledger.md) | why cost is read and never stored |
-| [ADR-0021](adr/0021-setup-adapters-are-a-registry.md) | why setup adapters are a closed registry that never writes |
+| Document                                                       | What it answers                                             |
+| -------------------------------------------------------------- | ----------------------------------------------------------- |
+| [ADR-0001](adr/0001-deterministic-cli-agent-reasons.md)        | why the CLI is deterministic and the model writes prose     |
+| [ADR-0002](adr/0002-gh-cli-as-first-transport.md)              | why `gh` is the first transport                             |
+| [ADR-0003](adr/0003-diff-first-staging-lifecycle.md)           | why nothing is written before a diff                        |
+| [ADR-0004](adr/0004-local-provider-as-egress-escape-hatch.md)  | why the local markdown provider exists                      |
+| [ADR-0005](adr/0005-governance-ships-in-m4.md)                 | why governance shipped early                                |
+| [ADR-0006](adr/0006-single-file-bundle-location.md)            | why the bundle lives in `packages/cli/dist`                 |
+| [ADR-0007](adr/0007-distribution-git-install.md)               | why the distribution is a git install                       |
+| [ADR-0008](adr/0008-live-discovery-keeps-registry-curated.md)  | why discovery never writes to the registry                  |
+| [ADR-0009](adr/0009-guidance-has-to-earn-its-place.md)         | why instructions have a budget                              |
+| [ADR-0010](adr/0010-cost-is-read-from-the-hosts-ledger.md)     | why cost is read and never stored                           |
+| [ADR-0021](adr/0021-setup-adapters-are-a-registry.md)          | why setup adapters are a closed registry that never writes  |
 | [ADR-0022](adr/0022-pinned-skills-are-fetched-then-offline.md) | why a pinned skill is fetched once and then planned offline |
-| [ADR-0024](adr/0024-jira-cloud-rest-v3.md) | why the Jira provider speaks Jira Cloud REST v3 only |
-| [ADR-0025](adr/0025-local-dashboard.md) | why the dashboard is a read-only view over CLI JSON |
-| [ADR-0028](adr/0028-portfolio-presidency.md) | why the opt-in portfolio opens on the Presidency board |
-| [ADR-0029](adr/0029-presentation-only-png-themes.md) | why Office PNG themes change only visuals and labels |
-| [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) | the design, the milestones, and the defects each one found |
+| [ADR-0024](adr/0024-jira-cloud-rest-v3.md)                     | why the Jira provider speaks Jira Cloud REST v3 only        |
+| [ADR-0025](adr/0025-local-dashboard.md)                        | why the dashboard is a read-only view over CLI JSON         |
+| [ADR-0028](adr/0028-portfolio-presidency.md)                   | why the opt-in portfolio opens on the Presidency board      |
+| [ADR-0029](adr/0029-presentation-only-png-themes.md)           | why Office PNG themes change only visuals and labels        |
+| [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md)            | the design, the milestones, and the defects each one found  |
 
 The [usage guide](USAGE.md) is the other half of this document: what to run.

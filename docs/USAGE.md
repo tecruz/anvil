@@ -18,13 +18,13 @@ explaining is a tool people route around.
 
 ## Requirements
 
-| Tool | Needed for | If it is missing |
-| --- | --- | --- |
-| Node.js **22.18+** | the install-time build, and every command | the install fails; the bundle itself targets Node 22 |
-| `git` | `claim`, `crew`, `ship`, `status` | `doctor`, `plan` and `profile` still work — they only read files |
-| `gh` (GitHub CLI) | `anvil ship` (opening the pull request), `anvil auth github`, and the `github` ticket provider | tickets still work through the local markdown provider; `ship` cannot open a pull request without it |
-| `opencode` | `anvil crew up --launch` (the default agent runner) | everything else; pass `--runner <name>` to launch a different agent |
-| `ccusage` | `anvil crew status --cost` | the cost report says so instead of failing |
+| Tool               | Needed for                                                                                     | If it is missing                                                                                     |
+| ------------------ | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Node.js **22.18+** | the install-time build, and every command                                                      | the install fails; the bundle itself targets Node 22                                                 |
+| `git`              | `claim`, `crew`, `ship`, `status`                                                              | `doctor`, `plan` and `profile` still work — they only read files                                     |
+| `gh` (GitHub CLI)  | `anvil ship` (opening the pull request), `anvil auth github`, and the `github` ticket provider | tickets still work through the local markdown provider; `ship` cannot open a pull request without it |
+| `opencode`         | `anvil crew up --launch` (the default agent runner)                                            | everything else; pass `--runner <name>` to launch a different agent                                  |
+| `ccusage`          | `anvil crew status --cost`                                                                     | the cost report says so instead of failing                                                           |
 
 `anvil crew up --launch` is verified against OpenCode **v2.3.0**. That names the tested
 version, not a claim about every v2 release. The `opencode-anvil` plugin is a separate,
@@ -146,16 +146,16 @@ GitHub search and the MCP registry when the cache is absent, stale or unreadable
 writes the cache, so the network cost is once per playbook per seven-day TTL rather than
 once per run.
 
-| Command or mode | Local work | Network discovery |
-| --- | --- | --- |
-| `anvil profile` | Detect the repository's stack and commands | None |
-| `anvil doctor` | Profile, match playbooks, audit and score | None |
-| `anvil plan`, `anvil brief` | Profile, audit, match playbooks, scan installed skills, read a fresh cache, and fetch only what the cache cannot answer | Fetch for a matched, seeded playbook whose cache is missing or stale |
-| `anvil plan --offline`, `anvil brief --offline` | Same local analysis and installed skills, but no discovery cache | None |
-| `anvil plan --refresh`, `anvil brief --refresh` | Same local analysis, plus merge and cache discovered guidance | Fetch for matched playbooks with seeds, even a fresh cache |
-| `anvil playbook discover` | Target matched playbooks in a repository; reuse a fresh cache | Fetch when the cache is absent or stale |
-| `anvil playbook discover --refresh` | Bypass cache reuse and scan installed skills | Fetch again |
-| `anvil playbook discover --local-only` or `--offline` | Scan installed skills only; may update the local cache | None |
+| Command or mode                                       | Local work                                                                                                              | Network discovery                                                    |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `anvil profile`                                       | Detect the repository's stack and commands                                                                              | None                                                                 |
+| `anvil doctor`                                        | Profile, match playbooks, audit and score                                                                               | None                                                                 |
+| `anvil plan`, `anvil brief`                           | Profile, audit, match playbooks, scan installed skills, read a fresh cache, and fetch only what the cache cannot answer | Fetch for a matched, seeded playbook whose cache is missing or stale |
+| `anvil plan --offline`, `anvil brief --offline`       | Same local analysis and installed skills, but no discovery cache                                                        | None                                                                 |
+| `anvil plan --refresh`, `anvil brief --refresh`       | Same local analysis, plus merge and cache discovered guidance                                                           | Fetch for matched playbooks with seeds, even a fresh cache           |
+| `anvil playbook discover`                             | Target matched playbooks in a repository; reuse a fresh cache                                                           | Fetch when the cache is absent or stale                              |
+| `anvil playbook discover --refresh`                   | Bypass cache reuse and scan installed skills                                                                            | Fetch again                                                          |
+| `anvil playbook discover --local-only` or `--offline` | Scan installed skills only; may update the local cache                                                                  | None                                                                 |
 
 Discovery can also target an explicit playbook id. `--all`, or running discovery outside
 a repository, targets all playbooks with discovery seeds instead of only matched ones.
@@ -226,11 +226,11 @@ what makes the tool evaluable in a company that blocks API egress
 `doctor` never construct a provider and never gained a network call; the only commands that
 contact a tracker are the ones whose whole job is a ticket.
 
-| Provider | Transport | Account | Network | `create` | `list` | `comment` | `transition` | `link` | Notes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `local` | markdown files in `ANVIL_TICKETS_DIR` | none | none | yes | yes | yes | yes | yes | the default and the offline escape hatch |
-| `github` | the `gh` CLI, argument arrays only | `gh auth login` | yes (via `gh`) | yes | yes | yes | yes, open/close plus labels | yes | `in_progress`/`in_review`/`wontfix` are labels, because GitHub issues have no state machine |
-| `jira` | Jira Cloud REST API v3, over `fetch` | `JIRA_EMAIL` + `JIRA_API_TOKEN` | yes | yes | yes | yes | yes, the issue's own workflow | yes, as a comment | descriptions and comments are ADF, converted to and from markdown; Jira Server/Data Center is not supported |
+| Provider | Transport                             | Account                         | Network        | `create` | `list` | `comment` | `transition`                  | `link`            | Notes                                                                                                       |
+| -------- | ------------------------------------- | ------------------------------- | -------------- | -------- | ------ | --------- | ----------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| `local`  | markdown files in `ANVIL_TICKETS_DIR` | none                            | none           | yes      | yes    | yes       | yes                           | yes               | the default and the offline escape hatch                                                                    |
+| `github` | the `gh` CLI, argument arrays only    | `gh auth login`                 | yes (via `gh`) | yes      | yes    | yes       | yes, open/close plus labels   | yes               | `in_progress`/`in_review`/`wontfix` are labels, because GitHub issues have no state machine                 |
+| `jira`   | Jira Cloud REST API v3, over `fetch`  | `JIRA_EMAIL` + `JIRA_API_TOKEN` | yes            | yes      | yes    | yes       | yes, the issue's own workflow | yes, as a comment | descriptions and comments are ADF, converted to and from markdown; Jira Server/Data Center is not supported |
 
 An unknown provider is refused with the list of supported ones. A provider that cannot do
 what a subcommand asks fails naming the missing capability (`create`, `list`, `comment`,
@@ -294,7 +294,7 @@ that serves local and GitHub tickets works unchanged. The conversion is a delibe
 subset; an unknown node keeps its text rather than disappearing.
 
 Transitions follow the project's own workflow. Anvil asks the issue which transitions are
-available *now* and maps the target normalized state onto them; `in_review` is a status
+available _now_ and maps the target normalized state onto them; `in_review` is a status
 named like review or verification within Jira's `indeterminate` category, and `wontfix`
 requires a done status whose transition offers a won't-do, rejected or declined
 resolution. A state the workflow cannot reach is refused with the available transition
@@ -358,7 +358,7 @@ What each step does:
   API egress, and it needs no account and no network. A ticket reference can be `3`, `#3`,
   `local-3`, `gh-42`, `PROJ-123`, or a full ticket URL for a hosted tracker.
 - **`claim`** creates a branch (`feat/local-1-fix-the-login-redirect` by default) and a
-  worktree *outside* the repository, in a short sibling directory so Windows path lengths
+  worktree _outside_ the repository, in a short sibling directory so Windows path lengths
   stay inside the budget. The worktree comes warm: the ticket, the acceptance criteria,
   the repository's real verify commands and the high-risk paths are written to
   `.anvil/ticket.md` for the agent to read first. The ticket text is fenced as untrusted
@@ -675,7 +675,7 @@ reports three states and never guesses between them.
   evidence is `blocked` and proposes a `request:` action; a present one is `declared`, never
   verified.
 - **Hardware** — hardware the owner declared in `project.hardware`, compared against a
-  snapshot of *this process* rather than the physical host: `platform`, `arch`, `minCpus`,
+  snapshot of _this process_ rather than the physical host: `platform`, `arch`, `minCpus`,
   `minMemoryGiB` (total memory, capped by the container limit — not free memory), declared
   `/dev` device nodes (existence only, POSIX only; Windows is always `unknown`), and a GPU
   requirement that is always `unknown` because anvil never observes GPUs. A mismatch in
@@ -713,7 +713,7 @@ the check and the run cannot redirect it. A Windows `.cmd`/`.bat` shim runs thro
 interpreter anvil resolves to an absolute path and pins itself -- never the bare `cmd.exe`
 fallback; an interpreter that cannot be resolved, or that lives inside the repository, makes
 the probe `unknown` instead of running. A path-shaped tool (`. ./gradlew`), a bare name that
-resolves *inside* the repository (a `node_modules/.bin` shim), or a repository-local symlink
+resolves _inside_ the repository (a `node_modules/.bin` shim), or a repository-local symlink
 whose target is elsewhere, is only checked for existence and runnability — it is never
 executed, so a committed config cannot turn a read-only report into code execution. This
 holds even when the repository is reached through a directory alias. A repository whose
@@ -736,27 +736,27 @@ anvil ready --fail-on-blocked
 Every command takes `--json` and `--no-color`, and `--help` prints the flags it
 accepts. This table is the summary; the help text is the contract.
 
-| Command | What it does |
-| --- | --- |
-| `anvil doctor` | Audit AI-readiness and score the repository. `--layer`, `--fail-on <severity>`, `--strict`, `--max-files <n>`. |
-| `anvil init` | Derive AGENTS.md, a verify skill and a review command. `--with-mirrors` also stages thin Claude/Cursor/Copilot instruction mirrors. `--apply` writes them. |
-| `anvil plan` | Rank fixes as derived / official / community. `--tier`, `--limit`, `--offline`, `--refresh`, `--include-satisfied`. |
-| `anvil profile` | Detect the stack and emit a ProjectProfile. Reads files, never runs a build. `--max-files <n>`. |
-| `anvil ready` | Report what an AI needs here and whether it is available: `verified`, `blocked` or `unknown`. `--check` probes the environment, `--fail-on-blocked` gates CI. |
-| `anvil setup` | `plan`, `fetch`, `validate`, `approve`, `approval`, `revoke`, `apply` - inspect-only owner-command proposals, one create-only execution plan from the closed adapter registry (`local-skill`, and `pinned-skill` after an explicit `fetch`), its single-use approval grant, and one journaled application. |
-| `anvil brief` | Emit verified facts for an LLM step, with the `gaps`, evidence-use rules and open context questions kept explicit. `--for agents\|commands\|skills\|all`. |
-| `anvil issue` | `show`, `list`, `create`, `comment`, `set-state`, `pull`, `refresh`, `sync`. `--provider local\|github\|jira`. |
-| `anvil claim` | Branch, worktree and context bundle for one ticket. `--provider local\|github\|jira`. |
-| `anvil crew` | `up`, `status`, `verify` — several tickets at once. `up` takes `--provider local\|github\|jira`. |
-| `anvil status` | Every claim, and what would be lost if it were released. |
-| `anvil ship` | Verify, push, open the pull request, update the ticket. |
-| `anvil release` | Tear down a claim's worktree, and optionally its branch. |
-| `anvil auth` | Check ticket-provider access and print the command that fixes it. |
-| `anvil config` | `show`, `path`, `init` — inspect or scaffold configuration. |
-| `anvil playbook` | `list`, `show`, `check`, `add`, `discover` — the guidance registry. |
-| `anvil mcp` | Serve `doctor`, `plan` and `crew status` to MCP clients over stdio. Read-only. |
+| Command           | What it does                                                                                                                                                                                                                                                                                                         |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `anvil doctor`    | Audit AI-readiness and score the repository. `--layer`, `--fail-on <severity>`, `--strict`, `--max-files <n>`.                                                                                                                                                                                                       |
+| `anvil init`      | Derive AGENTS.md, a verify skill and a review command. `--with-mirrors` also stages thin Claude/Cursor/Copilot instruction mirrors. `--apply` writes them.                                                                                                                                                           |
+| `anvil plan`      | Rank fixes as derived / official / community. `--tier`, `--limit`, `--offline`, `--refresh`, `--include-satisfied`.                                                                                                                                                                                                  |
+| `anvil profile`   | Detect the stack and emit a ProjectProfile. Reads files, never runs a build. `--max-files <n>`.                                                                                                                                                                                                                      |
+| `anvil ready`     | Report what an AI needs here and whether it is available: `verified`, `blocked` or `unknown`. `--check` probes the environment, `--fail-on-blocked` gates CI.                                                                                                                                                        |
+| `anvil setup`     | `plan`, `fetch`, `validate`, `approve`, `approval`, `revoke`, `apply` - inspect-only owner-command proposals, one create-only execution plan from the closed adapter registry (`local-skill`, and `pinned-skill` after an explicit `fetch`), its single-use approval grant, and one journaled application.           |
+| `anvil brief`     | Emit verified facts for an LLM step, with the `gaps`, evidence-use rules and open context questions kept explicit. `--for agents\|commands\|skills\|all`.                                                                                                                                                            |
+| `anvil issue`     | `show`, `list`, `create`, `comment`, `set-state`, `pull`, `refresh`, `sync`. `--provider local\|github\|jira`.                                                                                                                                                                                                       |
+| `anvil claim`     | Branch, worktree and context bundle for one ticket. `--provider local\|github\|jira`.                                                                                                                                                                                                                                |
+| `anvil crew`      | `up`, `status`, `verify` — several tickets at once. `up` takes `--provider local\|github\|jira`.                                                                                                                                                                                                                     |
+| `anvil status`    | Every claim, and what would be lost if it were released.                                                                                                                                                                                                                                                             |
+| `anvil ship`      | Verify, push, open the pull request, update the ticket.                                                                                                                                                                                                                                                              |
+| `anvil release`   | Tear down a claim's worktree, and optionally its branch.                                                                                                                                                                                                                                                             |
+| `anvil auth`      | Check ticket-provider access and print the command that fixes it.                                                                                                                                                                                                                                                    |
+| `anvil config`    | `show`, `path`, `init` — inspect or scaffold configuration.                                                                                                                                                                                                                                                          |
+| `anvil playbook`  | `list`, `show`, `check`, `add`, `discover` — the guidance registry.                                                                                                                                                                                                                                                  |
+| `anvil mcp`       | Serve `doctor`, `plan` and `crew status` to MCP clients over stdio. Read-only.                                                                                                                                                                                                                                       |
 | `anvil dashboard` | Loopback-only overview of a task brief, readiness, context and work. `--repo <dir>`, `--single`, `--port <n>`. Add `--office` for the three-slot portfolio board with `--office-slot <slot>=<root>` and `--theme <id>`; a bare `anvil dashboard` opens the Office when `office.json` sets `"defaultView": "office"`. |
-| `anvil version` | The anvil version and the JSON schema version. |
+| `anvil version`   | The anvil version and the JSON schema version.                                                                                                                                                                                                                                                                       |
 
 ### The local dashboard
 
@@ -789,7 +789,7 @@ an evidence line is not a pass. The same brief includes a **task map**: a 2D sub
 matched files, the modules containing them, their declared one-hop dependencies and the
 verify commands. It opens filtered to the task, supports a text filter and a list view, and
 shows the CLI value behind a node when it is selected. An unanalysed dependency is drawn as
-a dashed *unknown* node, not as "no dependency". No edge is inferred from import statements,
+a dashed _unknown_ node, not as "no dependency". No edge is inferred from import statements,
 and the map adds no fact that the brief could not cite.
 
 When `anvil ready` reports a blocked capability, the brief also offers a **copyable blocker
@@ -808,16 +808,16 @@ could not be read is shown as unknown, never as zero, and a corrupt claim regist
 rather than "no claims".
 
 When the pasted text states an approval gate — "the audit and proposal are approved before
-implementation" — the brief quotes that sentence and separates *start now* from *wait for
-approval*. It never infers a gate from repository files (an issue body or PR template can say
+implementation" — the brief quotes that sentence and separates _start now_ from _wait for
+approval_. It never infers a gate from repository files (an issue body or PR template can say
 one). If the ticket states no gate, the brief says so instead of guessing, and a repository
 suggestion says that it carries no gate or owner at all. An explicit waiver such as "no
-approval required" is quoted as *approval is not required*, never applied as a gate; wording
-that merely mentions approval is quoted as *mentioned but not stated as a requirement*.
+approval required" is quoted as _approval is not required_, never applied as a gate; wording
+that merely mentions approval is quoted as _mentioned but not stated as a requirement_.
 
 The brief is honest about what it could not measure: a failed `anvil ready` is shown as
-*blockers unknown*, not as a clean report, and an unprobed environment is shown as *not
-checked* rather than *nothing missing*. An exact path in the task outranks a file that only
+_blockers unknown_, not as a clean report, and an unprobed environment is shown as _not
+checked_ rather than _nothing missing_. An exact path in the task outranks a file that only
 shares its ending, and both are labelled for what they are. Paths follow the order the ticket
 names them.
 
@@ -897,15 +897,15 @@ single-repo page. The value must be exactly `"office"` or `"single"`; leaving it
 `"single"`. The view is resolved before launch-directory repository discovery, so a
 preference-selected Office still does not query the directory you launched it from.
 
-| `--office` | `--repo` | `--single` | `defaultView` | opens |
-|---|---|---|---|---|
-| - | - | - | absent, `"single"`, or file rejected | classic |
-| - | - | - | `"office"` | Office |
-| yes | - | - | any | Office |
-| - | yes | - | `"office"` | classic |
-| - | - | yes | `"office"` | classic |
-| yes | yes | - | any | usage error |
-| yes | - | yes | any | usage error |
+| `--office` | `--repo` | `--single` | `defaultView`                        | opens       |
+| ---------- | -------- | ---------- | ------------------------------------ | ----------- |
+| -          | -        | -          | absent, `"single"`, or file rejected | classic     |
+| -          | -        | -          | `"office"`                           | Office      |
+| yes        | -        | -          | any                                  | Office      |
+| -          | yes      | -          | `"office"`                           | classic     |
+| -          | -        | yes        | `"office"`                           | classic     |
+| yes        | yes      | -          | any                                  | usage error |
+| yes        | -        | yes        | any                                  | usage error |
 
 `--repo` and `--single` always open the single-repo page, so the
 `anvil dashboard --repo <root>` hand-off keeps working and produces no extra output. A
@@ -1062,10 +1062,10 @@ belongs to the protocol; anything diagnostic goes to stderr.
 
 Two layers, repo-local wins:
 
-| Layer | Path | Scope |
-| --- | --- | --- |
-| global | `~/.anvil/config.json` | every repository on the machine |
-| repo | `<repoRoot>/anvil.config.json` | one repository; commit it or ignore it |
+| Layer  | Path                           | Scope                                  |
+| ------ | ------------------------------ | -------------------------------------- |
+| global | `~/.anvil/config.json`         | every repository on the machine        |
+| repo   | `<repoRoot>/anvil.config.json` | one repository; commit it or ignore it |
 
 ```json
 {
@@ -1115,7 +1115,7 @@ Two layers, repo-local wins:
 - `project.tools` — tools the project needs in the environment, checked by `anvil ready
   --check`. Each entry is `{ "id": "...", "bin": "...", "reason": "...", "version": "...",
   "required": true, "install": "..." }`. `required` defaults to true. `install`, when
-  present, is a command `anvil ready` *proposes* and never runs. `version` is a small,
+  present, is a command `anvil ready` _proposes_ and never runs. `version` is a small,
   documented subset of semantic-version ranges: exact (`1.2.3`), comparators
   (`>=18 <21`), partial lines (`20`, `20.11`), wildcards (`20.x`), caret/tilde
   (`^20.11`, `~1.2.3`) and alternatives (`^18 || ^20`). A range anvil cannot evaluate is
@@ -1244,15 +1244,15 @@ See [ADR-0031](adr/0031-windows-job-object-shepherd.md).
 
 ## Environment variables
 
-| Variable | Effect |
-| --- | --- |
-| `ANVIL_CONFIG_HOME` | Where the global config and caches live. Defaults to `~/.anvil`. On Windows, a set value also moves the cancellation helper cache to `<ANVIL_CONFIG_HOME>\helpers`. |
+| Variable                  | Effect                                                                                                                                                                                                                                                                      |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ANVIL_CONFIG_HOME`       | Where the global config and caches live. Defaults to `~/.anvil`. On Windows, a set value also moves the cancellation helper cache to `<ANVIL_CONFIG_HOME>\helpers`.                                                                                                         |
 | `ANVIL_WINDOWS_TREE_KILL` | On Windows only. Set to `taskkill` to cancel signal-path runs with the bounded `taskkill /T` fallback instead of the job-object helper. That choice is silent. Any other non-empty value is ignored and warned about once. Unset means use the helper when it is available. |
-| `ANVIL_PLAYBOOKS` | A directory of playbook YAML files, merged over the built-in registry. |
-| `ANVIL_TICKETS_DIR` | Where local tickets live. Defaults to `.anvil/tickets` in the main worktree; a relative value resolves against the main worktree, not the directory the command runs in. Read by `issue`, `claim`, `crew up` and `ship` alike. |
-| `JIRA_EMAIL` | The Atlassian account email the Jira provider authenticates as. Read when a request is made; never written to disk or printed. |
-| `JIRA_API_TOKEN` | The Jira API token paired with `JIRA_EMAIL` for Basic auth. Create one at <https://id.atlassian.com/manage-profile/security/api-tokens>. Read per request and never retained by the provider. |
-| `NO_COLOR` | Disables ANSI colour. `--no-color` does the same for one command. |
+| `ANVIL_PLAYBOOKS`         | A directory of playbook YAML files, merged over the built-in registry.                                                                                                                                                                                                      |
+| `ANVIL_TICKETS_DIR`       | Where local tickets live. Defaults to `.anvil/tickets` in the main worktree; a relative value resolves against the main worktree, not the directory the command runs in. Read by `issue`, `claim`, `crew up` and `ship` alike.                                              |
+| `JIRA_EMAIL`              | The Atlassian account email the Jira provider authenticates as. Read when a request is made; never written to disk or printed.                                                                                                                                              |
+| `JIRA_API_TOKEN`          | The Jira API token paired with `JIRA_EMAIL` for Basic auth. Create one at <https://id.atlassian.com/manage-profile/security/api-tokens>. Read per request and never retained by the provider.                                                                               |
+| `NO_COLOR`                | Disables ANSI colour. `--no-color` does the same for one command.                                                                                                                                                                                                           |
 
 The opencode plugin forwards `ANVIL_CONFIG_HOME`, `ANVIL_PLAYBOOKS`, `ANVIL_TICKETS_DIR` and
 `NO_COLOR` into the shell it hands to the agent, so a worktree agent sees the same
@@ -1279,18 +1279,18 @@ A command that fails but still produced a payload keeps that payload in `data` o
 
 Exit codes are part of the public contract and do not change:
 
-| Code | Meaning |
-| --- | --- |
-| 0 | success |
-| 1 | unclassified failure; a local listener bind failure (`DASHBOARD_BIND_FAILED`, for example `EADDRINUSE`) |
-| 2 | bad flags, unknown command, missing argument |
-| 3 | configuration missing, unparseable or invalid |
-| 4 | authentication missing or expired, or the transport cannot reach the host |
-| 5 | not a git repository, or a repository preflight check failed |
-| 6 | a readiness threshold was not met (`--fail-on`), or `playbook check` found a problem |
-| 7 | a required external tool is missing |
-| 8 | the staging bundle is stale relative to the current repository |
-| 70 | a bug in anvil — report it |
+| Code | Meaning                                                                                                 |
+| ---- | ------------------------------------------------------------------------------------------------------- |
+| 0    | success                                                                                                 |
+| 1    | unclassified failure; a local listener bind failure (`DASHBOARD_BIND_FAILED`, for example `EADDRINUSE`) |
+| 2    | bad flags, unknown command, missing argument                                                            |
+| 3    | configuration missing, unparseable or invalid                                                           |
+| 4    | authentication missing or expired, or the transport cannot reach the host                               |
+| 5    | not a git repository, or a repository preflight check failed                                            |
+| 6    | a readiness threshold was not met (`--fail-on`), or `playbook check` found a problem                    |
+| 7    | a required external tool is missing                                                                     |
+| 8    | the staging bundle is stale relative to the current repository                                          |
+| 70   | a bug in anvil — report it                                                                              |
 
 `anvil doctor --fail-on high` and `anvil playbook check` are the two that are meant to
 gate a CI job: both exit 6 rather than printing a report nobody reads.
@@ -1350,20 +1350,20 @@ anvil writes inside `.anvil/`, inside the worktrees it creates, and inside your 
 directory. It does not edit a file you wrote — the one exception is `anvil init --apply`,
 which is the command whose whole job is to write three of them.
 
-| Path | What it holds | Committed? |
-| --- | --- | --- |
-| `<repo>/.anvil/staging/` | the `init` bundle and its manifest | no |
-| `<repo>/.anvil/tickets/` | local markdown tickets | no |
-| `<repo>/.anvil/claims.json` | the claim registry, in the main worktree; read as a regular file without following links | no |
-| `<worktree>/.anvil/ticket.md` | the ticket context bundle for the agent | no |
-| `<worktree>/.anvil/AGENTS.md` | the worktree's rule overlay | no |
-| `<worktree>/.anvil/hooks/` | the worktree's `pre-push` guard, and wrappers for the repository's own hooks | no |
-| `<worktree>/.anvil/session.json` | the agent session id, written by the opencode plugin | no |
-| `~/.anvil/config.json` | the global configuration | your machine |
-| `~/.anvil/playbooks/` | your installed playbooks | your machine |
-| `~/.anvil/cache/discovery/` | the discovery cache | your machine |
+| Path                                                              | What it holds                                                                                       | Committed?   |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------ |
+| `<repo>/.anvil/staging/`                                          | the `init` bundle and its manifest                                                                  | no           |
+| `<repo>/.anvil/tickets/`                                          | local markdown tickets                                                                              | no           |
+| `<repo>/.anvil/claims.json`                                       | the claim registry, in the main worktree; read as a regular file without following links            | no           |
+| `<worktree>/.anvil/ticket.md`                                     | the ticket context bundle for the agent                                                             | no           |
+| `<worktree>/.anvil/AGENTS.md`                                     | the worktree's rule overlay                                                                         | no           |
+| `<worktree>/.anvil/hooks/`                                        | the worktree's `pre-push` guard, and wrappers for the repository's own hooks                        | no           |
+| `<worktree>/.anvil/session.json`                                  | the agent session id, written by the opencode plugin                                                | no           |
+| `~/.anvil/config.json`                                            | the global configuration                                                                            | your machine |
+| `~/.anvil/playbooks/`                                             | your installed playbooks                                                                            | your machine |
+| `~/.anvil/cache/discovery/`                                       | the discovery cache                                                                                 | your machine |
 | `%LOCALAPPDATA%\anvil\helpers` (or `<ANVIL_CONFIG_HOME>\helpers`) | the compiled Windows cancellation helper and its sidecar; only created on a Windows signal-path run | your machine |
-| `<repoParent>/<repoName>-worktrees/` | the worktrees, outside the repository | no |
+| `<repoParent>/<repoName>-worktrees/`                              | the worktrees, outside the repository                                                               | no           |
 
 `.anvil/` is kept out of git through the repository's `info/exclude` rather than by
 editing `.gitignore`: an ignore-file edit would dirty the working tree on every claim,

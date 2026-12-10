@@ -31,7 +31,7 @@ entire ship sequence — refuse, verify, push, PR, ticket — is testable with n
 The auth contract probes the **detected** host rather than the default one, and on failure
 emits the exact remediation for that host: `gh auth login --hostname ghe.acme-corp.com`.
 Joining a company with a GHE instance therefore does not mean authenticating to the wrong
-place, which is a failure the API approach makes *more* likely, not less, because the API
+place, which is a failure the API approach makes _more_ likely, not less, because the API
 defaults to github.com.
 
 Every call is an argument array, never a shell string. Ticket titles and PR bodies are user

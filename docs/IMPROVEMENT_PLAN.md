@@ -31,13 +31,13 @@ predictable. Adding more commands, trackers, or agent integrations is out of sco
 
 ## Delivery order
 
-| Phase | Deliverable | Depends on | Relative effort |
-| --- | --- | --- | --- |
-| 0 | Enforced merge checks | Maintainer/settings access | Small |
-| 1 | Recoverable, retained benchmark evidence | Phase 0 preferred | Medium |
-| 2 | Repeated paired comparisons and a useful scenario corpus | Phase 1 | Large |
-| 3 | Lifecycle failure and recovery tests | Independent of benchmark work | Medium |
-| 4 | Versioned prebuilt distribution | Phases 0 and 3; release decisions | Medium |
+| Phase | Deliverable                                              | Depends on                        | Relative effort |
+| ----- | -------------------------------------------------------- | --------------------------------- | --------------- |
+| 0     | Enforced merge checks                                    | Maintainer/settings access        | Small           |
+| 1     | Recoverable, retained benchmark evidence                 | Phase 0 preferred                 | Medium          |
+| 2     | Repeated paired comparisons and a useful scenario corpus | Phase 1                           | Large           |
+| 3     | Lifecycle failure and recovery tests                     | Independent of benchmark work     | Medium          |
+| 4     | Versioned prebuilt distribution                          | Phases 0 and 3; release decisions | Medium          |
 
 Use small, independently reviewable PRs. Phase 3 can be scheduled before Phase 2 if
 failure-injection tests expose a correctness issue. Do not delay a confirmed safety fix
@@ -81,20 +81,20 @@ change should be necessary unless inspection reveals a missing check.
 ### Acceptance
 
 - [x] Verify in a disposable draft PR/test repository that pending, failed, missing, and
-  earlier-head checks block merging; the final successful head permits it. Demonstrated
-  2026-11-14 in disposable draft PR #44 against the real `main` protection, with no settings
-  or workflow change and nothing merged: missing (`31a54d7`, `[skip ci]`), pending and failed
-  (`43fffd8`, run 43639842492) and an untested head on top of a green one (`bb8c60c` after
-  `261968a`) each reported `mergeStateStatus: BLOCKED`; the green heads `261968a`
-  (run 43640518600, attempt 2) and `715145a` (run 43642319922) reported `CLEAN`. See the
-  [merge-gate evidence](evidence/2026-11-14-merge-gate.md).
+      earlier-head checks block merging; the final successful head permits it. Demonstrated
+      2026-11-14 in disposable draft PR #44 against the real `main` protection, with no settings
+      or workflow change and nothing merged: missing (`31a54d7`, `[skip ci]`), pending and failed
+      (`43fffd8`, run 43639842492) and an untested head on top of a green one (`bb8c60c` after
+      `261968a`) each reported `mergeStateStatus: BLOCKED`; the green heads `261968a`
+      (run 43640518600, attempt 2) and `715145a` (run 43642319922) reported `CLEAN`. See the
+      [merge-gate evidence](evidence/2026-11-14-merge-gate.md).
 - [x] A single maintainer can still merge after checks pass without finding another reviewer.
-  PRs #30 (`43c8637`) and #31 (`c72f164`) were merged by the maintainer with
-  `required_approving_review_count: 0` and zero submitted reviews.
+      PRs #30 (`43c8637`) and #31 (`c72f164`) were merged by the maintainer with
+      `required_approving_review_count: 0` and zero submitted reviews.
 - [x] Record the actual settings and verification evidence. The eight required contexts,
-  the strict mode and the disabled bypass are recorded in the status above and in
-  [CONTRIBUTING.md](../CONTRIBUTING.md#merging-to-main), and were re-read from the GitHub
-  API on 2026-11-14.
+      the strict mode and the disabled bypass are recorded in the status above and in
+      [CONTRIBUTING.md](../CONTRIBUTING.md#merging-to-main), and were re-read from the GitHub
+      API on 2026-11-14.
 
 ## Phase 1 — Preserve evidence and survive interrupted runs
 
@@ -138,52 +138,52 @@ New checkpoint/report modules can be extracted from the script if that keeps tes
 ### Acceptance
 
 - [x] Hermetic tests interrupt a run after a known result and verify it remains readable.
-  `an interrupted fake-agent run keeps its checkpoint and resume reuses it` in
-  `scripts/test/eval-resume.test.ts` starts the real fake-agent harness in an isolated copy,
-  waits for the `ANVIL_EVAL_FAKE_HALT_AFTER_CHECKPOINTS` marker line, and SIGKILLs the child
-  after two checkpoints. It asserts the second checkpoint parses, `readCheckpointDirectory`
-  accepts both checkpoints with zero rejections, `run.json` is still in-progress without the
-  halted key, and no `.tmp-*` file remains. `--resume` then reports
-  `Recovered completed checkpoints`, reports six of eight keys remaining, and reuses the
-  checkpointed attempt's timestamps rather than rerunning the key; the run completes and
-  `--check` passes against the baseline. This is a deterministic SIGKILL at a marker, not a
-  power-loss or filesystem-durability test.
+      `an interrupted fake-agent run keeps its checkpoint and resume reuses it` in
+      `scripts/test/eval-resume.test.ts` starts the real fake-agent harness in an isolated copy,
+      waits for the `ANVIL_EVAL_FAKE_HALT_AFTER_CHECKPOINTS` marker line, and SIGKILLs the child
+      after two checkpoints. It asserts the second checkpoint parses, `readCheckpointDirectory`
+      accepts both checkpoints with zero rejections, `run.json` is still in-progress without the
+      halted key, and no `.tmp-*` file remains. `--resume` then reports
+      `Recovered completed checkpoints`, reports six of eight keys remaining, and reuses the
+      checkpointed attempt's timestamps rather than rerunning the key; the run completes and
+      `--check` passes against the baseline. This is a deterministic SIGKILL at a marker, not a
+      power-loss or filesystem-durability test.
 - [x] Partial, duplicate, corrupt, incompatible, and missing run records cannot pass the gate.
-  `packages/cli/test/eval-gate.test.ts` covers each: no record, incomplete run, a subset
-  offered as complete evidence, checkpoint hashes that no longer match, unknown schema
-  versions, and (added 2026-11-14) duplicate run keys, duplicate execution order and
-  duplicate results.
+      `packages/cli/test/eval-gate.test.ts` covers each: no record, incomplete run, a subset
+      offered as complete evidence, checkpoint hashes that no longer match, unknown schema
+      versions, and (added 2026-11-14) duplicate run keys, duplicate execution order and
+      duplicate results.
 - [x] Resume skips only compatible completed work and records each attempt explicitly.
-  The same resume test refuses a checkpoint whose verifier evidence disagrees with the
-  matrix, and the gate tests assert attempts accumulate rather than being overwritten.
+      The same resume test refuses a checkpoint whose verifier evidence disagrees with the
+      matrix, and the gate tests assert attempts accumulate rather than being overwritten.
 - [x] Simulated checkpoint-write failure leaves the previous checkpoint intact.
-  `atomicWriteJson` in `scripts/eval.ts` takes an injectable rename operation. In
-  `scripts/test/eval-run.test.ts`, `a failed rename leaves the previous checkpoint intact
+      `atomicWriteJson` in `scripts/eval.ts` takes an injectable rename operation. In
+      `scripts/test/eval-run.test.ts`, `a failed rename leaves the previous checkpoint intact
   with no temp file` and `a failed rename on a fresh path leaves no target and no temp file`
-  inject a throwing rename and assert the error is rethrown, the target's bytes are unchanged
-  and still parse, and no `.tmp-*` file remains (or, for a fresh path, neither a target nor a
-  temp file). This covers a failed rename, not a failed write or fsync.
+      inject a throwing rename and assert the error is rethrown, the target's bytes are unchanged
+      and still parse, and no `.tmp-*` file remains (or, for a fresh path, neither a target nor a
+      temp file). This covers a failed rename, not a failed write or fsync.
 - [x] Implementation changes during a run invalidate the evidence instead of relabeling it.
-  `fails when the implementation changed under the run` and
-  `fails when the implementation changed` in the gate tests, plus the harness-digest check.
+      `fails when the implementation changed under the run` and
+      `fails when the implementation changed` in the gate tests, plus the harness-digest check.
 - [x] Synthetic secret markers do not appear in published artifacts or summary output.
-  `scripts/test/eval-transcript.test.ts` covers OpenAI, OpenRouter and both GitHub token
-  shapes, and `sanitizes errors, verifier output, and transcripts before persistence`.
+      `scripts/test/eval-transcript.test.ts` covers OpenAI, OpenRouter and both GitHub token
+      shapes, and `sanitizes errors, verifier output, and transcripts before persistence`.
 - [x] A maintainer-approved synthetic CI run demonstrates artifact retention after failure.
-  [Run 44056529412](https://github.com/tecruz/anvil/actions/runs/44056529412) dispatched
-  `rehearse_failure: true` at `5968521e960d62c3ba59890e389d922e6cbc8e18`. The separate
-  hermetic job used `--fake-agent`, confirmed the healthy gate passed, tampered with one
-  visible result, asserted the gate rejected it, validated every required file, then failed
-  on purpose. The real-model job was skipped, so no provider keys were used and no model was
-  called. The `if: always()` upload retained `failure-rehearsal.json`,
-  `gate-rejection.log`, `run.json`, the run archive and eight checkpoints as
-  `eval-failure-rehearsal-44056529412-attempt1` (9,117 bytes, expires 2026-12-17). The
-  downloaded copy was re-validated with the merged checker:
-  `Validated 3 files, the run archive and 8 checkpoints.` Details and hashes are in
-  [the retention evidence record](evidence/2026-11-17-artifact-retention.md). The rehearsal
-  checks live in `scripts/eval-rehearsal.ts` and are covered by
-  `scripts/test/eval-rehearsal.test.ts`, so a regression is caught by the normal suite rather
-  than only by a dispatch.
+      [Run 44056529412](https://github.com/tecruz/anvil/actions/runs/44056529412) dispatched
+      `rehearse_failure: true` at `5968521e960d62c3ba59890e389d922e6cbc8e18`. The separate
+      hermetic job used `--fake-agent`, confirmed the healthy gate passed, tampered with one
+      visible result, asserted the gate rejected it, validated every required file, then failed
+      on purpose. The real-model job was skipped, so no provider keys were used and no model was
+      called. The `if: always()` upload retained `failure-rehearsal.json`,
+      `gate-rejection.log`, `run.json`, the run archive and eight checkpoints as
+      `eval-failure-rehearsal-44056529412-attempt1` (9,117 bytes, expires 2026-12-17). The
+      downloaded copy was re-validated with the merged checker:
+      `Validated 3 files, the run archive and 8 checkpoints.` Details and hashes are in
+      [the retention evidence record](evidence/2026-11-17-artifact-retention.md). The rehearsal
+      checks live in `scripts/eval-rehearsal.ts` and are covered by
+      `scripts/test/eval-rehearsal.test.ts`, so a regression is caught by the normal suite rather
+      than only by a dispatch.
 
 ## Phase 2 — Measure whether derived context actually helps
 
@@ -203,6 +203,7 @@ conflating harness correctness with agent effectiveness.
 ### Phase 2A — Repeated comparisons and reporting
 
 **Status:** implemented (MERGED from Phase 2). Core evidence contract v3 includes:
+
 - repetitions/count (CLI `--repetitions`)
 - order/seed (CLI `--seed`, `--order`)
 - counterbalanced bare/anvil ordering
@@ -224,14 +225,14 @@ larger experiment require new approval; the six-invocation authorization is used
 
 Start with six small, self-contained scenarios targeting these capabilities:
 
-| Capability | What the scenario must demonstrate |
-| --- | --- |
-| Nested project | Verification runs from the detected subdirectory, not the repo root. |
-| Workspace dependency | A change crosses package boundaries and respects the dependency graph. |
-| Cross-file regression | A plausible local fix fails a hidden integration test unless related code is updated. |
-| Misleading documentation | Stale instructions do not override commands supported by repository evidence. |
-| Failing verification | Correctly running and reporting an existing failed check counts as task success. |
-| Risk-sensitive change | The task preserves unrelated files and satisfies concrete safety assertions. |
+| Capability               | What the scenario must demonstrate                                                    |
+| ------------------------ | ------------------------------------------------------------------------------------- |
+| Nested project           | Verification runs from the detected subdirectory, not the repo root.                  |
+| Workspace dependency     | A change crosses package boundaries and respects the dependency graph.                |
+| Cross-file regression    | A plausible local fix fails a hidden integration test unless related code is updated. |
+| Misleading documentation | Stale instructions do not override commands supported by repository evidence.         |
+| Failing verification     | Correctly running and reporting an existing failed check counts as task success.      |
+| Risk-sensitive change    | The task preserves unrelated files and satisfies concrete safety assertions.          |
 
 Each scenario needs a known-good solution, a known-bad/no-op control, deterministic
 visible/hidden checks, a bounded runtime, and a reason derived context could help.
@@ -269,14 +270,14 @@ pin the behaviour.
 
 Start with six small, self-contained scenarios targeting these capabilities:
 
-| Capability | What the scenario must demonstrate |
-| --- | --- |
-| Nested project | Verification runs from the detected subdirectory, not the repo root. |
-| Workspace dependency | A change crosses package boundaries and respects the dependency graph. |
-| Cross-file regression | A plausible local fix fails a hidden integration test unless related code is updated. |
-| Misleading documentation | Stale instructions do not override commands supported by repository evidence. |
-| Failing verification | Correctly running and reporting an existing failed check counts as task success. |
-| Risk-sensitive change | The task preserves unrelated files and satisfies concrete safety assertions. |
+| Capability               | What the scenario must demonstrate                                                    |
+| ------------------------ | ------------------------------------------------------------------------------------- |
+| Nested project           | Verification runs from the detected subdirectory, not the repo root.                  |
+| Workspace dependency     | A change crosses package boundaries and respects the dependency graph.                |
+| Cross-file regression    | A plausible local fix fails a hidden integration test unless related code is updated. |
+| Misleading documentation | Stale instructions do not override commands supported by repository evidence.         |
+| Failing verification     | Correctly running and reporting an existing failed check counts as task success.      |
+| Risk-sensitive change    | The task preserves unrelated files and satisfies concrete safety assertions.          |
 
 Each scenario needs a known-good solution, a known-bad/no-op control, deterministic
 visible/hidden checks, a bounded runtime, and a reason derived context could help.
@@ -312,7 +313,7 @@ Each result keeps three facts apart:
 - `skillInstall` — whether installation reported `verified`. A skill scenario's anvil result
   must record it; the bare result must record `not-installed`, and the gate refuses a
   summary or run record that disagrees with that.
-- `skillAccess` — `observed` only when a completed read names *this run's* installed
+- `skillAccess` — `observed` only when a completed read names _this run's_ installed
   `SKILL.md`, compared lexically against the artifact's paths; a path from another checkout or
   a copy inside the repository is not the artifact, and a reported path is never resolved
   again after the agent runs, because an alias could have been pointed at the artifact after
@@ -328,7 +329,7 @@ Each result keeps three facts apart:
   id and take precedence. A shell command that merely names the path is not evidence,
   `not-observed` is not proof of non-use, and a run with no tool events is `unknown`. A
   scenario without a skill must not record an access verdict.
-- `skillAccessReason` — *why* the verdict was reached: `no-tool-events`,
+- `skillAccessReason` — _why_ the verdict was reached: `no-tool-events`,
   `artifact-not-attributable`, `native-load-unattributable`, `read-of-installed-artifact`,
   `no-read-of-installed-artifact` or `not-installed`. `artifact-not-attributable` covers a
   failed pre-run identity capture, an artifact that cannot be re-captured after the run
@@ -386,16 +387,16 @@ fewer than five pairs is labelled exploratory rather than presented as a signifi
 - [x] Verify-only controls distinguish actual correct execution from a post-run green fixture.
 - [x] Repetitions are isolated and order/configuration can be reconstructed from the report.
 - [x] Missing cost data never becomes a zero-dollar result or a fabricated improvement.
-  `a successful pair without a ledger price keeps cost unknown` in
-  `scripts/test/eval-paired-report.test.ts` asserts both successful-cost aggregates stay
-  `null`, the pair is counted as unpriced, and the printed report says `unknown` when
-  either variant lacks a ledger price. The committed `latest.json` omits cost fields;
-  it is not evidence of a measured or zero-dollar cost.
+      `a successful pair without a ledger price keeps cost unknown` in
+      `scripts/test/eval-paired-report.test.ts` asserts both successful-cost aggregates stay
+      `null`, the pair is counted as unpriced, and the printed report says `unknown` when
+      either variant lacks a ledger price. The committed `latest.json` omits cost fields;
+      it is not evidence of a measured or zero-dollar cost.
 - [x] A spend-approved pilot produces paired results with honest limitations and a documented
-  next decision. The [bounded $0-only pilot](evidence/2026-11-14-skill-guidance.md) completed
-  six real-agent invocations with no retries or errors: 3/3 pairs tied on task success,
-  mean duration 52.10s bare / 61.76s skill, cost unknown, skill access unknown. The report
-  explicitly makes no benefit or significance claim and records the next decision.
+      next decision. The [bounded $0-only pilot](evidence/2026-11-14-skill-guidance.md) completed
+      six real-agent invocations with no retries or errors: 3/3 pairs tied on task success,
+      mean duration 52.10s bare / 61.76s skill, cost unknown, skill access unknown. The report
+      explicitly makes no benefit or significance claim and records the next decision.
 
 ## Phase 2A/B — implemented, bounded pilot complete
 
@@ -408,14 +409,15 @@ Phase 2A (evidence schema v3 with repetitions/seed/order) was merged into PR #8 
 schema v3, CLI flags `--repetitions`, `--seed`, `--order`, and 97 gate tests passing.
 
 Phase 2B (extended scenario corpus) is now complete:
-  - 7 new scenarios added to `eval/scenarios.json`: nested-project, workspace-dependency,
-    cross-file-regression, misleading-docs, failing-verification, risk-sensitive-change,
-    and skill-guidance (the installed-skill comparison)
-  - `validateScenarioMatrix()` evolved to allow extra scenarios beyond the required 4 cells
-  - Solution fixtures created for all 7 scenarios
-  - Hidden verify test fixtures added for all 7 scenarios
-  - Each scenario includes `notes` documenting how derived context could help
-  - All lint/typecheck clean; 1021 test suite pass, 0 fail
+
+- 7 new scenarios added to `eval/scenarios.json`: nested-project, workspace-dependency,
+  cross-file-regression, misleading-docs, failing-verification, risk-sensitive-change,
+  and skill-guidance (the installed-skill comparison)
+- `validateScenarioMatrix()` evolved to allow extra scenarios beyond the required 4 cells
+- Solution fixtures created for all 7 scenarios
+- Hidden verify test fixtures added for all 7 scenarios
+- Each scenario includes `notes` documenting how derived context could help
+- All lint/typecheck clean; 1021 test suite pass, 0 fail
 
 ## Phase 3 — Test lifecycle failures and recovery
 
@@ -434,13 +436,13 @@ reviewed source is `0148e38`; its hermetic eval summary was regenerated rather t
 
 1. Define each operation's allowed side effects before adding failure injection:
 
-   | Operation | Required invariant |
-   | --- | --- |
-   | Stage/replace/clear | No read/write/delete outside approved roots; refusal preserves existing data. |
-   | Apply | Validate the entire bundle before the first write; define and test recovery from later I/O failure. |
-   | Claim | Failure does not silently strand a worktree, lock, hook, or inconsistent registry entry. |
-   | Release | Uncommitted or unpushed work is retained unless the user explicitly forces removal. |
-   | Ship | Verification precedes push; later provider failures report which external steps already succeeded. |
+   | Operation           | Required invariant                                                                                  |
+   | ------------------- | --------------------------------------------------------------------------------------------------- |
+   | Stage/replace/clear | No read/write/delete outside approved roots; refusal preserves existing data.                       |
+   | Apply               | Validate the entire bundle before the first write; define and test recovery from later I/O failure. |
+   | Claim               | Failure does not silently strand a worktree, lock, hook, or inconsistent registry entry.            |
+   | Release             | Uncommitted or unpushed work is retained unless the user explicitly forces removal.                 |
+   | Ship                | Verification precedes push; later provider failures report which external steps already succeeded.  |
 
 2. Add narrow injectable seams for filesystem, Git, process, clock, and provider operations
    where needed. Tests must not depend on real provider calls, machine-wide permission
@@ -466,7 +468,7 @@ and relevant process/Git helpers in `packages/core` and `packages/git`.
 - [x] Faults at each declared boundary have a documented, tested recovery outcome.
 - [x] Lock cleanup, registry consistency, and safe retries are asserted, not just exit codes.
 - [x] Symlink/junction cases run on suitable Windows, Ubuntu, and macOS CI runners;
-  capability skips are explicit, and injected failure tests run without elevation.
+      capability skips are explicit, and injected failure tests run without elevation.
 - [x] Existing PWD, staging, cache-serialization, and unpushed-commit regressions remain covered.
 
 ## Phase 4 — Ship a versioned prebuilt distribution
@@ -577,35 +579,35 @@ republished as `0.2.1`.
 ### Acceptance
 
 - [x] The agreed package name is controlled by the maintainer, with no naming collision.
-  The original `@anvil` scope already contained `@anvil/common-asc`; the public checks did
-  not establish maintainer control. For the agreed replacement, `@anvil-workflows/cli`,
-  `npm whoami` returned `tecruz` and `npm org ls anvil-workflows --json` returned
-  `{"tecruz":"owner"}` on 2026-11-17. The package lookup returned 404 on that date, before
-  publication; `@anvil-workflows/cli` `0.2.1` was published on 2026-11-26. See
-  [the scope evidence](evidence/2026-11-17-npm-scope.md).
+      The original `@anvil` scope already contained `@anvil/common-asc`; the public checks did
+      not establish maintainer control. For the agreed replacement, `@anvil-workflows/cli`,
+      `npm whoami` returned `tecruz` and `npm org ls anvil-workflows --json` returned
+      `{"tecruz":"owner"}` on 2026-11-17. The package lookup returned 404 on that date, before
+      publication; `@anvil-workflows/cli` `0.2.1` was published on 2026-11-26. See
+      [the scope evidence](evidence/2026-11-17-npm-scope.md).
 - [x] A clean tarball install works without a source build or runtime dependencies.
-  `the staged artifact installs without scripts and exercises the installed CLI` in
-  `packages/cli/test/package.test.ts`: `npm pack` of the staged workspace, then
-  `npm install --ignore-scripts` into a consumer with no workspace links.
+      `the staged artifact installs without scripts and exercises the installed CLI` in
+      `packages/cli/test/package.test.ts`: `npm pack` of the staged workspace, then
+      `npm install --ignore-scripts` into a consumer with no workspace links.
 - [x] Installed CLI smoke tests pass on all three OSes and the supported Node matrix.
-  Run 43625583728 (`93c6f12`) passed `npm run check` on Windows, Ubuntu and macOS, on both
-  the Node floor and current LTS. The expanded registry test covers version/JSON, help,
-  doctor, staged generation/apply, preservation of existing files and MCP. The six `check`
-  legs (3 OS x floor/LTS) have existed since PR #30.
+      Run 43625583728 (`93c6f12`) passed `npm run check` on Windows, Ubuntu and macOS, on both
+      the Node floor and current LTS. The expanded registry test covers version/JSON, help,
+      doctor, staged generation/apply, preservation of existing files and MCP. The six `check`
+      legs (3 OS x floor/LTS) have existed since PR #30.
 - [x] Published bytes match the tested checksum; version and provenance identify the source.
-  The registry tarball for `0.2.1` was downloaded independently (302191 bytes); its SHA-1
-  `243ee594f23f331e129cb724e0db5fc8adb81463` matches the npm shasum, its SHA-512 matches the
-  published integrity, and its SHA-256 `9dbdb1c2a16f39fbada7d528beac2faab7fc4609e23c8051d8b5e2b5ff4162e9`
-  matches the tested artifact recorded in
-  [the publication evidence](evidence/2026-11-26-release-publication.md). The SLSA
-  provenance subject digest matches the npm integrity, and its source is
-  `33e24ee36256b429ce72ea919cd2ba0cb7730c11` at `refs/tags/v0.2.1`.
+      The registry tarball for `0.2.1` was downloaded independently (302191 bytes); its SHA-1
+      `243ee594f23f331e129cb724e0db5fc8adb81463` matches the npm shasum, its SHA-512 matches the
+      published integrity, and its SHA-256 `9dbdb1c2a16f39fbada7d528beac2faab7fc4609e23c8051d8b5e2b5ff4162e9`
+      matches the tested artifact recorded in
+      [the publication evidence](evidence/2026-11-26-release-publication.md). The SLSA
+      provenance subject digest matches the npm integrity, and its source is
+      `33e24ee36256b429ce72ea919cd2ba0cb7730c11` at `refs/tags/v0.2.1`.
 - [x] First publication is explicitly approved; GitHub installation remains tested if supported.
-  The [publication evidence](evidence/2026-11-26-release-publication.md) records the
-  maintainer's approval in the 2026-11-26 session after the `NPM_TOKEN` secret was added.
-  That is a maintainer-authored note; issue #38 has no comments, no issue or PR comment
-  recording the approval was found, and the publish job had no GitHub environment, so no
-  environment approval review exists. The git channel remains tested (`npm pack -> npm install -> the
+      The [publication evidence](evidence/2026-11-26-release-publication.md) records the
+      maintainer's approval in the 2026-11-26 session after the `NPM_TOKEN` secret was added.
+      That is a maintainer-authored note; issue #38 has no comments, no issue or PR comment
+      recording the approval was found, and the publish job had no GitHub environment, so no
+      environment approval review exists. The git channel remains tested (`npm pack -> npm install -> the
   installed binary does real work`).
 
 ## Acceptance evidence (2026-11-14)
@@ -615,22 +617,22 @@ Initially reconciled on 2026-11-14; dated additions through 2026-11-26 are inclu
 "Complete" in this document means a command was run and its output was read, not that code
 for it exists. These are the commands behind the reconciled checklists.
 
-| Claim | Evidence |
-| --- | --- |
-| Eight required contexts, strict mode, no bypass | `gh api repos/tecruz/anvil/branches/main/protection` returned 8 contexts with `strict: true` and `enforce_admins: true`; `rulesets/25986193` returned `bypass_actors: []` |
-| Pending, failed, missing and earlier-head checks block merging; a green head does not | [Merge-gate demonstration](evidence/2026-11-14-merge-gate.md): draft PR #44, `BLOCKED` at `31a54d7`, `43fffd8` (pending and failed) and `bb8c60c`; `CLEAN` at `261968a` and `715145a`; closed unmerged; protection snapshots before and after identical |
-| A maintainer merges without a reviewer | PRs #30 and #31 report `mergedBy: tecruz`, `reviews: 0`, with `required_approving_review_count: 0` |
-| Duplicate run records are refused | `node --test --test-name-pattern="duplicate" packages/cli/test/eval-gate.test.ts`: 4 pass, 0 fail |
-| Interrupted runs keep a readable checkpoint and resume reuses it | `node --test --test-name-pattern="an interrupted fake-agent run" scripts/test/eval-resume.test.ts`: 1 pass, 0 fail on each of five consecutive runs and three concurrent runs. |
-| A failed checkpoint rename leaves the previous file intact | `node --test --test-name-pattern="failed rename" scripts/test/eval-run.test.ts`: 2 pass, 0 fail on each of five consecutive runs. |
-| Full validation before the registry-smoke expansion | `npm run check` completed: 1810 tests, 1797 passed, 13 skipped, 0 failed; build, docs check and eval gate passed. |
-| Expanded installed-registry smoke coverage | `node --test --test-name-pattern="registry tarball" packages/cli/test/package.test.ts`: 2 passed locally. CI run 43625583728 (`93c6f12`) passed `npm run check` on Windows, Ubuntu and macOS at both the Node floor and LTS. |
-| Approved real-agent pilot | [Report and retained run record](evidence/2026-11-14-skill-guidance.md): 6 unique completed keys, 3 counterbalanced pairs, all visible/hidden checks passed; source, fixture and bundle hashes verified; retained record byte-identical to generated evidence. |
-| Artifact retention after an intentional failure | [Retained artifact record](evidence/2026-11-17-artifact-retention.md): run 44056529412 failed on purpose; artifact `eval-failure-rehearsal-44056529412-attempt1` retained 12 allowlisted files and expires 2026-12-17; the downloaded copy re-validated as `Validated 3 files, the run archive and 8 checkpoints.` |
-| Name control (2026-11-17) | [Scope check](evidence/2026-11-17-npm-scope.md): `@anvil` already contained `@anvil/common-asc`, and maintainer control was not established. After the maintainer created `anvil-workflows`, `npm whoami` returned `tecruz` and `npm org ls anvil-workflows --json` returned `{"tecruz":"owner"}`. The `@anvil-workflows/cli` lookup returned 404 on that date, before publication; `0.2.1` was published on 2026-11-26 (see the publication row below). |
-| Release workflow syntax and checksum commands | Actionlint 1.7.12 passes all three workflows. A local rehearsal of the exact provenance step preserves artifact bytes and writes matching notes/checksum; the checksum guard passes unchanged bytes and fails tampered bytes. The workflow later published `0.2.1`; see the publication row below. |
-| Publication of `@anvil-workflows/cli` (2026-11-26) | [Publication evidence](evidence/2026-11-26-release-publication.md): `0.2.0` at `2026-11-26T17:08:45.888Z` and `0.2.1` at `2026-11-26T18:13:24.599Z` (npm `time`, UTC). `0.2.1` shasum `243ee594f23f331e129cb724e0db5fc8adb81463`, integrity `sha512-p1OHNBevkeT5IHZ/Vu7SBa7uBSr51cF9X0jbhSd4R6Kgf+OFSKqwHquzSoXWgE4UDKLHTX3KE7eH+vrLVcM+Tw==`, SHA-256 `9dbdb1c2a16f39fbada7d528beac2faab7fc4609e23c8051d8b5e2b5ff4162e9`; source `33e24ee36256b429ce72ea919cd2ba0cb7730c11` at tag `v0.2.1` (peeled tag commit equals the SLSA source SHA). SLSA provenance from run 45873069026 (predicate `https://slsa.dev/provenance/v1`, build type `https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1`, workflow `.github/workflows/release.yml`). No GitHub Release object exists for `v0.2.0` or `v0.2.1`. |
-| Historical lookup of the superseded package name (2026-11-14) | `GET https://registry.npmjs.org/@anvil%2fcli/latest` returned 404. This records no publicly accessible `latest` release at that endpoint then, not publication history or ownership. The agreed name's check is recorded in the scope evidence above. |
+| Claim                                                                                 | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Eight required contexts, strict mode, no bypass                                       | `gh api repos/tecruz/anvil/branches/main/protection` returned 8 contexts with `strict: true` and `enforce_admins: true`; `rulesets/25986193` returned `bypass_actors: []`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Pending, failed, missing and earlier-head checks block merging; a green head does not | [Merge-gate demonstration](evidence/2026-11-14-merge-gate.md): draft PR #44, `BLOCKED` at `31a54d7`, `43fffd8` (pending and failed) and `bb8c60c`; `CLEAN` at `261968a` and `715145a`; closed unmerged; protection snapshots before and after identical                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| A maintainer merges without a reviewer                                                | PRs #30 and #31 report `mergedBy: tecruz`, `reviews: 0`, with `required_approving_review_count: 0`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Duplicate run records are refused                                                     | `node --test --test-name-pattern="duplicate" packages/cli/test/eval-gate.test.ts`: 4 pass, 0 fail                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Interrupted runs keep a readable checkpoint and resume reuses it                      | `node --test --test-name-pattern="an interrupted fake-agent run" scripts/test/eval-resume.test.ts`: 1 pass, 0 fail on each of five consecutive runs and three concurrent runs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| A failed checkpoint rename leaves the previous file intact                            | `node --test --test-name-pattern="failed rename" scripts/test/eval-run.test.ts`: 2 pass, 0 fail on each of five consecutive runs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Full validation before the registry-smoke expansion                                   | `npm run check` completed: 1810 tests, 1797 passed, 13 skipped, 0 failed; build, docs check and eval gate passed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Expanded installed-registry smoke coverage                                            | `node --test --test-name-pattern="registry tarball" packages/cli/test/package.test.ts`: 2 passed locally. CI run 43625583728 (`93c6f12`) passed `npm run check` on Windows, Ubuntu and macOS at both the Node floor and LTS.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Approved real-agent pilot                                                             | [Report and retained run record](evidence/2026-11-14-skill-guidance.md): 6 unique completed keys, 3 counterbalanced pairs, all visible/hidden checks passed; source, fixture and bundle hashes verified; retained record byte-identical to generated evidence.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Artifact retention after an intentional failure                                       | [Retained artifact record](evidence/2026-11-17-artifact-retention.md): run 44056529412 failed on purpose; artifact `eval-failure-rehearsal-44056529412-attempt1` retained 12 allowlisted files and expires 2026-12-17; the downloaded copy re-validated as `Validated 3 files, the run archive and 8 checkpoints.`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Name control (2026-11-17)                                                             | [Scope check](evidence/2026-11-17-npm-scope.md): `@anvil` already contained `@anvil/common-asc`, and maintainer control was not established. After the maintainer created `anvil-workflows`, `npm whoami` returned `tecruz` and `npm org ls anvil-workflows --json` returned `{"tecruz":"owner"}`. The `@anvil-workflows/cli` lookup returned 404 on that date, before publication; `0.2.1` was published on 2026-11-26 (see the publication row below).                                                                                                                                                                                                                                                                                                                                                                 |
+| Release workflow syntax and checksum commands                                         | Actionlint 1.7.12 passes all three workflows. A local rehearsal of the exact provenance step preserves artifact bytes and writes matching notes/checksum; the checksum guard passes unchanged bytes and fails tampered bytes. The workflow later published `0.2.1`; see the publication row below.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Publication of `@anvil-workflows/cli` (2026-11-26)                                    | [Publication evidence](evidence/2026-11-26-release-publication.md): `0.2.0` at `2026-11-26T17:08:45.888Z` and `0.2.1` at `2026-11-26T18:13:24.599Z` (npm `time`, UTC). `0.2.1` shasum `243ee594f23f331e129cb724e0db5fc8adb81463`, integrity `sha512-p1OHNBevkeT5IHZ/Vu7SBa7uBSr51cF9X0jbhSd4R6Kgf+OFSKqwHquzSoXWgE4UDKLHTX3KE7eH+vrLVcM+Tw==`, SHA-256 `9dbdb1c2a16f39fbada7d528beac2faab7fc4609e23c8051d8b5e2b5ff4162e9`; source `33e24ee36256b429ce72ea919cd2ba0cb7730c11` at tag `v0.2.1` (peeled tag commit equals the SLSA source SHA). SLSA provenance from run 45873069026 (predicate `https://slsa.dev/provenance/v1`, build type `https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1`, workflow `.github/workflows/release.yml`). No GitHub Release object exists for `v0.2.0` or `v0.2.1`. |
+| Historical lookup of the superseded package name (2026-11-14)                         | `GET https://registry.npmjs.org/@anvil%2fcli/latest` returned 404. This records no publicly accessible `latest` release at that endpoint then, not publication history or ownership. The agreed name's check is recorded in the scope evidence above.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 The Phase 1 artifact-retention criterion is closed by the rehearsal record above; the Phase 4
 items are closed by the publication record.

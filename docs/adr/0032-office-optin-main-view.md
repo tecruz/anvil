@@ -162,18 +162,18 @@ behaviour and stays that way.
 
 ## Truth table
 
-| `--office` | `--repo` | `--single` | office.json `defaultView` | opens | notes |
-|---|---|---|---|---|---|
-| - | - | - | absent / `"single"` / file rejected | **classic** | byte-for-byte unchanged; a rejected file adds a text notice |
-| - | - | - | `"office"` (valid) | **office** | no launch-directory discovery |
-| yes | - | - | any | **office** | flag wins; `--office-slot`/`--theme` allowed |
-| - | yes | - | `"office"` | **classic** | the ADR-0030 hand-off keeps working |
-| - | - | yes | `"office"` | **classic** | an explicit no-op override |
-| yes | yes | - | any | usage error, exit 2 | unchanged |
-| yes | - | yes | any | usage error, exit 2 | new |
-| - | - | yes | absent | **classic** | harmless explicit no-op |
-| no `--office` | - | - | absent | `--office-slot`/`--theme` are a usage error | the message names both escapes |
-| no `--office` | - | - | `"office"` | **office**; `--office-slot`/`--theme` accepted | new rule |
+| `--office`    | `--repo` | `--single` | office.json `defaultView`           | opens                                          | notes                                                       |
+| ------------- | -------- | ---------- | ----------------------------------- | ---------------------------------------------- | ----------------------------------------------------------- |
+| -             | -        | -          | absent / `"single"` / file rejected | **classic**                                    | byte-for-byte unchanged; a rejected file adds a text notice |
+| -             | -        | -          | `"office"` (valid)                  | **office**                                     | no launch-directory discovery                               |
+| yes           | -        | -          | any                                 | **office**                                     | flag wins; `--office-slot`/`--theme` allowed                |
+| -             | yes      | -          | `"office"`                          | **classic**                                    | the ADR-0030 hand-off keeps working                         |
+| -             | -        | yes        | `"office"`                          | **classic**                                    | an explicit no-op override                                  |
+| yes           | yes      | -          | any                                 | usage error, exit 2                            | unchanged                                                   |
+| yes           | -        | yes        | any                                 | usage error, exit 2                            | new                                                         |
+| -             | -        | yes        | absent                              | **classic**                                    | harmless explicit no-op                                     |
+| no `--office` | -        | -          | absent                              | `--office-slot`/`--theme` are a usage error    | the message names both escapes                              |
+| no `--office` | -        | -          | `"office"`                          | **office**; `--office-slot`/`--theme` accepted | new rule                                                    |
 
 ## Testing
 

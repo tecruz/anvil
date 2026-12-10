@@ -7,42 +7,42 @@ Status: **executed; predeclared threshold not met in either task**. No effective
 Executed under the [predeclared plan](2026-11-26-verified-patch-pilot-plan.md), with no design
 parameter changed after the first real agent invocation.
 
-| Field | Value |
-| --- | --- |
-| Run id | `49fe60ea-1898-46f3-ad0c-242a141c0acc` |
+| Field         | Value                                                              |
+| ------------- | ------------------------------------------------------------------ |
+| Run id        | `49fe60ea-1898-46f3-ad0c-242a141c0acc`                             |
 | Run spec hash | `8ca343116a909e7523fc2da2c88283148a0efc6e2ef812b64d7171cddfcbb615` |
-| Source commit | `a591d22146522f24c0e903e1eb5e3e49ed8aa68d` |
-| Model | `opencode/hy4-flash-free` (catalog cost 0) |
-| Seed / order | `verified-patch-workflow-v1` / alternating |
-| Repetitions | 5 per task, 20 invocations |
-| Timeout | 5 minutes per arm, enforced including child processes |
-| Completion | complete |
-| Cost / tokens | `null`; the harness did not receive a ledger price |
-| Record | `eval-results/pilots/49fe60ea-1898-46f3-ad0c-242a141c0acc/` |
+| Source commit | `a591d22146522f24c0e903e1eb5e3e49ed8aa68d`                         |
+| Model         | `opencode/hy4-flash-free` (catalog cost 0)                         |
+| Seed / order  | `verified-patch-workflow-v1` / alternating                         |
+| Repetitions   | 5 per task, 20 invocations                                         |
+| Timeout       | 5 minutes per arm, enforced including child processes              |
+| Completion    | complete                                                           |
+| Cost / tokens | `null`; the harness did not receive a ledger price                 |
+| Record        | `eval-results/pilots/49fe60ea-1898-46f3-ad0c-242a141c0acc/`        |
 
 ## Results
 
 ### verified-patch
 
-| Pair | plain | anvil |
-| ---: | --- | --- |
-| 0 | success | success |
-| 1 | success | success |
-| 2 | success | success |
-| 3 | success | success |
-| 4 | success | success |
+| Pair | plain   | anvil   |
+| ---: | ------- | ------- |
+|    0 | success | success |
+|    1 | success | success |
+|    2 | success | success |
+|    3 | success | success |
+|    4 | success | success |
 
 Complete pairs 5, run errors 0, both success 5, anvil only 0, plain only 0, neither 0.
 
 ### node-tiny-slugify
 
-| Pair | plain | anvil |
-| ---: | --- | --- |
-| 0 | task-failure | task-failure |
-| 1 | task-failure | task-failure |
-| 2 | task-failure | task-failure |
-| 3 | task-failure | task-failure |
-| 4 | task-failure | task-failure |
+| Pair | plain        | anvil        |
+| ---: | ------------ | ------------ |
+|    0 | task-failure | task-failure |
+|    1 | task-failure | task-failure |
+|    2 | task-failure | task-failure |
+|    3 | task-failure | task-failure |
+|    4 | task-failure | task-failure |
 
 Complete pairs 5, run errors 0, both success 0, anvil only 0, plain only 0, neither 5.
 

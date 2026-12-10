@@ -62,15 +62,15 @@ gives you a fast machine pointed at a cold repo.
 
 ## Decisions locked
 
-| Choice | Answer | Why |
-|---|---|---|
-| Delivery | Standalone bundled TS CLI + thin opencode plugin | Logic lives in the CLI so it also works in Claude Code, Cursor, and a raw shell. The plugin is a thin registration layer, not the product. |
-| Runtime | TypeScript / Node, npm workspaces, esbuild → single JS file, `npx anvil` | Native opencode plugin ecosystem, same language as the agent tooling, no runtime install step. |
-| First tracker | GitHub Issues via the `gh` CLI transport | `gh` is already installed, handles auth and GHE hosts for free. Proves the bridge design with zero auth plumbing. |
-| Fallback tracker | `local` (markdown files) | Not a test stub — **the escape hatch** for companies that block API egress. Also gives zero-auth crews and makes provider tests trivial. |
-| Writes | Diff-first, always | You do not own these repos. Nothing enters a checked-out repo without an explicit `--apply`. |
-| Audience | Personal, portable across companies | Core works fully offline. Portable config in `~/`. No company-specific assumptions baked in. |
-| LLM access | The CLI never calls an LLM | No extra API key to manage on a locked-down corporate network, and no code leaving the machine. |
+| Choice           | Answer                                                                   | Why                                                                                                                                        |
+| ---------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Delivery         | Standalone bundled TS CLI + thin opencode plugin                         | Logic lives in the CLI so it also works in Claude Code, Cursor, and a raw shell. The plugin is a thin registration layer, not the product. |
+| Runtime          | TypeScript / Node, npm workspaces, esbuild → single JS file, `npx anvil` | Native opencode plugin ecosystem, same language as the agent tooling, no runtime install step.                                             |
+| First tracker    | GitHub Issues via the `gh` CLI transport                                 | `gh` is already installed, handles auth and GHE hosts for free. Proves the bridge design with zero auth plumbing.                          |
+| Fallback tracker | `local` (markdown files)                                                 | Not a test stub — **the escape hatch** for companies that block API egress. Also gives zero-auth crews and makes provider tests trivial.   |
+| Writes           | Diff-first, always                                                       | You do not own these repos. Nothing enters a checked-out repo without an explicit `--apply`.                                               |
+| Audience         | Personal, portable across companies                                      | Core works fully offline. Portable config in `~/`. No company-specific assumptions baked in.                                               |
+| LLM access       | The CLI never calls an LLM                                               | No extra API key to manage on a locked-down corporate network, and no code leaving the machine.                                            |
 
 ---
 
@@ -106,7 +106,7 @@ validator is not busywork — it is the product feature that stops a malformed
 - **Commands** → `.opencode/commands/<name>.md`. Frontmatter: `description`, `agent`,
   `model`, `subtask`. Body supports `$ARGUMENTS`, positional `$1`, `` !`cmd` `` shell
   injection, and `@file` references.
-- **Skills** → `.agents/skills/<name>/SKILL.md` (the cross-tool path — opencode *and*
+- **Skills** → `.agents/skills/<name>/SKILL.md` (the cross-tool path — opencode _and_
   Claude Code both load it). Frontmatter: `name` (**required**, must equal the directory
   name and match `^[a-z0-9]+(-[a-z0-9]+)*$`), `description` (**required**, 1–1024
   chars), `license`, `compatibility`, `metadata` (string→string only). Unknown fields
@@ -186,37 +186,49 @@ clients.
 ```ts
 interface ProjectProfile {
   schemaVersion: 1
-  vcs: { host: 'github'|'gitlab'|'azure'|null; remote: string|null; defaultBranch: string|null }
-  monorepo: null | { tool: 'npm'|'pnpm'|'bun'|'nx'|'gradle'|'maven'|'go-work'|'uv' }
-  modules: { id: string; path: string; kind: string; deps: string[] }[]   // module graph
-  stacks: { id: string; version?: string; evidence: string[] }[]           // matched playbooks
-  commands: Partial<Record<'build'|'test'|'testFast'|'lint'|'format'|'typecheck'|'install'|'run',
-                          { cmd: string; source: 'documented'|'detected'|'inferred' }[]>>
+  vcs: { host: 'github' | 'gitlab' | 'azure' | null; remote: string | null; defaultBranch: string | null }
+  monorepo: null | { tool: 'npm' | 'pnpm' | 'bun' | 'nx' | 'gradle' | 'maven' | 'go-work' | 'uv' }
+  modules: { id: string; path: string; kind: string; deps: string[] }[] // module graph
+  stacks: { id: string; version?: string; evidence: string[] }[] // matched playbooks
+  commands: Partial<
+    Record<
+      'build' | 'test' | 'testFast' | 'lint' | 'format' | 'typecheck' | 'install' | 'run',
+      { cmd: string; source: 'documented' | 'detected' | 'inferred' }[]
+    >
+  >
   tooling: { ci?: string[]; lint?: string[]; formatter?: string[]; container?: boolean; iac?: string[] }
-  risk: { glob: string; level: 'high'|'medium'; reason: string }[]
+  risk: { glob: string; level: 'high' | 'medium'; reason: string }[]
 }
 
 interface Finding {
-  id: string                      // 'AGENTS_COMMANDS'
-  layer: 'orientability'|'operability'|'context'|'governance'
-  status: 'pass'|'warn'|'fail'|'na'
-  severity: 'blocker'|'high'|'medium'|'low'|'info'
-  evidence: string[]              // ['AGENTS.md:12']
-  fix: null | { kind: 'create-file'|'add-command'|'install'|'link-doc'|'manual'
-                origin: 'derived'|'official'|'community'
-                target?: string; summary: string
-                apply?: { path: string; content: string }
-                source?: { label: string; url?: string }
-                confidence: number }
+  id: string // 'AGENTS_COMMANDS'
+  layer: 'orientability' | 'operability' | 'context' | 'governance'
+  status: 'pass' | 'warn' | 'fail' | 'na'
+  severity: 'blocker' | 'high' | 'medium' | 'low' | 'info'
+  evidence: string[] // ['AGENTS.md:12']
+  fix: null | {
+    kind: 'create-file' | 'add-command' | 'install' | 'link-doc' | 'manual'
+    origin: 'derived' | 'official' | 'community'
+    target?: string
+    summary: string
+    apply?: { path: string; content: string }
+    source?: { label: string; url?: string }
+    confidence: number
+  }
 }
 
-interface Ticket {                // canonical; `raw` is never lost
+interface Ticket {
+  // canonical; `raw` is never lost
   ref: { provider: string; id: string; key: string; url?: string }
-  title: string; body?: string; acceptance?: string[]
-  state?: string                                  // provider-native
-  normalizedState: 'todo'|'in_progress'|'in_review'|'done'|'wontfix'|'unknown'
-  baseBranch?: string; labels?: string[]; milestone?: string
-  links: { kind: 'pr'|'doc'|'commit'|'issue'; url: string; title?: string }[]
+  title: string
+  body?: string
+  acceptance?: string[]
+  state?: string // provider-native
+  normalizedState: 'todo' | 'in_progress' | 'in_review' | 'done' | 'wontfix' | 'unknown'
+  baseBranch?: string
+  labels?: string[]
+  milestone?: string
+  links: { kind: 'pr' | 'doc' | 'commit' | 'issue'; url: string; title?: string }[]
   comments: { author: string; body: string; at: string }[]
   raw: unknown
 }
@@ -224,19 +236,27 @@ interface Ticket {                // canonical; `raw` is never lost
 interface TicketProvider {
   id: string
   capabilities: { create; comment; transition; link; list; rawBodies }
-  fetch(ref): Promise<Ticket>;  list?(q): Promise<TicketRef[]>
-  create(draft): Promise<TicketRef>;  comment(ref, body): Promise<void>
-  transitions(ref): Promise<{ to: string; name: string }[]>   // name->id resolved internally
-  transition(ref, to): Promise<void>;  link(ref, url, title?): Promise<void>
+  fetch(ref): Promise<Ticket>
+  list?(q): Promise<TicketRef[]>
+  create(draft): Promise<TicketRef>
+  comment(ref, body): Promise<void>
+  transitions(ref): Promise<{ to: string; name: string }[]> // name->id resolved internally
+  transition(ref, to): Promise<void>
+  link(ref, url, title?): Promise<void>
 }
 
 interface Claim {
-  key: string; ticket: TicketRef; branch: string; baseBranch: string
-  worktreePath: string; worktreeId: string        // git worktree id, for reliable removal
-  state: 'active'|'shipped'|'released'|'stale'
-  agent?: { runner: 'opencode'|'manual'|'none'; sessionId?: string; launchedAt?: string }
+  key: string
+  ticket: TicketRef
+  branch: string
+  baseBranch: string
+  worktreePath: string
+  worktreeId: string // git worktree id, for reliable removal
+  state: 'active' | 'shipped' | 'released' | 'stale'
+  agent?: { runner: 'opencode' | 'manual' | 'none'; sessionId?: string; launchedAt?: string }
   pr?: { number: number; url: string; state: string }
-  lastVerifiedAt?: string; createdAt: string
+  lastVerifiedAt?: string
+  createdAt: string
 }
 ```
 
@@ -249,13 +269,13 @@ predicate over the `ProjectProfile`, and an optional `fix`.
 
 ### Orientability — can the agent understand the repo?
 
-| id | checks | severity |
-|---|---|---|
-| `AGENTS_FILE` | `AGENTS.md` exists with non-trivial content; downgrade to `warn` if only `CLAUDE.md` / `.cursorrules` / `.github/copilot-instructions.md` exist | high |
-| `AGENTS_COMMANDS` | `AGENTS.md` actually contains runnable build/test/lint commands | **blocker** |
-| `ARCH_DOC` | architecture doc exists, or `instructions[]` points at one | medium |
-| `CONVENTIONS` | code style documented, not just configured | medium |
-| `MODULE_MAP` | a path/module index exists (essential for monorepos) | medium |
+| id                | checks                                                                                                                                          | severity    |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `AGENTS_FILE`     | `AGENTS.md` exists with non-trivial content; downgrade to `warn` if only `CLAUDE.md` / `.cursorrules` / `.github/copilot-instructions.md` exist | high        |
+| `AGENTS_COMMANDS` | `AGENTS.md` actually contains runnable build/test/lint commands                                                                                 | **blocker** |
+| `ARCH_DOC`        | architecture doc exists, or `instructions[]` points at one                                                                                      | medium      |
+| `CONVENTIONS`     | code style documented, not just configured                                                                                                      | medium      |
+| `MODULE_MAP`      | a path/module index exists (essential for monorepos)                                                                                            | medium      |
 
 `AGENTS_COMMANDS` is a blocker because without it the agent cannot verify anything, and
 an unverifiable agent produces unreviewable diffs.
@@ -270,13 +290,13 @@ Two of these carry disproportionate weight:
 - **`TEST_FAST`** — a documented "changed files only" subset. Full-suite feedback on
   every iteration makes agents unusable, and this is the rule that makes them usable.
   Detection is non-trivial (see below), so its spec is explicit.
-- **`CI_PARITY`** — CI must run *the same commands* `AGENTS.md` claims (compared as
+- **`CI_PARITY`** — CI must run _the same commands_ `AGENTS.md` claims (compared as
   normalized strings). Divergence here means every "verified" claim the agent makes is
   a lie waiting to happen.
 
 #### `TEST_FAST` detection spec
 
-The rule checks for a **documented** fast-test invocation — not merely a *capable*
+The rule checks for a **documented** fast-test invocation — not merely a _capable_
 toolchain. `pytest -k` is a capability; detecting pytest tells you nothing about whether
 anyone ever runs a subset. Detection looks for one of:
 
@@ -287,8 +307,8 @@ anyone ever runs a subset. Detection looks for one of:
 4. A CI job whose step filters by changed files (`paths-changed`, `dorny/paths-filter`,
    `git diff --name-only` feeding a test runner).
 
-**Out of scope:** "the toolchain *could* run a subset but nothing documents it." That is
-reported as `info`, not a pass/fail — it is a prompt for the agent to *add* a fast path,
+**Out of scope:** "the toolchain _could_ run a subset but nothing documents it." That is
+reported as `info`, not a pass/fail — it is a prompt for the agent to _add_ a fast path,
 not evidence one exists. This keeps the M1 "no false blockers" criterion testable: a repo
 with pytest but no documented subset must **not** fail `TEST_FAST`.
 
@@ -336,29 +356,29 @@ so governance arriving later means rewriting the one step that everything else d
 id: android-jetpack
 title: Android (Jetpack Compose)
 match:
-  files: ['**/build.gradle.kts', '**/build.gradle', 'settings.gradle*']
-  deps: ['androidx.compose.*', 'com.android.application']
-  importPrefixes: ['androidx.compose']
+  files: ["**/build.gradle.kts", "**/build.gradle", "settings.gradle*"]
+  deps: ["androidx.compose.*", "com.android.application"]
+  importPrefixes: ["androidx.compose"]
 priority: 60
 official:
-  docs:            [{ label, url }]
-  skills:          [{ label, source, install, why }]
-  agents:          []
-  mcp:             []
-  styleGuides:     []
+  docs: [{ label, url }]
+  skills: [{ label, source, install, why }]
+  agents: []
+  mcp: []
+  styleGuides: []
   migrationGuides: []
 community:
-  - { repo: 'org/name', why: 'accepted conventions for X', install: '...' }
+  - { repo: "org/name", why: "accepted conventions for X", install: "..." }
 verify:
-  build:    ['./gradlew :app:assembleDebug']
-  test:     ['./gradlew test']
+  build: ["./gradlew :app:assembleDebug"]
+  test: ["./gradlew test"]
   testFast: ['./gradlew test --tests "*Changed*"']
-  lint:     ['./gradlew lint']
+  lint: ["./gradlew lint"]
 conventions:
-  moduleLayout: 'app/ + feature/*/ + core/*/'
-  testNaming:   '*Test.kt'
-  reviewFocus:  [...]
-riskGlobs: ['**/AndroidManifest.xml', '**/migrations/**']
+  moduleLayout: "app/ + feature/*/ + core/*/"
+  testNaming: "*Test.kt"
+  reviewFocus: [...]
+riskGlobs: ["**/AndroidManifest.xml", "**/migrations/**"]
 ```
 
 `priority` resolves multi-playbook matches (an Android repo matches both `android-jetpack`
@@ -439,7 +459,7 @@ transport as the fallback, rather than reporting "gh: command not found".
 Two mapping details that look trivial and are not:
 
 - **Slug collision**: the branch slug is derived from the ticket title, truncated to keep
-  the branch name short. If `proj-123-short-slug` already exists locally *or* on the
+  the branch name short. If `proj-123-short-slug` already exists locally _or_ on the
   remote, `claim` **refuses** rather than appending a suffix — a colliding branch is
   almost always a sign of a duplicate or stale claim, and silently renaming hides it.
   Recovery is explicit: `release` the old claim or pass `--base` to re-root.
@@ -484,7 +504,7 @@ aggregate:
   member.
 
 **Preflight (Windows is the hostile case):** short default worktree path, `ENAMETOOLONG`
-check on *removal* (not just creation), submodules, Git LFS, nested repos, dirty base
+check on _removal_ (not just creation), submodules, Git LFS, nested repos, dirty base
 repo. All `git` invocations use `execFile` with argument arrays — never shell strings.
 
 ---
@@ -495,16 +515,16 @@ Each milestone is independently useful. Ship order is risk order: the two things
 likely to invalidate the whole idea (does the audit work on real repos? does the derived
 context work?) come first, before any git or provider complexity.
 
-| M | Deliverable | Done when |
-|---|---|---|
-| **M0** | npm workspaces, tsconfig, `packages/core`, CLI skeleton, versioned `--json` output, config resolution (`~/` + repo), esbuild single-file bundle | `anvil --help` runs from the bundled file |
-| **M1** | `profile` + `doctor`. 6 detectors, module graph, command extraction, blast-radius. 10 fixtures + golden snapshots | on 10 real repos: no false blockers, verify commands correctly found |
-| **M2a** | Playbook registry + matcher + 3 seed playbooks, `plan` with tiered ranking. Pure data, no LLM | `anvil plan` ranks sensibly on 5 real repos, checked by hand |
-| **M2b** | `brief`, `init` staging + validator + diff renderer, templates for AGENTS.md / agents / commands / skills. Detector count 6 → 12 | `init` on a real repo produces artifacts that opencode actually loads, and `doctor` scores higher after `--apply` |
-| **M3** | `git` wrapper, `claim` / `release` / `status`, worktree preflight, **`local` provider**, and **compaction-context injection** (see note) | crew of 3 real worktrees with no git-ref **or** build-cache cross-contamination; `crew verify` aggregates per-worktree pass/fail and exits non-zero on any failure |
-| **M4** | `gh` provider, `ship` (verify → push → PR → ticket), `issue sync`, PR body templates | ticket → branch → PR → ticket round-trip on a real repo |
-| **M5** ✅ | `crew up` + parallel agent launch, `crew verify`, ref locking, `--jobs` | 3 tickets shipped in parallel by 3 agents |
-| **M6** ✅ | `opencode-anvil` plugin (tools, toasts, `shell.env`), 15 playbooks, npm publish | plugin installs from npm; full documented flow works end to end |
+| M         | Deliverable                                                                                                                                     | Done when                                                                                                                                                          |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **M0**    | npm workspaces, tsconfig, `packages/core`, CLI skeleton, versioned `--json` output, config resolution (`~/` + repo), esbuild single-file bundle | `anvil --help` runs from the bundled file                                                                                                                          |
+| **M1**    | `profile` + `doctor`. 6 detectors, module graph, command extraction, blast-radius. 10 fixtures + golden snapshots                               | on 10 real repos: no false blockers, verify commands correctly found                                                                                               |
+| **M2a**   | Playbook registry + matcher + 3 seed playbooks, `plan` with tiered ranking. Pure data, no LLM                                                   | `anvil plan` ranks sensibly on 5 real repos, checked by hand                                                                                                       |
+| **M2b**   | `brief`, `init` staging + validator + diff renderer, templates for AGENTS.md / agents / commands / skills. Detector count 6 → 12                | `init` on a real repo produces artifacts that opencode actually loads, and `doctor` scores higher after `--apply`                                                  |
+| **M3**    | `git` wrapper, `claim` / `release` / `status`, worktree preflight, **`local` provider**, and **compaction-context injection** (see note)        | crew of 3 real worktrees with no git-ref **or** build-cache cross-contamination; `crew verify` aggregates per-worktree pass/fail and exits non-zero on any failure |
+| **M4**    | `gh` provider, `ship` (verify → push → PR → ticket), `issue sync`, PR body templates                                                            | ticket → branch → PR → ticket round-trip on a real repo                                                                                                            |
+| **M5** ✅ | `crew up` + parallel agent launch, `crew verify`, ref locking, `--jobs`                                                                         | 3 tickets shipped in parallel by 3 agents                                                                                                                          |
+| **M6** ✅ | `opencode-anvil` plugin (tools, toasts, `shell.env`), 15 playbooks, npm publish                                                                 | plugin installs from npm; full documented flow works end to end                                                                                                    |
 
 ### M2 is deliberately split
 
@@ -549,16 +569,16 @@ confident wrong output. Six that are right beats twelve that are mostly right.
 
 ## Risks
 
-| # | Risk | Mitigation |
-|---|---|---|
-| 1 | `gh` as a hard dependency | `Transport` interface with an `api` fallback; hard, actionable error — never a confusing crash |
-| 2 | Command extraction lies (esp. monorepo task runners) | `documented`/`detected`/`inferred` labels; `ship` refuses unverified `inferred` commands without `--probe` |
-| 3 | Concurrent git ops | Per-worktree indexes are isolated but **refs are shared** → serialize `fetch` behind a per-repo lock; refuse `claim` when the base repo is dirty |
-| 4 | Windows path length | Short default worktree path, preflight check on create *and* remove, configurable |
-| 5 | Playbook rot | `anvil playbook check` in CI validates URLs and version ranges |
-| 6 | LLM writes a bad `AGENTS.md` | Evidence-linked claims only, diff-first, frontmatter validation gate |
-| 7 | Secrets | Reports mask high-entropy matches; no telemetry; never write outside the repo; `local` provider works with no egress |
-| 8 | M4 seam complexity | `ship` is where git, provider, templates, CODEOWNERS and verify all meet at once. Assume 1.5–2x estimate. Build it last-but-early enough to fail |
+| #   | Risk                                                 | Mitigation                                                                                                                                       |
+| --- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | `gh` as a hard dependency                            | `Transport` interface with an `api` fallback; hard, actionable error — never a confusing crash                                                   |
+| 2   | Command extraction lies (esp. monorepo task runners) | `documented`/`detected`/`inferred` labels; `ship` refuses unverified `inferred` commands without `--probe`                                       |
+| 3   | Concurrent git ops                                   | Per-worktree indexes are isolated but **refs are shared** → serialize `fetch` behind a per-repo lock; refuse `claim` when the base repo is dirty |
+| 4   | Windows path length                                  | Short default worktree path, preflight check on create _and_ remove, configurable                                                                |
+| 5   | Playbook rot                                         | `anvil playbook check` in CI validates URLs and version ranges                                                                                   |
+| 6   | LLM writes a bad `AGENTS.md`                         | Evidence-linked claims only, diff-first, frontmatter validation gate                                                                             |
+| 7   | Secrets                                              | Reports mask high-entropy matches; no telemetry; never write outside the repo; `local` provider works with no egress                             |
+| 8   | M4 seam complexity                                   | `ship` is where git, provider, templates, CODEOWNERS and verify all meet at once. Assume 1.5–2x estimate. Build it last-but-early enough to fail |
 
 ---
 
@@ -575,8 +595,8 @@ confident wrong output. Six that are right beats twelve that are mostly right.
    because `git worktree add` on a path inside the repo is legal and produces a directory
    that tools then walk, and `.anvil/` state resolution has to special-case it.
 3. **Detected command confirmation**: should `ship` require an explicit human confirm when
-   a verify command is `inferred`? *Partly resolved: `ship` refuses an `inferred` verify
-   command without `--probe`, and logs it loudly otherwise.* Full resolution in M6.
+   a verify command is `inferred`? _Partly resolved: `ship` refuses an `inferred` verify
+   command without `--probe`, and logs it loudly otherwise._ Full resolution in M6.
 4. ~~**Should anvil carry a code graph, an agent memory, a web dashboard or a
    self-improvement loop?**~~ **Resolved: no, to all four, and the reasons are recorded
    under "Deliberately not built, and why" (2026-10-20).** The question was re-opened
@@ -586,31 +606,30 @@ confident wrong output. Six that are right beats twelve that are mostly right.
    self-improvement question now exists as the eval harness, so the question can be
    re-opened with evidence rather than with taste.
 
-
 ### Decisions get an ADR
 
 `docs/adr/` is in the layout, so ADRs are scheduled, not aspirational. One ADR per
 milestone, written when the milestone closes, covering the decisions taken in it. Unwritten
 entries are listed as plain text, not links, so this document has no dead references.
 
-| ADR | Decision | Status |
-|---|---|---|
-| [ADR-0001](docs/adr/0001-deterministic-cli-agent-reasons.md) | The CLI/agent split (CLI deterministic, agent reasons) | **written (M6)** |
-| [ADR-0002](docs/adr/0002-gh-cli-as-first-transport.md) | `gh` CLI as the first provider transport | **written (M6)** |
-| [ADR-0003](docs/adr/0003-diff-first-staging-lifecycle.md) | Diff-first writes + staging/apply lifecycle | **written (M6)** |
-| [ADR-0004](docs/adr/0004-local-provider-as-egress-escape-hatch.md) | `local` provider as the API-egress escape hatch | **written (M6)** |
-| [ADR-0005](docs/adr/0005-governance-ships-in-m4.md) | Governance ships in M4, not M6 | **written (M6)** |
-| [ADR-0006](docs/adr/0006-single-file-bundle-location.md) | Single-file bundle lives in `packages/cli/dist` | **written (M0)** |
-| [ADR-0007](docs/adr/0007-distribution-git-install.md) | Distribution is a git install; the workspace root is the package | **written (post-M6)** |
-| [ADR-0008](docs/adr/0008-live-discovery-keeps-registry-curated.md) | Live discovery enriches the plan; the registry stays curated | **written (post-M6)** |
-| [ADR-0009](docs/adr/0009-guidance-has-to-earn-its-place.md) | Guidance has to earn its place: an instruction budget, and resources that can be satisfied | **written (post-M6)** |
-| [ADR-0010](docs/adr/0010-cost-is-read-from-the-hosts-ledger.md) | Cost is read from the host's ledger (ccusage); anvil records nothing | **written (post-M6)** |
+| ADR                                                                | Decision                                                                                   | Status                |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ | --------------------- |
+| [ADR-0001](docs/adr/0001-deterministic-cli-agent-reasons.md)       | The CLI/agent split (CLI deterministic, agent reasons)                                     | **written (M6)**      |
+| [ADR-0002](docs/adr/0002-gh-cli-as-first-transport.md)             | `gh` CLI as the first provider transport                                                   | **written (M6)**      |
+| [ADR-0003](docs/adr/0003-diff-first-staging-lifecycle.md)          | Diff-first writes + staging/apply lifecycle                                                | **written (M6)**      |
+| [ADR-0004](docs/adr/0004-local-provider-as-egress-escape-hatch.md) | `local` provider as the API-egress escape hatch                                            | **written (M6)**      |
+| [ADR-0005](docs/adr/0005-governance-ships-in-m4.md)                | Governance ships in M4, not M6                                                             | **written (M6)**      |
+| [ADR-0006](docs/adr/0006-single-file-bundle-location.md)           | Single-file bundle lives in `packages/cli/dist`                                            | **written (M0)**      |
+| [ADR-0007](docs/adr/0007-distribution-git-install.md)              | Distribution is a git install; the workspace root is the package                           | **written (post-M6)** |
+| [ADR-0008](docs/adr/0008-live-discovery-keeps-registry-curated.md) | Live discovery enriches the plan; the registry stays curated                               | **written (post-M6)** |
+| [ADR-0009](docs/adr/0009-guidance-has-to-earn-its-place.md)        | Guidance has to earn its place: an instruction budget, and resources that can be satisfied | **written (post-M6)** |
+| [ADR-0010](docs/adr/0010-cost-is-read-from-the-hosts-ledger.md)    | Cost is read from the host's ledger (ccusage); anvil records nothing                       | **written (post-M6)** |
 
 Each is written by the milestone that puts it under load, not before - an ADR for a decision
 no code has exercised yet is a guess with a date on it.
 
 **The five ADRs were written in M6, not in the milestones that decided them**, which
-contradicts the rule above. The reason is that the rule protects against a *guess*, and by
+contradicts the rule above. The reason is that the rule protects against a _guess_, and by
 M6 none of these were guesses: every one had code exercising it, a bug found, or a
 disagreement resolved. Two of them record a decision that reversed an earlier plan
 (ADR-0005), which is the clearest sign that the decision was still live when the plan was
@@ -667,7 +686,7 @@ Bugs the tests caught:
    `--profile` is now analysed as given; the enclosing repo is consulted only for
    provenance.
 2. **`addCommand` appended a higher-priority command last.** A `documented` command
-   discovered after a `detected` one ended up *second* in the list, so
+   discovered after a `detected` one ended up _second_ in the list, so
    `commands.test[0]` was the less trustworthy entry. Commands are now sorted
    highest-priority-first; lower-priority candidates are kept so a source disagreement
    stays visible to a rule.
@@ -697,16 +716,16 @@ python), a strict YAML-subset parser, a generated registry, matching, and tiered
 
 Hand-check across the fixture repos plus anvil itself:
 
-| repo | score | grade | playbook | derived/official/community |
-|---|---|---|---|---|
-| node-npm | 67 | C | node | 7/8/4 |
-| node-workspace | 42 | D | node | 10/10/3 |
-| python-django | 55 | C | python | 11/12/4 |
-| go-module | 54 | D | — | 9/0/2 |
-| jvm-gradle | 46 | D | jvm | 13/12/4 |
-| dotnet-sln | 39 | D | — | 14/0/2 |
-| cold-empty | 30 | F | — | 7/0/1 |
-| anvil itself | 53 | D | node | 13/38/8 |
+| repo           | score | grade | playbook | derived/official/community |
+| -------------- | ----- | ----- | -------- | -------------------------- |
+| node-npm       | 67    | C     | node     | 7/8/4                      |
+| node-workspace | 42    | D     | node     | 10/10/3                    |
+| python-django  | 55    | C     | python   | 11/12/4                    |
+| go-module      | 54    | D     | —        | 9/0/2                      |
+| jvm-gradle     | 46    | D     | jvm      | 13/12/4                    |
+| dotnet-sln     | 39    | D     | —        | 14/0/2                     |
+| cold-empty     | 30    | F     | —        | 7/0/1                      |
+| anvil itself   | 53    | D     | node     | 13/38/8                    |
 
 Playbook matching is exact where expected, and `go` and `dotnet` correctly yield **zero**
 official suggestions because those playbooks do not exist yet — an honest gap rather than
@@ -728,18 +747,18 @@ Bugs the tests caught:
    `verify:` or `conventions:` was rejected outright, which invalidated every minimal
    playbook — including user-supplied overrides, so the whole merge path was dead.
 2. **`deps: [java, kotlin]` could never match.** Playbook authors name ecosystems and
-   languages, but those are emitted as *languages* by the detectors, not stacks. Matching
+   languages, but those are emitted as _languages_ by the detectors, not stacks. Matching
    now considers both, and the reason records which kind of evidence matched so confidence
    can weight a file match above a stack id above an inferred language.
 3. **The CI fix was tiered `official`.** "Add a CI workflow that runs the documented verify
    commands" is an action derived from this repo's own gap; the GitHub docs link is
    supporting material. Calling it official put a repo-specific task in the
    external-guidance tier and inflated counts on repos with no matched playbook.
-**Known refinement for M2b:** official guidance is currently unbounded, so a
-well-matched repo shows more external suggestions than derived ones (anvil itself: 38
-official vs 13 derived). Reading order is correct — derived first — but the plan should
-stop offering guidance the repo already satisfies, so the list stays actionable rather
-than browsable.
+   **Known refinement for M2b:** official guidance is currently unbounded, so a
+   well-matched repo shows more external suggestions than derived ones (anvil itself: 38
+   official vs 13 derived). Reading order is correct — derived first — but the plan should
+   stop offering guidance the repo already satisfies, so the list stays actionable rather
+   than browsable.
 
 ### M2b — complete (2026-09-28)
 
@@ -747,16 +766,16 @@ Delivered: `packages/derive` and `anvil brief` / `anvil init`. Detector count 6 
 
 The end-to-end loop, verified on every fixture:
 
-| fixture | stacks detected | before | after init |
-|---|---|---|---|
-| node-npm | node, typescript, eslint, prettier, vitest | 67 | 92 |
-| python-django | python, pep621, django | 55 | 81 |
-| terraform-infra | terraform, terraform-aws, terraform-github | 45 | 69 |
-| ruby-rails | ruby, rails, rspec, rubocop | 45 | 67 |
-| php-laravel | php, laravel | 42 | 53 |
-| elixir-phoenix | elixir, phoenix, ecto | 38 | 49 |
-| swift-package | swift | 38 | 47 |
-| frontend-vue | vue, vite, node | 38 | 63 |
+| fixture         | stacks detected                            | before | after init |
+| --------------- | ------------------------------------------ | ------ | ---------- |
+| node-npm        | node, typescript, eslint, prettier, vitest | 67     | 92         |
+| python-django   | python, pep621, django                     | 55     | 81         |
+| terraform-infra | terraform, terraform-aws, terraform-github | 45     | 69         |
+| ruby-rails      | ruby, rails, rspec, rubocop                | 45     | 67         |
+| php-laravel     | php, laravel                               | 42     | 53         |
+| elixir-phoenix  | elixir, phoenix, ecto                      | 38     | 49         |
+| swift-package   | swift                                      | 38     | 47         |
+| frontend-vue    | vue, vite, node                            | 38     | 63         |
 
 **The self-referential test now asserts more than a rising score.** A rising score is not
 sufficient evidence: the audit can improve by clearing a cosmetic rule while the blocker
@@ -765,12 +784,12 @@ that matters most stays failing. So the test additionally requires that `AGENTS_
 the weaker assertion had let through, both of which meant anvil failed to recognize its
 own output.
 
-**Design decision worth recording.** `anvil init` generates a *working baseline* from
+**Design decision worth recording.** `anvil init` generates a _working baseline_ from
 verified facts alone, with no model in the loop. The agent then improves the staged files
 before `--apply`. This is better than "emit a brief and hope the model writes something
 valid": `init` is useful standalone, the validator always has a real artifact to gate, and
 the agent's edits are what land (their version wins, the baseline survives underneath).
-Editing a staged file is reported as `tampered` but is *not* an error — that is the
+Editing a staged file is reported as `tampered` but is _not_ an error — that is the
 intended workflow, not a violation.
 
 The staleness contract was verified live: with a bundle staged, hand-editing `AGENTS.md`
@@ -815,7 +834,7 @@ discovery; worktree management does not belong there, and a dependency from core
 would have been circular. Core no longer knows about git at all.
 
 **Shared state always resolves against the main worktree.** This was a real bug found by
-running the flow for real, not by reading the code. `anvil issue refresh` run *inside* a
+running the flow for real, not by reading the code. `anvil issue refresh` run _inside_ a
 worktree looked for tickets in that worktree's own `.anvil/tickets/` — which does not
 exist — so the mid-task refresh workflow the plan describes simply did not work. The
 claims registry had the same flaw: a disposable worktree must not own the file that tracks
@@ -831,7 +850,7 @@ state. A test asserts a fresh claim leaves `git status --porcelain` empty.
 Windows-first, as planned. The worktree root is a short **sibling** directory rather than
 anything inside the repo, and preflight checks the path budget (180 chars, leaving room for
 git's `.git/worktrees/<name>` companion path) — the failure that budget prevents surfaces on
-*removal*, long after a successful create. Preflight also reports submodules, Git LFS and
+_removal_, long after a successful create. Preflight also reports submodules, Git LFS and
 sparse checkout, because each changes what a new worktree needs and none of them fail
 loudly. A dirty base worktree **warns but does not block**: `claim` never switches your main
 worktree's branch, so a dirty tree is not a reason to refuse.
@@ -883,7 +902,7 @@ commits beyond its base. Verification is off by default — builds are slow and 
 `--probe` opts in and `--skip-verify` acknowledges.
 
 Risk is computed **from the diff, not from the ticket**. A PR touching a migration or a CI
-workflow gets a checklist naming the files that triggered it, in the PR body *and* in the
+workflow gets a checklist naming the files that triggered it, in the PR body _and_ in the
 ticket comment. A checklist that always says the same thing gets ignored, so it is
 narrowed to what actually changed.
 
@@ -908,7 +927,7 @@ Three real bugs:
    previous one, with a test for the override direction.
 2. **`authStatus` called `gh` directly instead of through the injected runner**, making it
    the one untestable method in the transport. A test written to check it then read the
-   *developer's real* `gh` identity and asserted against it. Now routed through the runner,
+   _developer's real_ `gh` identity and asserted against it. Now routed through the runner,
    so no test can touch real credentials.
 3. **`GhForgeTransport.pushBranch` was wrong** — a stray `gh api` call, discarded results,
    and it reported success unconditionally. It now runs `git push -u` and returns the real
@@ -1088,7 +1107,7 @@ preserved — an inferred command is never a reason to refuse.
 The last mocked boundary in the project, closed by testing it rather than assuming it.
 
 **The published binary reported the wrong version.** `scripts/build.mjs` injected
-`npm_package_version`, which npm only sets for the package it is running a script *in* — and
+`npm_package_version`, which npm only sets for the package it is running a script _in_ — and
 the build runs from the workspace root, which is private and versionless. So every published
 binary would have said `0.1.0-dev` forever. The kind of thing nobody notices until a bug
 report arrives naming the wrong release. The version is now read from
@@ -1144,7 +1163,7 @@ installed the obvious way was invisible. It now layers built-ins, then `~/.anvil
 then `ANVIL_PLAYBOOKS` -- and the first version of that change dropped the built-ins
 entirely, taking a fifteen-playbook registry down to one. A test now pins "a user playbook
 adds to the built-ins rather than replacing them", because a user would have discovered it
-as *anvil suddenly has no Terraform guidance*.
+as _anvil suddenly has no Terraform guidance_.
 
 **Governance.** `LICENSE` is MIT. `PULL_REQUEST_TEMPLATE.md`, `CONTRIBUTING.md`,
 `CODEOWNERS` and `SECURITY.md` all exist. The last two are **templates with marked
@@ -1173,7 +1192,7 @@ pre-commit hook are all done.** What is left, in the order it should be done:
    single-ecosystem projects, plus five deliberately awkward shapes, plus
    [twelve](#the-third-audit-twelve-more-repositories-2026-10-01) covering every ecosystem
    detector that no real repository had exercised. One shape is still unresolved by design:
-   a repository with *two* projects in two subdirectories is reported as unknown rather than
+   a repository with _two_ projects in two subdirectories is reported as unknown rather than
    guessed at.
 3. **A generated `AGENTS.md` cannot cite itself accurately.** Regenerating the file shifted
    the line numbers in its own evidence: `npm run build` is documented at `AGENTS.md:7`,
@@ -1208,7 +1227,7 @@ pre-commit hook are all done.** What is left, in the order it should be done:
 A line-by-line review of every package, with the shipped bundle and the real `gh` CLI
 probed directly rather than trusted. The suite was green at 442/442 throughout; **every
 defect below was invisible to it**, and the reason is the same in all seven cases: the
-defect lived *inside a mocked boundary*.
+defect lived _inside a mocked boundary_.
 
 ### The gh transport failed against real gh for every GitHub repository
 
@@ -1358,13 +1377,13 @@ which is what separates `@src/config.ts` from `@scope/package`.
 
 `anvil doctor` on this repository, before and after `anvil init --apply`:
 
-| | before | after |
-|---|---|---|
-| score | 53 (D) | **75 (B)** |
-| Orientability | 17 | **89** |
-| `AGENTS_COMMANDS` (blocker) | FAIL | **ok** |
-| `MODULE_MAP` | warn | **ok** (12/12) |
-| false stacks (`vue`, `dotnet`, `terraform`) | 3 | 0 |
+|                                             | before | after          |
+| ------------------------------------------- | ------ | -------------- |
+| score                                       | 53 (D) | **75 (B)**     |
+| Orientability                               | 17     | **89**         |
+| `AGENTS_COMMANDS` (blocker)                 | FAIL   | **ok**         |
+| `MODULE_MAP`                                | warn   | **ok** (12/12) |
+| false stacks (`vue`, `dotnet`, `terraform`) | 3      | 0              |
 
 The staged `AGENTS.md` was then edited before applying — the designed workflow — to add
 `npm run check`, the live suite, the "never invoke a shell" invariant, the envelope
@@ -1376,7 +1395,7 @@ closes them.
 
 ### Closing the gaps the tool found in itself
 
-**Biome** (`biome.jsonc`), one devDependency, chosen because it lints *and* formats with a
+**Biome** (`biome.jsonc`), one devDependency, chosen because it lints _and_ formats with a
 single native binary and matches this codebase's existing style, so adopting it produced a
 mechanical diff rather than a re-litigation of style. Three rules are off with the reason
 recorded next to them: `noControlCharactersInRegex` (this code matches BOMs and NULs on
@@ -1385,7 +1404,7 @@ is there), and `noConfusingVoidType` (the `Command` interface is genuinely
 `Promise<number | void>`).
 
 Adopting a linter is a lesson in its own right. The first `--write` silently reformatted the
-whole repository with Biome's *defaults* — tabs, double quotes — because the comments in
+whole repository with Biome's _defaults_ — tabs, double quotes — because the comments in
 `biome.jsonc` were not the problem; the problem was that a file named `biome.json` must be
 strict JSON, and the config was being ignored. The tell was looking at a source file
 afterwards and finding tabs. Nothing failed, no test broke, and the diff would have been
@@ -1418,16 +1437,16 @@ expands the npm scripts a workflow invokes, to a bounded depth, and `CI_PARITY` 
 
 `anvil doctor` on this repository, over the whole session:
 
-| | start | after the review | after dogfooding |
-|---|---|---|---|
-| score | 53 (D) | 75 (B) | **92 (A)** |
-| Orientability | 17 | 89 | 94 |
-| Operability | 63 | 63 | **89** |
-| `AGENTS_COMMANDS` (blocker) | FAIL | ok | ok |
-| `TEST_FAST` | FAIL | FAIL | **ok** |
-| `LINT` / `FORMAT` | FAIL / warn | FAIL / warn | **ok / ok** |
-| `CI` / `CI_PARITY` | FAIL / na | FAIL / na | **ok / ok** |
-| false stacks from `fixtures/` | 3 | 0 | 0 |
+|                               | start       | after the review | after dogfooding |
+| ----------------------------- | ----------- | ---------------- | ---------------- |
+| score                         | 53 (D)      | 75 (B)           | **92 (A)**       |
+| Orientability                 | 17          | 89               | 94               |
+| Operability                   | 63          | 63               | **89**           |
+| `AGENTS_COMMANDS` (blocker)   | FAIL        | ok               | ok               |
+| `TEST_FAST`                   | FAIL        | FAIL             | **ok**           |
+| `LINT` / `FORMAT`             | FAIL / warn | FAIL / warn      | **ok / ok**      |
+| `CI` / `CI_PARITY`            | FAIL / na   | FAIL / na        | **ok / ok**      |
+| false stacks from `fixtures/` | 3           | 0                | 0                |
 
 470 tests (up from 442; 28 added, and every test that had encoded a bug now asserts the
 corrected behaviour). Bundle 366.2 kB.
@@ -1452,14 +1471,14 @@ M2a never delivered. Two layers, deliberately separated:
 
 **It found six dead links on its first run**, which is the entire argument for it:
 
-| dead | verdict |
-|---|---|
-| `github/actions` | the monorepo no longer exists; first-party actions are per-repo under `actions/` |
-| `gruntwork-io/terraform-aws-project-layout` | gone, and both official "state per environment" pages had moved too |
-| `sebastianbergmann/phpstan` | the project moved to `phpstan/phpstan` |
-| `hexdocs.pm/elixir/design_patterns.html` | page restructured; now points at the `GenServer` docs its own `why` describes |
-| `docs.gradle.org/.../upgrading_version.html` | moved to the compatibility page |
-| `developer.android.com/.../jetpack-release-notes` | moved to `/androidx/releases` |
+| dead                                              | verdict                                                                          |
+| ------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `github/actions`                                  | the monorepo no longer exists; first-party actions are per-repo under `actions/` |
+| `gruntwork-io/terraform-aws-project-layout`       | gone, and both official "state per environment" pages had moved too              |
+| `sebastianbergmann/phpstan`                       | the project moved to `phpstan/phpstan`                                           |
+| `hexdocs.pm/elixir/design_patterns.html`          | page restructured; now points at the `GenServer` docs its own `why` describes    |
+| `docs.gradle.org/.../upgrading_version.html`      | moved to the compatibility page                                                  |
+| `developer.android.com/.../jetpack-release-notes` | moved to `/androidx/releases`                                                    |
 
 Each replacement was probed before it was written down, and the one entry with no honest
 replacement was **deleted rather than repointed at something plausible** -- with a comment
@@ -1472,12 +1491,12 @@ does not exist. Now the section of this document that actually specifies the for
 **One promise narrowed rather than faked.** The plan said check would "validate every URL and
 version range". There is no version-range field anywhere in the schema, so there was nothing
 to validate; a fake version check would have been theatre. The structural half that the data
-*can* support is what shipped.
+_can_ support is what shipped.
 
 ### M1's exit criterion, met: ten real repositories
 
-M1 wrote the criterion and it went unmet through six milestones: *"on 10 real repos: no
-false blockers, verify commands correctly found"*. Ten repositories were cloned and audited
+M1 wrote the criterion and it went unmet through six milestones: _"on 10 real repos: no
+false blockers, verify commands correctly found"_. Ten repositories were cloned and audited
 -- express, zod, vite, axios (Node); requests, flask (Python); gin (Go); ripgrep (Rust);
 sinatra (Ruby); laravel (PHP) -- and **the criterion failed on the first run, three times
 over.** All three were found by running the tool on code nobody here wrote, which is
@@ -1488,14 +1507,14 @@ precisely the argument for the criterion.
 per playground in vite's fixture tree, `tests/unit/adapters/key.pem` in axios -- and a
 committed `.npmrc` in four of them containing a registry URL and a scope. A rule that fires
 on six of ten mature repositories is a rule whose reader learns to ignore it, which costs
-more than the one real leak it might catch. Two changes, both narrowing the *false* side
+more than the one real leak it might catch. Two changes, both narrowing the _false_ side
 only: a secret-shaped file under a test/fixture path is a fixture, and is reported in the
-detail but not failed; and `.npmrc` is decided by *content* (does it hold an auth token?)
+detail but not failed; and `.npmrc` is decided by _content_ (does it hold an auth token?)
 rather than by filename. `docs` is deliberately not treated as a fixture path, so a
 credential committed there still fails.
 
 **2. `TEST_FAST` failed on ripgrep.** A Rust project documenting `cargo test` was reported
-as having *no test runner*, because "is there a runner" was answered from the tooling list
+as having _no test runner_, because "is there a runner" was answered from the tooling list
 alone, which is silent about plenty of runners -- and the rule then failed a high-severity
 check on a repository whose tests run perfectly well. The plan's own spec forbids exactly
 this: *"a repo with pytest but no documented subset must not fail TEST_FAST"*. A documented
@@ -1522,7 +1541,7 @@ is correct whichever framework sits underneath.
 kind was in the type, the generated `AGENTS.md` had a row for it, and no detector filled it
 in. It is now derived from the lockfile, which is evidence rather than a guess --
 `package-lock.json` means `npm ci`, `pnpm-lock.yaml` means `pnpm install --frozen-lockfile`.
-The detail that matters: `npm ci` *requires* a lockfile, so a Node project that has
+The detail that matters: `npm ci` _requires_ a lockfile, so a Node project that has
 committed none gets `npm install`, labelled `inferred`, because recommending the
 reproducible form to a repository that cannot run it would make the first command a new
 contributor types a failure. Go is given no install command, because there is no install
@@ -1530,18 +1549,18 @@ step.
 
 **The result, after the fixes:**
 
-| repository | before | after | remaining findings |
-|---|---|---|---|
-| axios | 85 (A) | **93 (A)** | none failing |
-| express | 53 (D) | **62 (C)** | `AGENTS_COMMANDS` (no AGENTS.md) |
-| flask | 54 (D) | **62 (C)** | `AGENTS_COMMANDS` (no AGENTS.md) |
-| gin | 67 (C) | 67 (C) | `AGENTS_COMMANDS` (no AGENTS.md) |
-| laravel | 57 (C) | **65 (C)** | `AGENTS_COMMANDS` (instructions name no command) |
-| requests | 58 (C) | **67 (C)** | `AGENTS_COMMANDS` (no AGENTS.md) |
-| ripgrep | 57 (C) | **61 (C)** | `AGENTS_COMMANDS` (no AGENTS.md) |
-| sinatra | 41 (D) | **61 (C)** | `AGENTS_COMMANDS` (no AGENTS.md) |
-| vite | 77 (B) | **85 (A)** | none failing |
-| zod | 80 (B) | **87 (A)** | none failing |
+| repository | before | after      | remaining findings                               |
+| ---------- | ------ | ---------- | ------------------------------------------------ |
+| axios      | 85 (A) | **93 (A)** | none failing                                     |
+| express    | 53 (D) | **62 (C)** | `AGENTS_COMMANDS` (no AGENTS.md)                 |
+| flask      | 54 (D) | **62 (C)** | `AGENTS_COMMANDS` (no AGENTS.md)                 |
+| gin        | 67 (C) | 67 (C)     | `AGENTS_COMMANDS` (no AGENTS.md)                 |
+| laravel    | 57 (C) | **65 (C)** | `AGENTS_COMMANDS` (instructions name no command) |
+| requests   | 58 (C) | **67 (C)** | `AGENTS_COMMANDS` (no AGENTS.md)                 |
+| ripgrep    | 57 (C) | **61 (C)** | `AGENTS_COMMANDS` (no AGENTS.md)                 |
+| sinatra    | 41 (D) | **61 (C)** | `AGENTS_COMMANDS` (no AGENTS.md)                 |
+| vite       | 77 (B) | **85 (A)** | none failing                                     |
+| zod        | 80 (B) | **87 (A)** | none failing                                     |
 
 **Every remaining blocker and high finding is a true positive**: eight of these repositories
 genuinely have no agent instructions, and laravel's instructions name no runnable command.
@@ -1559,7 +1578,7 @@ The honest next step is more of the same, not a different kind of test.
 Ten repositories is ten, but they were all mid-to-large single-ecosystem projects with a
 manifest at the root. Five shapes that none of them covers were built and audited: a
 project whose code lives in a subdirectory, a monorepo with no root lockfile, a monorepo
-with a root lockfile *and* a nested one, a `MODULE.bazel` tree with no `WORKSPACE`, and a
+with a root lockfile _and_ a nested one, a `MODULE.bazel` tree with no `WORKSPACE`, and a
 polyglot tree. **All five produced a false finding or a silent gap.** A criterion that only
 samples the shape you already handle is a criterion that has not been tested.
 
@@ -1569,9 +1588,9 @@ README -- failed `TEST` as a **blocker**: "test files exist but no runnable test
 found." The repository runs `cargo test`. The sentence was about the repository; the truth
 was about anvil, which looks for manifests at the root and so had not worked out what the
 repository was. It had not earned that sentence, and a blocker an agent must act on cannot
-afford to be wrong about its cause. `TEST`, `BUILD` and `LINT` now return `na` when *no*
+afford to be wrong about its cause. `TEST`, `BUILD` and `LINT` now return `na` when _no_
 stack was identified, naming the real reason. The guard is deliberately narrow, and a test
-pins that: for any repository where a stack *was* found, a missing test command is still a
+pins that: for any repository where a stack _was_ found, a missing test command is still a
 blocker, because otherwise this becomes a tidy way to lose a real finding.
 
 **The underlying gap was then closed properly, which is the interesting part.** The first
@@ -1579,13 +1598,13 @@ response was to leave the detection broken on purpose, on the grounds that every
 evidence is a root-relative path -- so detecting the crate while citing `Cargo.toml` would
 produce evidence pointing at a file that does not exist, and wrong-file evidence is worse
 than an admitted unknown. The reasoning was sound and the conclusion was wrong: it treated
-evidence accuracy and detection as a trade-off when the fix is to make them *agree*.
+evidence accuracy and detection as a trade-off when the fix is to make them _agree_.
 
 So the project directory is now resolved once per profile, before any detector runs, and
 handed to every detector as `ctx.resolve`. Every probe seam -- `hasFile`, the two JSON
 readers, the three local `read` helpers -- routes through it, and one pass at the end
 rewrites the evidence strings, so detection and citation cannot drift apart. The result is
-that `engine/Cargo.toml:1` is claimed and *`engine/Cargo.toml:1` is what gets printed*.
+that `engine/Cargo.toml:1` is claimed and _`engine/Cargo.toml:1` is what gets printed_.
 
 Two conditions guard the resolution, both required, because guessing is the worse failure:
 
@@ -1597,19 +1616,19 @@ Two conditions guard the resolution, both required, because guessing is the wors
    confidently wrong about the other, so nothing resolves and the repository is honestly
    unknown.
 
-A lockfile is deliberately *not* a project descriptor, so a vendored `Cargo.lock` in a
+A lockfile is deliberately _not_ a project descriptor, so a vendored `Cargo.lock` in a
 fixture cannot decide where the project is -- which is the same reasoning that keeps
 `fixtures/` out of the walk in the first place.
 
 One consequence had to be handled rather than ignored. `cargo test` and `npm run test` are
 written the way their ecosystems write them: relative to the project, not to wherever the
 reader is standing. So a profile now carries `projectDir`, and the generated `AGENTS.md`
-states the directory *above* the command list. Printing `cargo test` without it produces a
+states the directory _above_ the command list. Printing `cargo test` without it produces a
 command that fails while looking entirely correct, which is the most expensive kind of wrong.
 
 A bug worth recording, because it was mine and it was nearly invisible. The first version
 of the evidence pass carried a guard comparing the evidence suffix before and after
-rewriting, to avoid touching entries with no `:line`. It compared the *suffixes* rather than
+rewriting, to avoid touching entries with no `:line`. It compared the _suffixes_ rather than
 the paths, so for a bare path with no line number both suffixes were the empty string, they
 matched, and the rewrite was skipped -- silently, for exactly the case that had no line
 number. The stack evidence (`engine/Cargo.toml:1`, which has a line) worked, and the install
@@ -1618,13 +1637,13 @@ right and one wrong, is the worst shape a bug can have: it survives a spot check
 
 **2. A workspace's tests, invisible.** `services/api/package.json` declaring
 `"test": "vitest run"`, with the root `workspaces` field pointing at it, produced no test
-command and the same false blocker. The root manifest *names* its members, so a member's
+command and the same false blocker. The root manifest _names_ its members, so a member's
 script is evidence rather than a guess, and it is now used -- as `npm run test --workspace
 @platform/api`, in the manager's own syntax, chosen from the lockfile. The member's raw
 script body is never emitted: `vitest run` typed at the repository root does not resolve,
 because the runner is hoisted into the root's `node_modules` and is only on `PATH` inside a
 package-manager script. The same rule that fixed sinatra applies here, in the other
-direction -- a command that is *nearly* right is still wrong.
+direction -- a command that is _nearly_ right is still wrong.
 
 **3. Bazel did not exist.** A `MODULE.bazel` tree scored 22/100, the worst of the fifteen
 repositories audited, and failed `TEST` as a blocker: the second-largest build system by
@@ -1636,22 +1655,22 @@ command, because Bazel fetches its own dependencies and there is nothing to inst
 
 **The scores, and what they mean:**
 
-| shape | before | after | what changed |
-|---|---|---|---|
-| `MODULE.bazel` tree | 22 (F) | **54 (D)** | Bazel detected; three commands; blockers gone |
-| workspace, no root lockfile | 28 (F) | **52 (D)** | member scripts used; TEST/BUILD blockers gone |
-| workspace, root + nested lockfile | 50 (D) | 50 (D) | already correct: the root lockfile wins |
-| polyglot Go/Python/TS | 48 (D) | 48 (D) | one test command of three; see below |
-| project in a subdirectory | 22 (F) | **52 (D)** | resolved, with evidence naming the real files |
+| shape                             | before | after      | what changed                                  |
+| --------------------------------- | ------ | ---------- | --------------------------------------------- |
+| `MODULE.bazel` tree               | 22 (F) | **54 (D)** | Bazel detected; three commands; blockers gone |
+| workspace, no root lockfile       | 28 (F) | **52 (D)** | member scripts used; TEST/BUILD blockers gone |
+| workspace, root + nested lockfile | 50 (D) | 50 (D)     | already correct: the root lockfile wins       |
+| polyglot Go/Python/TS             | 48 (D) | 48 (D)     | one test command of three; see below          |
+| project in a subdirectory         | 22 (F) | **52 (D)** | resolved, with evidence naming the real files |
 
 One of the five is still not fully solved, and it is recorded rather than papered over.
 The polyglot tree reports `pytest` and not the Go and TypeScript suites beside it: the
 profile model holds one command per kind, and choosing between three real runners is a
-different problem from detecting one. A tree with *two* projects in two subdirectories
+different problem from detecting one. A tree with _two_ projects in two subdirectories
 resolves to neither, by design -- see the two conditions above.
 
 A note on method, because it nearly produced a false conclusion. The first pass at these
-five repositories appeared to show that *none* of them had any commands at all -- which
+five repositories appeared to show that _none_ of them had any commands at all -- which
 would have been a catastrophic detection failure. It was not: the audit script read
 `data.profile.commands` off `doctor --json`, and `doctor --json` returns a check report with
 no `profile` key. Every "no commands" line was an artifact of a field that does not exist,
@@ -1664,7 +1683,7 @@ than ten broken repositories.
 
 `PRECOMMIT` warned here for as long as the rule existed, and the warning was correct the
 whole time: the project had no hook. It has one now -- `.githooks/pre-commit`, enabled with
-`npm run setup:hooks`, which is a separate step because `core.hooksPath` is *local* git
+`npm run setup:hooks`, which is a separate step because `core.hooksPath` is _local_ git
 configuration and cannot be committed. No clone can inherit it, and a hook that only some
 clones have is a hook nobody can rely on, so the contributing guide says so where a new
 contributor will read it.
@@ -1678,7 +1697,7 @@ stay with CI. The hook also refuses to run when `node_modules` is missing, and s
 
 It is tested through git rather than asserted on as a file: a real repository, the real hook,
 a `node_modules/.bin/biome` shim pointing at the real biome, and a real `git commit`. The
-assertion that matters is that a badly formatted staged file *blocks* the commit and leaves
+assertion that matters is that a badly formatted staged file _blocks_ the commit and leaves
 the history untouched. Only the location of the binary is stubbed, because that is the part
 that legitimately differs per machine.
 
@@ -1686,7 +1705,7 @@ that legitimately differs per machine.
 `.githooks` was not on the allow-list, so `PRECOMMIT` still warned about a repository that
 had one. The rule was right about the walk and wrong about the repository. `.githooks` is now
 allowed, for the same reason `.github` always was. The first test run also failed for a
-reason worth keeping: the temp repositories had no `biome.json`, so biome's *defaults* applied
+reason worth keeping: the temp repositories had no `biome.json`, so biome's _defaults_ applied
 -- which want semicolons -- and a file that is perfectly formatted in this repository was
 reported as unformatted. A test that measures the tool's defaults instead of the hook is
 worse than no test, so the fixtures carry the real config now.
@@ -1694,7 +1713,7 @@ worse than no test, so the fixtures carry the real config now.
 One more fix came out of it: the list of files meaning "this repository runs a commit hook"
 was four copies of the same three paths in four detectors, which is how a convention added to
 one of them ends up invisible to the other three. It is one list now, and it names the
-*framework* -- `githooks`, `husky`, `pre-commit` -- instead of calling all three
+_framework_ -- `githooks`, `husky`, `pre-commit` -- instead of calling all three
 "pre-commit", which told a reader nothing they did not already know from the finding's title.
 
 `OPERABILITY` is 100/100. `AGENTS.md` was regenerated to match, which incidentally fixed a
@@ -1712,7 +1731,7 @@ mine to invent -- and the tool, examining them, said everything was fine.
 That is the most reassuring kind of wrong, and it is worse than an outright failure, because
 a failure prompts a question and a pass does not. The deeper problem is GitHub's own
 behaviour: a CODEOWNERS rule naming a team that does not exist is not an error. GitHub falls
-back to whoever is eligible to review, so a file full of placeholders behaves *exactly* like
+back to whoever is eligible to review, so a file full of placeholders behaves _exactly_ like
 no file at all while reading as though review routing is configured. A rule that only counts
 files cannot see that.
 
@@ -1756,7 +1775,7 @@ Two things the tests caught in my own first attempt, both in the direction of ov
   seven defects, four of them false blockers or fabricated passes. The honest next step is
   still more of the same, and the gaps it did not close are named in
   [its own section](#what-this-batch-did-not-fix) rather than left implied. The shape still
-  unresolved by design: a tree with *two* projects in two subdirectories is reported as
+  unresolved by design: a tree with _two_ projects in two subdirectories is reported as
   unknown rather than guessed at.
 - **A generated `AGENTS.md` cannot cite itself accurately.** Regenerating the file shifts the
   line numbers in its own evidence (`npm run build` is documented at `AGENTS.md:7`, which after
@@ -1775,7 +1794,7 @@ real `agentPrompt` goes through the real shim path in the launcher tests.
 
 The second review pass added a third category, and it is the one worth generalising: **a
 check that cannot fail is a check that reads as coverage.** The live `gh` suite was wired into
-CI and ran *zero tests* because nothing set `ANVIL_LIVE`, and the job was green. The fix was
+CI and ran _zero tests_ because nothing set `ANVIL_LIVE`, and the job was green. The fix was
 not "remember to set the variable" — it was a guard that fails a run where nothing passed.
 The same shape appeared in `package.test.ts`, where six assertions returned silently when
 `dist/` was absent, and in a duplicate-id check that could never fire because the merge had
@@ -1795,7 +1814,7 @@ boundary, a check that could not fail, or a rule whose narrowing went one step t
 Four of the five blockers were rules making claims they had not earned.
 
 - **`SECRET_SCAN` said "no committed secrets" about a file it never opened.** The fix for six
-  false positives on real repositories put the test-path exemption *before* the content
+  false positives on real repositories put the test-path exemption _before_ the content
   check, so a live `_authToken` in `examples/app/.npmrc` was dismissed as a fixture and the
   rule then reported a clean bill of health for a file nobody read. A high-severity security
   rule asserting an absence after not looking is the worst output this tool can produce, and
@@ -1806,7 +1825,7 @@ Four of the five blockers were rules making claims they had not earned.
   `Makefile` tree reported `TEST`/`BUILD`/`LINT` as `na` — true sentences about anvil's own
   blindness presented as facts about the repository. The case the guard was written for (a
   crate under `engine/`) is now fixed at the source by project-directory resolution, so what
-  remained was the over-reach. It now requires both halves: nothing detected *and* nothing
+  remained was the over-reach. It now requires both halves: nothing detected _and_ nothing
   recognisable on disk.
 - **`TEST_FAST` put tool names and empty strings in `Finding.evidence`.** The contract is
   `file:line` or a path; a name is not evidence and `""` is not evidence. It also guessed a
@@ -1828,7 +1847,7 @@ Three, and they are the finding this section is really about.
 - **The `gh` live suite ran zero tests in CI.** The suite skips itself without `ANVIL_LIVE=1`;
   the workflow ran `npm run test:live` without it. Eight defects had been found with this
   suite, and the job built to keep finding them was a no-op that read as coverage. Fixed by
-  setting the variable *and* by grepping the output for a passing test, so an empty or
+  setting the variable _and_ by grepping the output for a passing test, so an empty or
   renamed file fails the job instead of reporting a reassuring zero.
 - **The duplicate-playbook-id check could never fire.** The merge is keyed by id, so the list
   the check received had already been deduplicated. The check now lives in the loader, where
@@ -1849,7 +1868,7 @@ payload are all asserted — nothing tested `--fail-on` at all, which is how it 
 
 ### What the second pass cost in score
 
-Nothing, deliberately. Every fix moved a status from *wrong* to *right* — `na` to `fail` for a
+Nothing, deliberately. Every fix moved a status from _wrong_ to _right_ — `na` to `fail` for a
 C repo, `pass` to `fail` for a committed token — and the score on this repository is
 unchanged, because none of the fixtures exercise those paths. Two fixes are not attached to a
 rule at all: `isExecutableFile` (a directory named `npm.exe` on PATH resolved as a binary, so
@@ -1869,7 +1888,7 @@ detector after the sixth was exercised only by a fixture: a hand-built tree shap
 recognisable. Fixtures are written by the same person who writes the detector, which is
 exactly the condition the first ten were cloned to avoid.
 
-The batch, one per uncovered surface: `spring-projects/spring-petclinic` (Gradle *and* Maven
+The batch, one per uncovered surface: `spring-projects/spring-petclinic` (Gradle _and_ Maven
 in one repo), `square/okhttp`, `android/nowinandroid`, `dotnet/eShop`, `plausible/analytics`
 (Elixir, with Terraform alongside), `vapor/vapor`, `vuejs/core` and `sveltejs/kit` (real pnpm
 workspaces), `terraform-aws-modules/terraform-aws-vpc`, `traefik/traefik-helm-chart` (a Helm
@@ -1890,16 +1909,16 @@ changed-files test subset, and the finding named the command:
 **None of the three defines a `*Changed` task.** The command selects zero tests and Gradle
 fails it. The detector emitted it whenever a `gradlew` wrapper was committed — a fact about
 reproducibility that says nothing about which tasks exist — and the rule then passed on it,
-because the rule asked whether *a* fast-subset command existed rather than whether the
+because the rule asked whether _a_ fast-subset command existed rather than whether the
 command was evidence. The detector's own comment said the right thing two lines above the
-code: *"a changed-files test subset needs a task the project actually defines"*.
+code: _"a changed-files test subset needs a task the project actually defines"_.
 
 Two halves, because either alone leaves the defect reachable. The detector now reads the
 build files for a task the project defines (`testChanged`, `changedTests`, a `Test` task
 filtered on `*Changed*`) and names that task with its file and line; the rule passes only on
 a `documented` or `detected` entry, and an `inferred` one can no longer be a pass. The same
 fabrication existed in the Maven and PHP detectors (`-Dit.test=*Changed*` is failsafe's
-property on surefire's command line, and `--filter=<Changed>` filters on a *test name*), and
+property on surefire's command line, and `--filter=<Changed>` filters on a _test name_), and
 `swift test --filter Changed`, `dotnet test --filter Changed`, `pytest -k changed` and
 `go test -run Changed` were the same mistake in the registry.
 
@@ -1923,7 +1942,7 @@ test command was found" — and failed `BUILD`, on a repository whose AGENTS.md 
 with, it is not a mystery, and the sentence was about anvil rather than about the chart.
 
 Make is one of the most common build systems in the world and anvil had no support for it:
-the only mention was a blanket `make build` inside the Go detector, emitted for *any*
+the only mention was a blanket `make build` inside the Go detector, emitted for _any_
 repository with a Makefile, labelled `detected`, with evidence `Makefile` and no claim that a
 `build` target existed. `cli/cli` is the proof that it was a guess — its Makefile defines
 `bin/gh`, `lint`, `test`, `install`, `site`, `licenses` and no `build` at all, so the command
@@ -1938,7 +1957,7 @@ the guess that cli/cli was given is gone.
 
 ### Commands written inside a fenced block were never read
 
-The reason traefikchart's `make test` was not picked up as *documented* is worth separating
+The reason traefikchart's `make test` was not picked up as _documented_ is worth separating
 out, because it is not Makefile-specific. `looksLikeCommandLine` required the line to carry
 its own backtick or to be a fence marker, so a command inside a ```bash block — which is
 how people write commands — was invisible to the documented-command extractor. nowinandroid
@@ -1965,15 +1984,15 @@ wrong command.
 
 plausible/analytics failed `SECRET_SCAN` for `priv/paddle.pem` and `priv/paddle_sandbox.pem`.
 Both hold one `PUBLIC KEY` block and nothing else. They are Paddle's webhook signing keys: a
-receiver *verifies* a signature with the sender's public key, so committing it is the entire
+receiver _verifies_ a signature with the sender's public key, so committing it is the entire
 point. The extension cannot tell a public key from a leaked private key, and anvil asserted
 a credential was committed without opening either file — which is the failure the second pass
 recorded for this rule in the opposite direction, where the first pass had it dismissing files
 by path.
 
 PEM-family files are classified by content now: any private-key block fails, a bundle holding
-a certificate *and* a key fails, a body that is only public-key or certificate blocks is
-cleared and *named in the detail* rather than silently skipped, and anything opaque or
+a certificate _and_ a key fails, a body that is only public-key or certificate blocks is
+cleared and _named in the detail_ rather than silently skipped, and anything opaque or
 unreadable stays flagged, because nothing proved it publishable. The rule narrows only what
 can be proven. plausible 51→57.
 
@@ -1982,7 +2001,7 @@ can be proven. plausible 51→57.
 terraform-aws-vpc is `.tf` files and a README. Terraform has no build and no test suite,
 which is true, and it is also true that `terraform fmt -check -recursive` answers the
 question an agent actually has and runs against the working tree with no `init`, no backend
-and no credentials. `terraform validate` is deliberately *not* emitted: on a module that has
+and no credentials. `terraform validate` is deliberately _not_ emitted: on a module that has
 not been initialised it fails with "Module not installed", and choosing providers and a
 backend belongs to whoever owns the account. `tflint` is offered only where `.tflint.hcl`
 exists.
@@ -1990,7 +2009,7 @@ exists.
 ### And one that pointing anvil at itself found
 
 Its own profile listed `node packages/cli/dist/cli.js <command>` as a documented **build**
-command. The classifier read the kind off the *line* while the extractor took the first code
+command. The classifier read the kind off the _line_ while the extractor took the first code
 span on it, so a line naming `npm run build` and a second command produced the second command
 under the first one's kind. Both are now the same string — the pattern is tested against the
 extracted command — and a compound line is cut at its shell operator, because
@@ -2001,20 +2020,20 @@ in three separate passes.
 
 ### The results
 
-| repository | before | after | what changed |
-|---|---|---|---|
-| traefikchart | 64 (C) | **79 (B)** | Makefile read; false `TEST` blocker and `BUILD` fail gone |
-| nowinandroid | 83 (B) | **83 (B)** | false `AGENTS_COMMANDS` blocker gone; fabricated `TEST_FAST` pass gone |
-| plausible | 51 (D) | **57 (C)** | public keys no longer "secrets"; terraform fmt offered |
-| ghcli | 91 (A) | **88 (A)** | lost the invented `make build`; its Makefile has no such target |
-| okhttp | 62 (C) | **59 (C)** | fabricated `TEST_FAST` pass → honest warning |
-| petclinic | 60 (C) | **57 (C)** | fabricated `TEST_FAST` pass → honest warning |
-| vuecore · sveltekit · vapor · tokio · eshop · tfawsvpc | — | unchanged | no defects |
+| repository                                             | before | after      | what changed                                                           |
+| ------------------------------------------------------ | ------ | ---------- | ---------------------------------------------------------------------- |
+| traefikchart                                           | 64 (C) | **79 (B)** | Makefile read; false `TEST` blocker and `BUILD` fail gone              |
+| nowinandroid                                           | 83 (B) | **83 (B)** | false `AGENTS_COMMANDS` blocker gone; fabricated `TEST_FAST` pass gone |
+| plausible                                              | 51 (D) | **57 (C)** | public keys no longer "secrets"; terraform fmt offered                 |
+| ghcli                                                  | 91 (A) | **88 (A)** | lost the invented `make build`; its Makefile has no such target        |
+| okhttp                                                 | 62 (C) | **59 (C)** | fabricated `TEST_FAST` pass → honest warning                           |
+| petclinic                                              | 60 (C) | **57 (C)** | fabricated `TEST_FAST` pass → honest warning                           |
+| vuecore · sveltekit · vapor · tokio · eshop · tfawsvpc | —      | unchanged  | no defects                                                             |
 
 **Every remaining blocker and high finding across the twelve is a true positive**, and each
 was confirmed by opening the repository rather than by reading the report. Six have no agent
 instructions at all. `vapor` is the interesting one: its AGENTS.md is a well-written AI
-*policy* document — 42 lines about good-first-issues and who may author a pull request —
+_policy_ document — 42 lines about good-first-issues and who may author a pull request —
 which names no command anywhere. An agent there cannot verify anything, and the blocker is
 the finding the tool exists to report. That is also the evidence that the rule still has
 teeth after the `mentionsCommand` change.
@@ -2052,7 +2071,7 @@ teeth after the `mentionsCommand` change.
 
 ### The method, once more
 
-Four of the seven defects were in the *false* direction — a fabricated pass, a false blocker,
+Four of the seven defects were in the _false_ direction — a fabricated pass, a false blocker,
 a public key called a secret, a command that cannot run — and none of them was visible to a
 suite that was green at 614/614. Every one was found by running the tool against a repository
 nobody here wrote, which is the entire argument for the exit criterion M1 wrote and this
@@ -2073,8 +2092,8 @@ repository while looking like a total detection failure.
 The registry is curated, and that is the feature. It is also a blind spot, and one file made
 it concrete: `android.yaml` listed no `official.agents` and no `official.mcp` entries at all,
 while Google ships an official `android` CLI and an `android/skills` repository. The entries
-had not been considered and rejected — there was nowhere in the format to record *"these orgs
-speak for this technology; go and find what they published."*
+had not been considered and rejected — there was nowhere in the format to record _"these orgs
+speak for this technology; go and find what they published."_
 [ADR-0008](docs/adr/0008-live-discovery-keeps-registry-curated.md) records the decision; this
 section records what building it cost.
 
@@ -2204,9 +2223,9 @@ index with a published schema to validate against.
 
 ## Guidance, cost, QA and the eval harness (2026-10-20)
 
-A quarter after M6, the same three questions kept coming back: *does the guidance anvil
-hands an agent actually help*, *what does the work cost*, and *is there anything in the
-plan that is not earning its place*. The answers were taken from the published evidence
+A quarter after M6, the same three questions kept coming back: _does the guidance anvil
+hands an agent actually help_, _what does the work cost_, and _is there anything in the
+plan that is not earning its place_. The answers were taken from the published evidence
 rather than from taste, and the work is in four milestones. All four are complete as of
 2026-10-20, including the corpus calibration M7 deferred.
 
@@ -2218,8 +2237,8 @@ generally raise task success and raised inference cost by more than 20%; the gui
 paid for itself was the part a model cannot infer — the project's own commands and its
 non-standard tooling. Thoughtworks' [agent instruction bloat](https://www.thoughtworks.com/en-br/radar/techniques/agent-instruction-bloat)
 describes the same failure from the other side. anvil had a size check, and it was the
-wrong one: `derive` warned at 40 kB on the file *it* wrote, and the audit only noticed a
-file that was nearly empty. Nothing measured the file the *repository* ships.
+wrong one: `derive` warned at 40 kB on the file _it_ wrote, and the audit only noticed a
+file that was nearly empty. Nothing measured the file the _repository_ ships.
 
 So the audit gained `INSTRUCTION_BUDGET`: it measures the largest instruction file the
 repository ships, warns past 16 kB, fails past 40 kB, and says what to do — keep the commands, the
@@ -2249,17 +2268,17 @@ other finding changed status.
 The earlier, authoring-machine-only sample said the warning did not fire on real-world
 files; that was false of the corpus, which is why the corpus was the remaining step.
 
-| repository | largest instruction source | budget | score |
-|---|---|---|---|
-| axios | `AGENTS.md`, 14.7 kB (plus a 6.0 kB Copilot file) | pass | 94 → 94 |
-| ghcli | `AGENTS.md`, 5.6 kB | pass | 88 → 88 |
-| laravel | `AGENTS.md`, 1.4 kB (duplicated as `CLAUDE.md`) | pass | 75 → 76 |
-| nowinandroid | `AGENTS.md`, 3.0 kB | pass | 83 → 84 |
-| sveltekit | `AGENTS.md`, 4.1 kB | pass | 84 → 85 |
-| traefikchart | `AGENTS.md`, 3.9 kB | pass | 79 → 80 |
-| vapor | `AGENTS.md`, 3.1 kB | pass | 69 → 70 |
-| vite | `.github/copilot-instructions.md`, 1.6 kB | pass | 85 → 85 |
-| zod | `AGENTS.md`, 21.5 kB | warn | 88 → 87 |
+| repository   | largest instruction source                        | budget | score   |
+| ------------ | ------------------------------------------------- | ------ | ------- |
+| axios        | `AGENTS.md`, 14.7 kB (plus a 6.0 kB Copilot file) | pass   | 94 → 94 |
+| ghcli        | `AGENTS.md`, 5.6 kB                               | pass   | 88 → 88 |
+| laravel      | `AGENTS.md`, 1.4 kB (duplicated as `CLAUDE.md`)   | pass   | 75 → 76 |
+| nowinandroid | `AGENTS.md`, 3.0 kB                               | pass   | 83 → 84 |
+| sveltekit    | `AGENTS.md`, 4.1 kB                               | pass   | 84 → 85 |
+| traefikchart | `AGENTS.md`, 3.9 kB                               | pass   | 79 → 80 |
+| vapor        | `AGENTS.md`, 3.1 kB                               | pass   | 69 → 70 |
+| vite         | `.github/copilot-instructions.md`, 1.6 kB         | pass   | 85 → 85 |
+| zod          | `AGENTS.md`, 21.5 kB                              | warn   | 88 → 87 |
 
 The other thirteen — eshop, express, flask, gin, okhttp, petclinic, plausible, requests,
 ripgrep, sinatra, tfawsvpc, tokio and vuecore — ship no instructions, so the rule is `na`
@@ -2345,7 +2364,7 @@ to fix next. Neither says whether the agent got the work done.
 `ANVIL_EVAL=1 npm run eval` runs the same task twice in the same repository — once with
 the artifacts `anvil init --apply` writes, once without — and grades both the same way.
 The repository's own verify command decides whether the work was done; a hidden test,
-copied in only after the agent has finished, decides whether the work was *the work*; and
+copied in only after the agent has finished, decides whether the work was _the work_; and
 the host's ledger decides what it cost. The grading is deterministic even though the agent
 is not, which is the only reason the comparison is worth running twice.
 

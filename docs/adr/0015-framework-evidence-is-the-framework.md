@@ -35,11 +35,11 @@ nothing and the match had to come from `gradle`.
 2. `android.yaml` matches on `deps: ['android']` and `files: ['**/AndroidManifest.xml']`. The
    `gradle` dep and the bare `**/build.gradle.kts` glob are gone.
 3. Kotlin Multiplatform gets its own detector and stack (`kotlin-multiplatform`), detected from the
-   `multiplatform` plugin or the iOS targets. A KMP module with an Android target is *both*
+   `multiplatform` plugin or the iOS targets. A KMP module with an Android target is _both_
    stacks, because it genuinely is both, and the plan should say so rather than pick one.
 
 The same rule applies to every framework the detectors add from here: a repo is a framework when
-the framework's own marker is present, and detection is allowed to be *silent* on a repository
+the framework's own marker is present, and detection is allowed to be _silent_ on a repository
 that merely uses the same tools.
 
 ## Consequences

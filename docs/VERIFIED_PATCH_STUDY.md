@@ -13,19 +13,19 @@ generated artifact, and it is separate from the hermetic benchmark and `eval-res
 
 ## Implemented so far
 
-| Piece | Location |
-| --- | --- |
-| Fixture and pinned task card | `eval/repos/verified-patch/`, `scripts/verified-patch.ts` |
+| Piece                                    | Location                                                                                 |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Fixture and pinned task card             | `eval/repos/verified-patch/`, `scripts/verified-patch.ts`                                |
 | Hidden acceptance test and reference fix | `eval/hidden/verified-patch-acceptance.test.js`, `eval/solutions/verified-patch-slug.js` |
-| Patch fingerprint and grader | `scripts/verified-patch.ts` |
-| At-execution patch snapshot in broker | `scripts/eval-check-broker.ts` (`patchHash`) |
-| Two-arm staging | `stageAnvilContext()` runs `anvil init` then `anvil init --apply` locally |
-| Offline controls | `scripts/test/verified-patch.test.ts` |
-| Task manifest and preflight | `eval/verified-patch-tasks.json`, `scripts/verified-patch-run.ts` |
-| Opt-in runner and approval gate | `scripts/verified-patch-run.ts` |
-| Runner controls | `scripts/test/verified-patch-run.test.ts` |
-| Mid-check edit control | `scripts/test/eval-check-broker.test.ts` |
-| Isolated agent environment | `isolatedEnv` in `scripts/verified-patch-run.ts` |
+| Patch fingerprint and grader             | `scripts/verified-patch.ts`                                                              |
+| At-execution patch snapshot in broker    | `scripts/eval-check-broker.ts` (`patchHash`)                                             |
+| Two-arm staging                          | `stageAnvilContext()` runs `anvil init` then `anvil init --apply` locally                |
+| Offline controls                         | `scripts/test/verified-patch.test.ts`                                                    |
+| Task manifest and preflight              | `eval/verified-patch-tasks.json`, `scripts/verified-patch-run.ts`                        |
+| Opt-in runner and approval gate          | `scripts/verified-patch-run.ts`                                                          |
+| Runner controls                          | `scripts/test/verified-patch-run.test.ts`                                                |
+| Mid-check edit control                   | `scripts/test/eval-check-broker.test.ts`                                                 |
+| Isolated agent environment               | `isolatedEnv` in `scripts/verified-patch-run.ts`                                         |
 
 `node --test scripts/test/verified-patch.test.ts` passes **9 tests, 0 failures**. The controls
 cover: hidden acceptance failing on the base and passing with the reference fix; a correct
