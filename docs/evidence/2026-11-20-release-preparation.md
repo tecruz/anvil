@@ -11,14 +11,14 @@ publication. No `npm publish`, tag or release workflow dispatch was run.
 
 ## Candidate
 
-| Field | Value |
-| --- | --- |
-| Package | `@anvil-workflows/cli` |
-| Version | `0.1.0` (from `packages/cli/package.json`; branch rehearsal, no `v*` tag) |
-| Source commit | `9d2fce8087d396ae2cb8abc6ea147fd76eee1531` |
-| Tarball | `anvil-workflows-cli-0.1.0.tgz` |
-| SHA-256 | `73a61665db9e665c020f0b88f469d21471977191501d0847784647977f462516` |
-| Tarball size | 268,488 bytes |
+| Field         | Value                                                                     |
+| ------------- | ------------------------------------------------------------------------- |
+| Package       | `@anvil-workflows/cli`                                                    |
+| Version       | `0.1.0` (from `packages/cli/package.json`; branch rehearsal, no `v*` tag) |
+| Source commit | `9d2fce8087d396ae2cb8abc6ea147fd76eee1531`                                |
+| Tarball       | `anvil-workflows-cli-0.1.0.tgz`                                           |
+| SHA-256       | `73a61665db9e665c020f0b88f469d21471977191501d0847784647977f462516`        |
+| Tarball size  | 268,488 bytes                                                             |
 
 The tarball was built **once** with `npm run build` followed by
 `npm pack --workspace @anvil-workflows/cli --pack-destination dist`. Rebuilding

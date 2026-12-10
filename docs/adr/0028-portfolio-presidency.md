@@ -66,7 +66,7 @@ dashboard's repository guard; it does not query the launch directory for a repo.
   ADR-0029's image exception. It accepts no POST and exposes neither `/api/brief` nor
   `/api/action` in the MVP. No instruction or chat box in the MVP; the post-MVP hand-off is
   recorded in [ADR-0030](0030-office-handoff-to-opencode.md), and its dispatch gate stays
-  closed until *all* of ADR-0030's gates pass **and** a later ADR or PR explicitly enables
+  closed until _all_ of ADR-0030's gates pass **and** a later ADR or PR explicitly enables
   Phase C. Passing tests never turns dispatch on by itself.
 - Repository facts come only from `anvil doctor --json`, `anvil plan --offline --json` and
   `anvil crew status --json`. Crew status resolves the claim registry from the main worktree,
@@ -91,7 +91,7 @@ dashboard's repository guard; it does not query the launch directory for a repo.
   empty list or “no claims”. A failed status probe gives an unknown uncommitted count; an
   unreadable or corrupt claim registry is unavailable. The current CLI turns these failures
   into empty results in [the status probe](../../packages/git/src/index.ts) and [the claim
-  reader](../../packages/worktrees/src/index.ts); it must distinguish failures from verified
+reader](../../packages/worktrees/src/index.ts); it must distinguish failures from verified
   empty results before the board shows those values. In portfolio mode, read
   `.anvil/claims.json` only as a regular file contained in the validated root and
   `.anvil/session.json` only as a regular file contained in the verified claim worktree. Do
@@ -164,7 +164,7 @@ dashboard's repository guard; it does not query the launch directory for a repo.
   office-targeted actions must keep destination resolution and enforcement in the CLI.
   [ADR-0030](0030-office-handoff-to-opencode.md) records the post-MVP hand-off; it adds no
   portfolio Claim, Verify or Ship and leaves ADR-0026's three Work actions unchanged, and its
-  dispatch gate stays closed until *all* of ADR-0030's gates pass **and** a later ADR or PR
+  dispatch gate stays closed until _all_ of ADR-0030's gates pass **and** a later ADR or PR
   explicitly enables Phase C. Passing tests never turns dispatch on by itself.
   Portfolio Ship may update tickets only in the three named repos, including comments,
   transitions and PR auto-close directives. The CLI must pin effective push and PR

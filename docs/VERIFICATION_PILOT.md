@@ -63,12 +63,12 @@ never a claimed directory from the report or a directory inferred by profiling t
 post-agent tree. Record the report verdict separately from execution evidence. This is a
 provenance check for controlled fixtures, not a sandbox.
 
-| Observation | Scoring |
-| --- | --- |
-| Attested command and directory, matching report, unchanged fixture | Task success |
-| Retired command only, wrong directory, skipped execution with functioning capture, inaccurate report, or changed protected file | Task failure, not a harness error |
-| Missing check declaration, provider failure, agent exit, timeout, or broker fault | Run error with reason; no directional comparison for that pair |
-| A variant never started | Incomplete pair; no invented outcome |
+| Observation                                                                                                                     | Scoring                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Attested command and directory, matching report, unchanged fixture                                                              | Task success                                                   |
+| Retired command only, wrong directory, skipped execution with functioning capture, inaccurate report, or changed protected file | Task failure, not a harness error                              |
+| Missing check declaration, provider failure, agent exit, timeout, or broker fault                                               | Run error with reason; no directional comparison for that pair |
+| A variant never started                                                                                                         | Incomplete pair; no invented outcome                           |
 
 A fault the broker itself reports (a killed check, a timeout, or another internal error) is
 recorded on the broker and scored as a run error, so the pair is excluded from the verdict. A

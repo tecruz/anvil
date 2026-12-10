@@ -86,14 +86,14 @@ integration is required.
 
 ## Delivery order
 
-| Phase | Deliverable | Depends on |
-| --- | --- | --- |
-| 0 | Integrate the existing PRs and re-establish a green baseline | — |
-| 1 | Exact-revision verification in the shipping workflow | 0 |
-| 2 | A bounded, independently graded study runner | 0 |
-| 3 | Task-scoped guidance backed by a shared verification plan | 1 |
-| 4 | A predeclared real-task comparison | 1 and 2; freeze whichever Phase 3 changes are included |
-| Release | An approved, tested release candidate | 0 and the chosen release scope; independent of Phase 4 |
+| Phase   | Deliverable                                                  | Depends on                                             |
+| ------- | ------------------------------------------------------------ | ------------------------------------------------------ |
+| 0       | Integrate the existing PRs and re-establish a green baseline | —                                                      |
+| 1       | Exact-revision verification in the shipping workflow         | 0                                                      |
+| 2       | A bounded, independently graded study runner                 | 0                                                      |
+| 3       | Task-scoped guidance backed by a shared verification plan    | 1                                                      |
+| 4       | A predeclared real-task comparison                           | 1 and 2; freeze whichever Phase 3 changes are included |
+| Release | An approved, tested release candidate                        | 0 and the chosen release scope; independent of Phase 4 |
 
 Keep phases independently reviewable. Phases 1 and 2 can proceed in parallel once Phase 0
 lands. No real-model run, release tag, publication, or repository settings change is

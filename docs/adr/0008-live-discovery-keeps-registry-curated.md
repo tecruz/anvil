@@ -13,8 +13,8 @@
 The playbook registry is curated, and curation has a blind spot with a concrete example:
 Google publishes an official `android` CLI and an `android/skills` repository, and
 `registry/playbooks/android.yaml` listed neither — not because the entry had been considered
-and rejected, but because there was nowhere in the format to record *"these orgs speak for
-this technology; go and find what they published."*
+and rejected, but because there was nowhere in the format to record _"these orgs speak for
+this technology; go and find what they published."_
 
 Two tempting answers are both wrong. **Adding the entries by hand** is what the registry
 already does, and it rots at the speed of GitHub while claiming to be reviewed. **Writing
@@ -36,7 +36,7 @@ it belongs in YAML. What those orgs published is a network answer and belongs in
 **Search phrases are not identity terms, so the two are separate fields.** The local skill
 scan matches an installed skill against the technology's own names — the playbook id and,
 when declared, `localMatch` — and never against `keywords`, `mcp` or `officialOrgs`. Those
-are the strings the *network* is asked, and a keyword's leading word is an ordinary English
+are the strings the _network_ is asked, and a keyword's leading word is an ordinary English
 word far too often: the head of `workflow validation` is `workflow`, which matched a Jetpack
 Compose skill whose description contained the word, and the head of `infrastructure agent
 skills` is `infrastructure`, which matched a testing skill in the Terraform plan. A skill is
