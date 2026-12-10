@@ -7,18 +7,18 @@ It compares an Anvil-assisted workflow bundle against plain OpenCode on the same
 
 ## Frozen specification
 
-| Field | Value |
-| --- | --- |
-| Source commit | `a591d22146522f24c0e903e1eb5e3e49ed8aa68d` |
-| CLI and grader | Built from that commit; bytes bound by the run spec hash |
-| Tasks | `verified-patch` and `node-tiny-slugify`, from `eval/verified-patch-tasks.json` |
-| Model | `opencode/hy4-flash-free` (free tier, catalog cost 0) |
-| Repetitions | 5 per task, counterbalanced arm order |
-| Agent timeout | 5 minutes per arm, enforced including child processes |
-| Seed | `verified-patch-workflow-v1` |
-| Order | alternating, plain first on even (task index + repetition) |
-| Spend cap | $0; only a catalog-free model is eligible. A non-zero cost or free-limit response stops the run |
-| Opt-in | `ANVIL_EVAL=1` plus an approval file matching the exact run spec hash |
+| Field          | Value                                                                                           |
+| -------------- | ----------------------------------------------------------------------------------------------- |
+| Source commit  | `a591d22146522f24c0e903e1eb5e3e49ed8aa68d`                                                      |
+| CLI and grader | Built from that commit; bytes bound by the run spec hash                                        |
+| Tasks          | `verified-patch` and `node-tiny-slugify`, from `eval/verified-patch-tasks.json`                 |
+| Model          | `opencode/hy4-flash-free` (free tier, catalog cost 0)                                           |
+| Repetitions    | 5 per task, counterbalanced arm order                                                           |
+| Agent timeout  | 5 minutes per arm, enforced including child processes                                           |
+| Seed           | `verified-patch-workflow-v1`                                                                    |
+| Order          | alternating, plain first on even (task index + repetition)                                      |
+| Spend cap      | $0; only a catalog-free model is eligible. A non-zero cost or free-limit response stops the run |
+| Opt-in         | `ANVIL_EVAL=1` plus an approval file matching the exact run spec hash                           |
 
 ## Arms
 

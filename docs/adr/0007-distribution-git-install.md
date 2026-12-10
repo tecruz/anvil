@@ -23,7 +23,7 @@ npm error command git --no-replace-objects checkout packages/cli
 npm error error: pathspec 'packages/cli' did not match any file(s) known to git
 ```
 
-npm parses the fragment after `#` as a *ref*, not a path. `packages/cli` is not a branch, so
+npm parses the fragment after `#` as a _ref_, not a path. `packages/cli` is not a branch, so
 the checkout fails. The root manifest is the only candidate for a git install, and ADR-0006
 had made the root `private: true`, versionless and without a `bin` — so a git install of this
 repository would have installed a package that provides no command and cannot be run.

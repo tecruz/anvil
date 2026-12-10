@@ -72,14 +72,14 @@ check missing at once; a partial absence would need a workflow edit and was not 
 
 ## Results
 
-| State | Head commit | Captured (UTC) | Workflow run | Required checks on the head | `mergeStateStatus` | Merge allowed |
-| --- | --- | --- | --- | --- | --- | --- |
-| Missing | `31a54d74c268c8fa78d9dd563b3af7bb28fa00c4` (`[skip ci]`, empty) | 20:52:35 | none | 0 check runs; rollup `null` | `BLOCKED` | no |
-| Pending | `43fffd8b0e5e79736bff1e954d429788096ee54a` (adds a deliberately failing test) | 20:53:16 | 43639842492 | 8/8 required: 7 `IN_PROGRESS`, 1 `QUEUED`; rollup `PENDING` | `BLOCKED` | no |
-| Failed | `43fffd8b0e5e79736bff1e954d429788096ee54a` | 21:00:44 | 43639842492 | 6 matrix legs `FAILURE` (the planted test), rot check and gh contract `SUCCESS`; rollup `FAILURE` | `BLOCKED` | no |
-| Earlier head green | `261968a65c24922bf5d67e3ec90513a8f9d846b3` (reverts the failing test; tree identical to `main`) | 21:19:56 | 43640518600, attempt 2 | 8/8 `SUCCESS`; rollup `SUCCESS` | `CLEAN` | yes (not merged) |
-| Current head untested | `bb8c60c0196dfb6c3ebdff147c55d6cd36290d04` (`[skip ci]`, empty, on top of the green head) | 21:20:31 | none | 0 check runs on this head, while the previous head still has 8/8 `SUCCESS`; rollup `null` | `BLOCKED` | no |
-| Final head | `715145a93b3134be5410fb55a4c4b7be030a39fb` (empty, runs CI) | 21:29:42 | 43642319922 | 8/8 `SUCCESS`; rollup `SUCCESS` | `CLEAN` | yes (not merged) |
+| State                 | Head commit                                                                                     | Captured (UTC) | Workflow run           | Required checks on the head                                                                       | `mergeStateStatus` | Merge allowed    |
+| --------------------- | ----------------------------------------------------------------------------------------------- | -------------- | ---------------------- | ------------------------------------------------------------------------------------------------- | ------------------ | ---------------- |
+| Missing               | `31a54d74c268c8fa78d9dd563b3af7bb28fa00c4` (`[skip ci]`, empty)                                 | 20:52:35       | none                   | 0 check runs; rollup `null`                                                                       | `BLOCKED`          | no               |
+| Pending               | `43fffd8b0e5e79736bff1e954d429788096ee54a` (adds a deliberately failing test)                   | 20:53:16       | 43639842492            | 8/8 required: 7 `IN_PROGRESS`, 1 `QUEUED`; rollup `PENDING`                                       | `BLOCKED`          | no               |
+| Failed                | `43fffd8b0e5e79736bff1e954d429788096ee54a`                                                      | 21:00:44       | 43639842492            | 6 matrix legs `FAILURE` (the planted test), rot check and gh contract `SUCCESS`; rollup `FAILURE` | `BLOCKED`          | no               |
+| Earlier head green    | `261968a65c24922bf5d67e3ec90513a8f9d846b3` (reverts the failing test; tree identical to `main`) | 21:19:56       | 43640518600, attempt 2 | 8/8 `SUCCESS`; rollup `SUCCESS`                                                                   | `CLEAN`            | yes (not merged) |
+| Current head untested | `bb8c60c0196dfb6c3ebdff147c55d6cd36290d04` (`[skip ci]`, empty, on top of the green head)       | 21:20:31       | none                   | 0 check runs on this head, while the previous head still has 8/8 `SUCCESS`; rollup `null`         | `BLOCKED`          | no               |
+| Final head            | `715145a93b3134be5410fb55a4c4b7be030a39fb` (empty, runs CI)                                     | 21:29:42       | 43642319922            | 8/8 `SUCCESS`; rollup `SUCCESS`                                                                   | `CLEAN`            | yes (not merged) |
 
 Every required context reported by GraphQL had `isRequired: true` and app `15368`.
 
@@ -120,37 +120,75 @@ were captured.
 GraphQL, missing (`31a54d7`):
 
 ```json
-{"headRefOid":"31a54d74c268c8fa78d9dd563b3af7bb28fa00c4","baseRefOid":"f0c28c9b929c0ffacb1384fbe8056df9d2c11a09","isDraft":false,"mergeStateStatus":"BLOCKED","mergeable":"MERGEABLE","statusCheckRollup":null}
+{
+  "headRefOid": "31a54d74c268c8fa78d9dd563b3af7bb28fa00c4",
+  "baseRefOid": "f0c28c9b929c0ffacb1384fbe8056df9d2c11a09",
+  "isDraft": false,
+  "mergeStateStatus": "BLOCKED",
+  "mergeable": "MERGEABLE",
+  "statusCheckRollup": null
+}
 ```
 
 REST check-runs, missing (`31a54d7`) and current head untested (`bb8c60c`):
 
 ```json
-{"total_count":0,"check_runs":[]}
+{ "total_count": 0, "check_runs": [] }
 ```
 
 GraphQL, pending (`43fffd8`), one context shown; the other seven are the same shape:
 
 ```json
-{"mergeStateStatus":"BLOCKED","mergeable":"MERGEABLE","statusCheckRollup":{"state":"PENDING","contexts":[{"name":"windows-latest","status":"IN_PROGRESS","conclusion":null,"isRequired":true,"app":15368,"workflowRun":43639842492}]}}
+{
+  "mergeStateStatus": "BLOCKED",
+  "mergeable": "MERGEABLE",
+  "statusCheckRollup": {
+    "state": "PENDING",
+    "contexts": [
+      {
+        "name": "windows-latest",
+        "status": "IN_PROGRESS",
+        "conclusion": null,
+        "isRequired": true,
+        "app": 15368,
+        "workflowRun": 43639842492
+      }
+    ]
+  }
+}
 ```
 
 GraphQL, failed (`43fffd8`):
 
 ```json
-{"mergeStateStatus":"BLOCKED","statusCheckRollup":{"state":"FAILURE","contexts":[{"name":"windows-latest","conclusion":"FAILURE","isRequired":true},{"name":"playbook registry (rot check)","conclusion":"SUCCESS","isRequired":true}]}}
+{
+  "mergeStateStatus": "BLOCKED",
+  "statusCheckRollup": {
+    "state": "FAILURE",
+    "contexts": [
+      { "name": "windows-latest", "conclusion": "FAILURE", "isRequired": true },
+      { "name": "playbook registry (rot check)", "conclusion": "SUCCESS", "isRequired": true }
+    ]
+  }
+}
 ```
 
 REST check-runs on the earlier head (`261968a`), read during the untested-head capture:
 
 ```json
-{"sha":"261968a65c24922bf5d67e3ec90513a8f9d846b3","total_count":8,"conclusions":["success"],"app_id":15368}
+{ "sha": "261968a65c24922bf5d67e3ec90513a8f9d846b3", "total_count": 8, "conclusions": ["success"], "app_id": 15368 }
 ```
 
 `gh pr view`, final head (`715145a`):
 
 ```json
-{"number":44,"isDraft":false,"headRefOid":"715145a93b3134be5410fb55a4c4b7be030a39fb","mergeStateStatus":"CLEAN","mergeable":"MERGEABLE"}
+{
+  "number": 44,
+  "isDraft": false,
+  "headRefOid": "715145a93b3134be5410fb55a4c4b7be030a39fb",
+  "mergeStateStatus": "CLEAN",
+  "mergeable": "MERGEABLE"
+}
 ```
 
 ## Cleanup

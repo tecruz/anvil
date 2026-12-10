@@ -67,7 +67,7 @@ npm ci && npm run setup:hooks
 ```
 
 `setup:hooks` sets `core.hooksPath` to `.githooks`, and it is a separate step because
-`core.hooksPath` is *local* git configuration -- it cannot be committed, so no clone can
+`core.hooksPath` is _local_ git configuration -- it cannot be committed, so no clone can
 inherit it. Without it there are no hooks, silently.
 
 The hook checks formatting and lint on the staged files only, which takes about a second.
@@ -93,7 +93,7 @@ Two consequences for you as a contributor:
 
 - **`npm ci` builds the bundle.** `prepare` runs `npm run build` on install, because
   `packages/*/dist/` is gitignored and a clone otherwise has no CLI. That is deliberate: the
-  thing you test is the thing a user installs. The build *checks* `generated.ts` against the
+  thing you test is the thing a user installs. The build _checks_ `generated.ts` against the
   YAML sources; it never regenerates them, so an install cannot silently repair a stale
   generated file and hide a missing `npm run gen:playbooks`.
 - **Two version fields exist and a test keeps them equal.** The root's version is the one that
@@ -118,7 +118,7 @@ If you would rather not install anything globally, the equivalent is
 - **Never invoke a shell.** Every process call is `execFile` with an argument array. Ticket
   text, branch names and PR bodies are attacker-controlled in a repository the user does not
   own. The one exception is a Windows `.cmd` shim, handled in `packages/core/src/exec.ts`,
-  which *refuses* an argument containing a character `cmd` would interpret rather than
+  which _refuses_ an argument containing a character `cmd` would interpret rather than
   escaping it.
 - **The `--json` envelope and the exit codes are contracts.** Success is
   `{ ok: true, data }`; failure is `{ ok: false, error }`. A failure that still has a payload
@@ -136,15 +136,15 @@ before deciding one of them is wrong.
 The documents have different jobs, and putting two of them in one file is how a
 document stops answering either question:
 
-| Document | Its job |
-| --- | --- |
-| `README.md` | why anvil exists, and how to install it |
-| `docs/USAGE.md` | the manual: what to run, what it writes, the exit codes |
-| `docs/ARCHITECTURE.md` | the module map, the contracts, where the state lives |
-| `docs/adr/` | one decision per document, with the alternatives that were rejected |
-| `CONTRIBUTING.md` | the conventions, and what CI runs |
-| `SECURITY.md` | how to report a vulnerability, and what is out of scope |
-| `IMPLEMENTATION_PLAN.md` | the history: the design, the milestones, the defects |
+| Document                 | Its job                                                             |
+| ------------------------ | ------------------------------------------------------------------- |
+| `README.md`              | why anvil exists, and how to install it                             |
+| `docs/USAGE.md`          | the manual: what to run, what it writes, the exit codes             |
+| `docs/ARCHITECTURE.md`   | the module map, the contracts, where the state lives                |
+| `docs/adr/`              | one decision per document, with the alternatives that were rejected |
+| `CONTRIBUTING.md`        | the conventions, and what CI runs                                   |
+| `SECURITY.md`            | how to report a vulnerability, and what is out of scope             |
+| `IMPLEMENTATION_PLAN.md` | the history: the design, the milestones, the defects                |
 
 Three rules, and they are the reason `npm run check` includes a docs check:
 

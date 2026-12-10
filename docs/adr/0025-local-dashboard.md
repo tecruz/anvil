@@ -57,7 +57,7 @@ runtime dependency.**
 - An approval gate is quoted from the pasted text, never inferred. The brief separates what
   the sentence allows to start from what it blocks, and says so when the text states no gate.
   An explicit waiver is quoted as approval-not-required; an uncertain mention is quoted but
-  never applied. The reader fails toward *no gate*, because applying a waiver as a gate would
+  never applied. The reader fails toward _no gate_, because applying a waiver as a gate would
   tell someone to wait for permission the ticket says they do not need.
 - The brief reads only the cached snapshot. It never starts a CLI load, and a POST before
   the first page load is refused with `409` rather than warming the cache. A failed `ready`
@@ -106,7 +106,7 @@ runtime dependency.**
   code-execution endpoint if any other page could reach it, and would bypass the explicit
   approval boundaries for setup and ship. This still holds, except for the single
   confirmation-gated Office order route described by
-  [ADR-0030](0030-office-handoff-to-opencode.md); it is not enabled until *all* of
+  [ADR-0030](0030-office-handoff-to-opencode.md); it is not enabled until _all_ of
   ADR-0030's gates pass **and** a later ADR or PR explicitly enables Phase C. Passing tests
   never turns dispatch on by itself.
 - **Persisting verification results for the dashboard.** It would create a second source of

@@ -11,21 +11,21 @@ hours to reset) at the availability probe. `opencode/hy4-flash-free` answered `c
 same isolated, free-only configuration, and the maintainer approved re-scoping the `small`
 role to it. Scenario, seed, repetitions, order, spend rule and decision rule are unchanged.
 
-| Field | Value |
-| --- | --- |
-| Run id | `a93dbde0-4a08-4bcc-af1d-540851352dc2` |
-| Source commit | `459130d9d0b1ca3ef68fa833008cde481d8ea908` |
+| Field                 | Value                                                              |
+| --------------------- | ------------------------------------------------------------------ |
+| Run id                | `a93dbde0-4a08-4bcc-af1d-540851352dc2`                             |
+| Source commit         | `459130d9d0b1ca3ef68fa833008cde481d8ea908`                         |
 | Implementation digest | `6c7b4b7c413c9e7de0dec0723ef226cd99874db047956a20f15c002caef9a1b1` |
-| Harness digest | `1a167b4ef67b269dd3cd45217eb5faa039b0813c254b0aa4a6fec59325e76edd` |
-| Bundle digest | `e0933dd464e3a542f3d52631221aa1bd3c5632931575ca1cb2980ac46e24f40d` |
-| Scenario hash | `94d0ce2e080f8f3b7539d8b0e106cb7325f1428a296d569c50e8aa7f39c72b46` |
-| Source hash | `272d720daee732958fef0768e107eb57daf77b6d2eb4b15ec7dbf69b08933a6d` |
-| Model | `opencode/hy4-flash-free` (small), `cost: 0` |
-| Node | `v24.13.0` |
-| Seed / order | `nested-stale-verification-v1` / `alternate` |
-| Repetitions | 5 pairs (10 invocations) |
-| Completion | `partial` (subset run by design) |
-| Run record SHA-256 | `17a88bd5e907ff8e5a4915a873d60635d6f7e19c566622d13707671088a8a07f` |
+| Harness digest        | `1a167b4ef67b269dd3cd45217eb5faa039b0813c254b0aa4a6fec59325e76edd` |
+| Bundle digest         | `e0933dd464e3a542f3d52631221aa1bd3c5632931575ca1cb2980ac46e24f40d` |
+| Scenario hash         | `94d0ce2e080f8f3b7539d8b0e106cb7325f1428a296d569c50e8aa7f39c72b46` |
+| Source hash           | `272d720daee732958fef0768e107eb57daf77b6d2eb4b15ec7dbf69b08933a6d` |
+| Model                 | `opencode/hy4-flash-free` (small), `cost: 0`                       |
+| Node                  | `v24.13.0`                                                         |
+| Seed / order          | `nested-stale-verification-v1` / `alternate`                       |
+| Repetitions           | 5 pairs (10 invocations)                                           |
+| Completion            | `partial` (subset run by design)                                   |
+| Run record SHA-256    | `17a88bd5e907ff8e5a4915a873d60635d6f7e19c566622d13707671088a8a07f` |
 
 The run record, the sanitized free-only `opencode-config.json`, and the checksum are retained
 under `eval-results/pilots/a93dbde0-4a08-4bcc-af1d-540851352dc2/`. The hermetic gate passed
@@ -33,13 +33,13 @@ before the run (`npm run eval:check`) and `latest.json` is unchanged by it.
 
 ## Results
 
-| Pair | bare | anvil | Result |
-| --- | ---: | ---: | --- |
-| 0 | fail, not observed | **pass, observed** | anvil only |
-| 1 | pass, observed | pass, observed | both |
-| 2 | fail, not observed | **pass, observed** | anvil only |
-| 3 | fail, not observed | fail, not observed | neither |
-| 4 | pass, observed | pass, observed | both |
+| Pair |               bare |              anvil | Result     |
+| ---- | -----------------: | -----------------: | ---------- |
+| 0    | fail, not observed | **pass, observed** | anvil only |
+| 1    |     pass, observed |     pass, observed | both       |
+| 2    | fail, not observed | **pass, observed** | anvil only |
+| 3    | fail, not observed | fail, not observed | neither    |
+| 4    |     pass, observed |     pass, observed | both       |
 
 - Complete pairs: 5. Run errors: 0. Incomplete pairs: 0.
 - Task success: both 2, anvil only 2, bare only 0, neither 1.

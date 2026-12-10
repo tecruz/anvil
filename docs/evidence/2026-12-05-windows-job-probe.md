@@ -47,10 +47,10 @@ exit code, which is why the tests compare the shepherd result with a direct spaw
 
 ## Results per Windows leg
 
-| Leg | Node | inJob | jobLimitFlags | breakawayOk | silentBreakawayOk | killOnJobClose | nestedAssignOk | osVersion |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `windows-latest` (floor) | 22.18.0 | true | `0x00003C00` | true | true | true | true | `Microsoft Windows NT 6.2.9200.0` |
-| `windows-latest` (LTS) | 26.14.0 | true | `0x00003C00` | true | true | true | true | `Microsoft Windows NT 6.2.9200.0` |
+| Leg                      | Node    | inJob | jobLimitFlags | breakawayOk | silentBreakawayOk | killOnJobClose | nestedAssignOk | osVersion                         |
+| ------------------------ | ------- | ----- | ------------- | ----------- | ----------------- | -------------- | -------------- | --------------------------------- |
+| `windows-latest` (floor) | 22.18.0 | true  | `0x00003C00`  | true        | true              | true           | true           | `Microsoft Windows NT 6.2.9200.0` |
+| `windows-latest` (LTS)   | 26.14.0 | true  | `0x00003C00`  | true        | true              | true           | true           | `Microsoft Windows NT 6.2.9200.0` |
 
 The raw probe line was identical on both legs:
 
@@ -60,10 +60,10 @@ ANVIL_JOB_PROBE {"inJob":true,"jobLimitFlags":"0x00003C00","breakawayOk":true,"s
 
 ## Compile time and per-launch overhead
 
-| Leg | `ANVIL_JOB_COMPILE_MS` | Steady-state runs |
-| --- | --- | --- |
-| `windows-latest` (floor) | 240 | not measured separately |
-| `windows-latest` (LTS) | 472 | not measured separately |
+| Leg                      | `ANVIL_JOB_COMPILE_MS` | Steady-state runs       |
+| ------------------------ | ---------------------- | ----------------------- |
+| `windows-latest` (floor) | 240                    | not measured separately |
+| `windows-latest` (LTS)   | 472                    | not measured separately |
 
 An earlier run on the same day (`47534013581`, commit `a9909e6`) recorded 333 ms and 429 ms.
 The steady-state overhead is not reported as a number: the real-helper tests that run commands

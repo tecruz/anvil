@@ -39,7 +39,7 @@ files. The interesting cases are the ones where untrusted input crosses a bounda
 - the `gh` transport building a command line from ticket-controlled text
 - the Windows `.cmd` shim path, which refuses rather than escapes unsafe arguments
 
-**Out of scope.** Running anvil in a repository you do not trust *as yourself* -- anvil
+**Out of scope.** Running anvil in a repository you do not trust _as yourself_ -- anvil
 executes that repository's own verify commands, which is inherent to what it does, and is
 why the plan treats "you do not own these repos" as the design constraint rather than an
 edge case. Also out of scope: vulnerabilities in `gh`, `git`, or a package manager anvil

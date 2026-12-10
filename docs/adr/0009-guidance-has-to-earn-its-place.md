@@ -19,7 +19,7 @@ from the other side: instruction files accumulate, hand-written sections survive
 ones pile up until nobody reads them.
 
 anvil had a size check, and it was the wrong one. `derive` warned when a generated AGENTS.md
-passed 40 kB, and the audit only noticed a file that was *nearly empty*. There was no budget
+passed 40 kB, and the audit only noticed a file that was _nearly empty_. There was no budget
 for a repository that ships its own forty-kilobyte AGENTS.md, and no check that the commands
 an agent needs are near the top of it. The budget was where the cost was, and nothing
 measured it.
@@ -102,7 +102,7 @@ filtering decides what is shown, and the satisfaction is a fact about the reposi
 - **Measure the budget in tokens.** More honest about what the model pays, and less
   reproducible: the number depends on the tokenizer, so two machines disagree and one of
   them is wrong.
-- **Delete the AGENTS.md instead of trimming it.** The study says the *file* did not help
+- **Delete the AGENTS.md instead of trimming it.** The study says the _file_ did not help
   on average, not that the commands in it do not help. The commands are the part a model
   cannot infer.
 - **Keep the resource list and mark the satisfied ones "you already have this".** Visible,

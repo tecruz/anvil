@@ -15,7 +15,7 @@ came out of extending the cross-technology check to mobile:
 
 - **Nothing was detected.** a Flutter app left no stack, a React Native app was only "node", and
   a .NET MAUI project was only ".NET". The plan for a mobile repository said nothing about mobile.
-- **Apple's two ecosystems were one.** `swift.yaml` matched on the `swift` *language* and on the
+- **Apple's two ecosystems were one.** `swift.yaml` matched on the `swift` _language_ and on the
   file glob `*.xcodeproj` -- a literal string that matched nothing. An Xcode app therefore matched
   the SwiftPM playbook and was offered `swift build` / `swift test`, which cannot run without a
   `Package.swift`. The detector's `hasFile('*.xcodeproj')` had the same defect, so the app was
@@ -61,7 +61,7 @@ came out of extending the cross-technology check to mobile:
 
 ## Alternatives rejected
 
-- **One `mobile` playbook for everything.** Flutter, React Native and MAUI share a *shape* and
+- **One `mobile` playbook for everything.** Flutter, React Native and MAUI share a _shape_ and
   nothing else: different languages, toolchains and documentation. A single playbook would hand a
   Flutter developer React Native guidance, which is the noise the one-playbook-per-tool rule
   exists to remove.

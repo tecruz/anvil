@@ -22,7 +22,7 @@ a new repository -- is exactly the person with no cache, who does not yet know t
 
 ADR-0013's rule still protects something worth protecting: a search result from a
 fast-moving ecosystem ages badly, and the ranked list must not present last week's guess as
-this week's advice. The question this ADR answers is only *who pays* for a fresh answer,
+this week's advice. The question this ADR answers is only _who pays_ for a fresh answer,
 and how often.
 
 ## Decision
@@ -37,7 +37,7 @@ playbook per seven-day TTL, not once per run.
 reaches a source and finds nothing is still an answer, and it is written with a fresh
 timestamp. Without that, a matched playbook whose ecosystem has nothing to find would be
 fetched on every `plan`, spending a rate limit per run to relearn the same nothing. But a
-run in which a source that *was asked* did not answer, answered only some of its queries, or
+run in which a source that _was asked_ did not answer, answered only some of its queries, or
 answered HTTP 200 with a body that is not the source's own response -- a proxy page, an error
 record, records that are not servers, or such records beside real ones -- is partial, and its cache
 is marked incomplete: the default `plan` fetches again rather than presenting the half-answer
@@ -79,7 +79,7 @@ after matching, so one `plan` fetches for the technologies the repository actual
 never the whole registry.
 
 **A fetch that reaches nothing keeps what it had.** The per-source merge from ADR-0008 is
-extended rather than abandoned: a source that answered *every* query replaces its own
+extended rather than abandoned: a source that answered _every_ query replaces its own
 entries, and a source that could not be reached -- or answered only some of its queries --
 keeps its last answer, under a warning. A partial source also keeps its fresh entries,
 because the cache cannot tell which old entry came from the query that failed; the incomplete

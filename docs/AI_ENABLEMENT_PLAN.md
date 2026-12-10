@@ -27,7 +27,7 @@ need as `verified`, `blocked` or `unknown`, and never guesses between them:
   `incompatible` and blocks, and a version that cannot be read stays `unknown`. A Windows
   shim runs through an interpreter anvil resolves to an absolute path and pins, and refuses
   one it cannot resolve or that lives inside the repository. A path-shaped tool (`. ./gradlew`),
-  a bare name that resolves *inside* the repository (a `node_modules/.bin` shim), or a
+  a bare name that resolves _inside_ the repository (a `node_modules/.bin` shim), or a
   repository-local symlink whose target is elsewhere, is only checked for existence and
   runnability and is **never executed** — even when the repository is reached through a
   directory alias — so a committed config cannot turn the report into code execution. The
@@ -167,10 +167,10 @@ describing how to work in the repository.
 ### Acceptance
 
 - [x] A fixture using an unrecognized technology can supply usable project context
-  through explicit declarations without adding a built-in detector.
+      through explicit declarations without adding a built-in detector.
 - [x] Commands retain their working directory and source of authority.
 - [x] Declaring a command does not imply it has run successfully or authorize its
-  execution.
+      execution.
 - [x] Incomplete detection and conflicting declarations remain visible.
 
 ## 2. Environment readiness and setup
@@ -193,22 +193,22 @@ build, run and verify the project.
 ### Acceptance
 
 - [x] Missing tools, incompatible versions and unavailable services are reported
-  separately from source-code or test failures. Missing, unrunnable and version-incompatible
-  tools, missing or empty required environment variables, and refused loopback services are
-  all reported as their own kind of blocker; a service's reachability is not presented as
-  health or authorization.
+      separately from source-code or test failures. Missing, unrunnable and version-incompatible
+      tools, missing or empty required environment variables, and refused loopback services are
+      all reported as their own kind of blocker; a service's reachability is not presented as
+      health or authorization.
 - [x] Environment checks and setup never run implicitly during repository profiling.
 - [x] Secret values are not copied into generated context or diagnostic output.
 - [x] Restricted credentials, missing corporate access and unavailable hardware
-  produce explicit blockers, not an invented successful setup. Declared credential and
-  access requirements are never `verified`: they block only when declared local evidence
-  (an environment variable name) is absent under `--check`, and are otherwise
-  `declared`/`unknown`. Hardware platform, architecture, CPU count and memory are
-  compared against a snapshot of the process environment; each declared `/dev` device is
-  checked separately by a best-effort `lstat` walk of its path, and is `unknown` when a link
-  is on the way or a directory on it is not root-owned or is group-writable,
-  world-writable or sticky. GPU capability and remote access are never
-  observed.
+      produce explicit blockers, not an invented successful setup. Declared credential and
+      access requirements are never `verified`: they block only when declared local evidence
+      (an environment variable name) is absent under `--check`, and are otherwise
+      `declared`/`unknown`. Hardware platform, architecture, CPU count and memory are
+      compared against a snapshot of the process environment; each declared `/dev` device is
+      checked separately by a best-effort `lstat` walk of its path, and is `unknown` when a link
+      is on the way or a directory on it is not root-owned or is group-writable,
+      world-writable or sticky. GPU capability and remote access are never
+      observed.
 
 ## 3. Turn recommendations into approved integrations
 
@@ -233,28 +233,28 @@ Discover -> inspect -> approve -> install/configure -> verify
 ### Acceptance
 
 - [x] Discovering a resource never authorizes installing or executing it, for the commands that
-  exist today. `packages/cli/test/discovery-authority.test.ts` seeds a discovered entry
-  whose install command would write a marker if anything ran it, isolates Git and the home
-  directory, and snapshots the repository (`git status`, every working-tree file's contents,
-  and `.git/config` and hooks), the home, `ANVIL_CONFIG_HOME` and the approval-store parent
-  around each step; the only file allowed to change is the discovery cache. It drives the
-  real CLI for `playbook discover --local-only`, `plan`, `brief`, `setup plan`, `setup
+      exist today. `packages/cli/test/discovery-authority.test.ts` seeds a discovered entry
+      whose install command would write a marker if anything ran it, isolates Git and the home
+      directory, and snapshots the repository (`git status`, every working-tree file's contents,
+      and `.git/config` and hooks), the home, `ANVIL_CONFIG_HOME` and the approval-store parent
+      around each step; the only file allowed to change is the discovery cache. It drives the
+      real CLI for `playbook discover --local-only`, `plan`, `brief`, `setup plan`, `setup
   validate` and a refused `setup apply`, and runs `refreshLive` and the `plan`/`brief`
-  enrichment (`liveEntriesForPlan`, default and `--refresh`) in-process behind a fake
-  transport. The marker is never written, no approval store is created, `plan` and `brief`
-  show the entry only as `live` guidance (never as a brief command or verification step),
-  and `setup plan` proposes only owner declarations, nothing at all when there are none.
-  _Scope: `playbook discover` over the network is covered through the shared
+      enrichment (`liveEntriesForPlan`, default and `--refresh`) in-process behind a fake
+      transport. The marker is never written, no approval store is created, `plan` and `brief`
+      show the entry only as `live` guidance (never as a brief command or verification step),
+      and `setup plan` proposes only owner declarations, nothing at all when there are none.
+      _Scope: `playbook discover` over the network is covered through the shared
   `refreshLive`/`runDiscovery` path, not end to end, because the CLI has no transport seam;
   a future installer or adapter needs its own proof._
 - [x] Approval applies to the reviewed resource and actions, not arbitrary future
-  discovery results. A grant binds the full plan digest, repository identity, source hash,
-  destination and adapter fingerprint, and is single-use. _Partial: implemented for the
+      discovery results. A grant binds the full plan digest, repository identity, source hash,
+      destination and adapter fingerprint, and is single-use. _Partial: implemented for the
   `local-skill` adapter; discovery-resource approval is not._
 - [x] Existing configuration is preserved or changed through a reviewable diff. _Partial:
   `local-skill` refuses an existing destination and never overwrites; no other adapter exists._
 - [x] A failed installation or verification is not reported as a completed integration.
-  _Partial: implemented for the `local-skill` adapter, with a journaled `failed` or `partial`
+      _Partial: implemented for the `local-skill` adapter, with a journaled `failed` or `partial`
   outcome and an independent verifier._
 
 ## 4. Company and business context
@@ -276,25 +276,25 @@ be inferred entirely from source code.
 ### Acceptance
 
 - [x] Context retains its source and scope, and missing references are reported. Approved
-  references carry their scope and path, and a missing required document is a blocker.
+      references carry their scope and path, and a missing required document is a blocker.
 - [x] Undocumented business expectations remain questions, not generated facts. The brief
-  (schema v2) records `contextPolicy.businessExpectations: not-assessed` and one open
-  `intended-product-behavior` question; approved `requirements` references are attached to it
-  by id as places a reader may find the answer, never as an answer anvil read. Generated
-  `AGENTS.md` and the generated review command ask the same question instead of stating
-  expectations. Anvil generates no business expectation from code or from a reference.
-  Covered by `packages/derive/test/derive.test.ts` and `packages/cli/test/cli.test.ts`.
+      (schema v2) records `contextPolicy.businessExpectations: not-assessed` and one open
+      `intended-product-behavior` question; approved `requirements` references are attached to it
+      by id as places a reader may find the answer, never as an answer anvil read. Generated
+      `AGENTS.md` and the generated review command ask the same question instead of stating
+      expectations. Anvil generates no business expectation from code or from a reference.
+      Covered by `packages/derive/test/derive.test.ts` and `packages/cli/test/cli.test.ts`.
 - [x] Sensitive context is not uploaded merely because a reference exists. `anvil ready`
-  checks the path exists without opening it, and `anvil brief` never copies, excerpts or
-  summarizes a referenced document, including one reached through a symlink or hard link.
-  A reference does not hide a file from anvil's normal scan: a referenced `README.md`,
-  `CONTRIBUTING.md`, `AGENTS.md` or `CLAUDE.md` is still read for documented commands, which
-  are reported with their `file:line` evidence, as they are for any repository.
+      checks the path exists without opening it, and `anvil brief` never copies, excerpts or
+      summarizes a referenced document, including one reached through a symlink or hard link.
+      A reference does not hide a file from anvil's normal scan: a referenced `README.md`,
+      `CONTRIBUTING.md`, `AGENTS.md` or `CLAUDE.md` is still read for documented commands, which
+      are reported with their `file:line` evidence, as they are for any repository.
 - [x] Source code is treated as evidence of implementation, not automatically as the
-  definition of correct product behavior. The brief records
-  `contextPolicy.sourceCode: implementation-evidence-not-product-spec` and says so in its text
-  output; generated `AGENTS.md` and review guidance say that source code and tests are not by
-  themselves the definition of correct product behavior. Covered by the same tests.
+      definition of correct product behavior. The brief records
+      `contextPolicy.sourceCode: implementation-evidence-not-product-spec` and says so in its text
+      output; generated `AGENTS.md` and review guidance say that source code and tests are not by
+      themselves the definition of correct product behavior. Covered by the same tests.
 
 ## 5. Evidence that Anvil helps
 
@@ -316,45 +316,45 @@ be inferred entirely from source code.
 ### Acceptance
 
 - [x] Real-agent results are clearly separated from synthetic harness checks. The console
-  report prints an `Evidence source` line (`synthetic harness check (fake-agent)`,
-  `real-agent results`, `unknown` when no model was recorded, or `mixed`) and a per-group
-  evidence label. `latest.json` and its run record are fake-agent only, and this is enforced:
-  the harness does not promote a completed run with any other model into `latest.json`, and
-  `npm run eval:check` fails when the summary, the run record or its declared models name
-  anything but `fake-agent`. Real-agent records live under `eval-results/pilots/`; see
-  [eval-results/README.md](../eval-results/README.md). `scripts/test/eval-paired-report.test.ts`
-  covers the labels, `packages/cli/test/eval-gate.test.ts` the guard, and
-  `scripts/test/eval-resume.test.ts` the gate refusing a relabelled run end to end. The
-  promotion refusal itself has no real-agent test, because that would need a model run.
+      report prints an `Evidence source` line (`synthetic harness check (fake-agent)`,
+      `real-agent results`, `unknown` when no model was recorded, or `mixed`) and a per-group
+      evidence label. `latest.json` and its run record are fake-agent only, and this is enforced:
+      the harness does not promote a completed run with any other model into `latest.json`, and
+      `npm run eval:check` fails when the summary, the run record or its declared models name
+      anything but `fake-agent`. Real-agent records live under `eval-results/pilots/`; see
+      [eval-results/README.md](../eval-results/README.md). `scripts/test/eval-paired-report.test.ts`
+      covers the labels, `packages/cli/test/eval-gate.test.ts` the guard, and
+      `scripts/test/eval-resume.test.ts` the gate refusing a relabelled run end to end. The
+      promotion refusal itself has no real-agent test, because that would need a model run.
 - [x] Reports distinguish measured improvement, regression and insufficient evidence.
-  `classifyPairedResult` gives each scenario/model group `measured improvement`,
-  `measured regression` or `insufficient evidence`, with the reason. A direction needs five
-  usable pairs (complete, with no run error on either side), at least three pairs where only
-  the winning variant succeeded, and a margin of two such pairs; 3-0 and 3-1 are called,
-  1-0, 2-0, 3-2 and ties are not. Pairs with a run error are excluded and counted. The report
-  never pools groups into an overall verdict; its totals are descriptive. These are
-  thresholds for a small sample, not a significance test.
+      `classifyPairedResult` gives each scenario/model group `measured improvement`,
+      `measured regression` or `insufficient evidence`, with the reason. A direction needs five
+      usable pairs (complete, with no run error on either side), at least three pairs where only
+      the winning variant succeeded, and a margin of two such pairs; 3-0 and 3-1 are called,
+      1-0, 2-0, 3-2 and ties are not. Pairs with a run error are excluded and counted. The report
+      never pools groups into an overall verdict; its totals are descriptive. These are
+      thresholds for a small sample, not a significance test.
 - [x] Unknown measurements remain unknown, and failures are not rerun selectively until a
-  favorable comparison appears. Cost and tokens stay `null` unless the host ledger reports
-  them, a missing duration stays `null`, and an incomplete pair is not a zero. A failed
-  attempt is terminal: `--resume` skips that key, keeps its result in the scored report with
-  the error, and leaves the run partial so it cannot be promoted. The scored error is
-  reported even when it is recorded only on the attempt, not the top-level result. Resume
-  also refuses rather than reruns when a declared key's checkpoint is unreadable, when a
-  checkpoint would replace a recorded terminal failure or otherwise conflict with
-  `run.json` (for example two overlapping resumes; there is no lock, so only conflicts
-  visible when the later resume starts are caught), or when the record holds a result it
-  never declared. A fresh run archives an unfinished record (including an unfinished subset,
-  but not a completed subset) before starting a new run id, so a failed key's scored work is
-  not lost. Two end-to-end tests in
-  `scripts/test/eval-resume.test.ts` cover this: one where the failure is already in
-  `run.json`, and one where the failure exists only in a checkpoint while other declared
-  keys are still missing.
+      favorable comparison appears. Cost and tokens stay `null` unless the host ledger reports
+      them, a missing duration stays `null`, and an incomplete pair is not a zero. A failed
+      attempt is terminal: `--resume` skips that key, keeps its result in the scored report with
+      the error, and leaves the run partial so it cannot be promoted. The scored error is
+      reported even when it is recorded only on the attempt, not the top-level result. Resume
+      also refuses rather than reruns when a declared key's checkpoint is unreadable, when a
+      checkpoint would replace a recorded terminal failure or otherwise conflict with
+      `run.json` (for example two overlapping resumes; there is no lock, so only conflicts
+      visible when the later resume starts are caught), or when the record holds a result it
+      never declared. A fresh run archives an unfinished record (including an unfinished subset,
+      but not a completed subset) before starting a new run id, so a failed key's scored work is
+      not lost. Two end-to-end tests in
+      `scripts/test/eval-resume.test.ts` cover this: one where the failure is already in
+      `run.json`, and one where the failure exists only in a checkpoint while other declared
+      keys are still missing.
 - [x] Claims of effectiveness identify the tested technologies and conditions rather than
-  implying universal coverage. Each group prints its scenario as the scope, the source line
-  names the evidence kind, verdicts are never pooled across scenarios or models, and the only
-  retained real-agent record remains one tiny JavaScript scenario and one free model. No
-  broader claim is made.
+      implying universal coverage. Each group prints its scenario as the scope, the source line
+      names the evidence kind, verdicts are never pooled across scenarios or models, and the only
+      retained real-agent record remains one tiny JavaScript scenario and one free model. No
+      broader claim is made.
 
 As of this plan's preparation, the latest committed summary in
 [eval-results/latest.json](../eval-results/latest.json) uses `fake-agent`. It checks

@@ -14,7 +14,7 @@ That reasoning is sound in general and wrong here, for a specific reason.
 
 `ship` is the seam where everything meets: git, the provider, PR templates, CODEOWNERS and
 verification. A PR body is assembled once, at that seam. Governance is not a filter applied
-to a finished PR — it is *content in the PR body*, and the body is written exactly once.
+to a finished PR — it is _content in the PR body_, and the body is written exactly once.
 
 If review routing and risk checklists arrive in M6, the assembly step gets rewritten, with
 its tests, after the pipeline is working. And the thing most likely to break in that rewrite
@@ -32,7 +32,7 @@ direction, which is exactly what an ADR is for.
 **Governance ships in M4, with the ship pipeline.**
 
 Risk is computed **from the diff**, not from the ticket. A PR touching a migration or a CI
-workflow gets a checklist naming the files that triggered it, in the PR body *and* in the
+workflow gets a checklist naming the files that triggered it, in the PR body _and_ in the
 ticket comment. A checklist that always says the same thing gets ignored, so it is narrowed
 to what actually changed.
 

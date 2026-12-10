@@ -16,7 +16,7 @@ benefited from an installed `testing-setup` skill never learned it was there —
 reviewing the claim could not see which resources anvil considered relevant.
 
 Two more defects surfaced while looking at why: the discovery cache was treated as the only
-source of live guidance, so installed skills disappeared whenever the cached *network* half
+source of live guidance, so installed skills disappeared whenever the cached _network_ half
 went stale, and every locally installed skill was labelled `official`. The first makes anvil
 less useful the longer it runs unattended; the second asserts a publisher the evidence does
 not support.
