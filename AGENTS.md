@@ -7,7 +7,7 @@ Typescript project, with javascript. Default branch: `origin/main`.
 - **Install:** `npm ci` _(detected)_ `package-lock.json`
 - **Build:** `npm run build` `AGENTS.md:8`
 - **Test:** `npm run test` `CONTRIBUTING.md:74`
-- **Test (changed files only):** `npm run test:changed` `README.md:172`
+- **Test (changed files only):** `npm run test:changed` `README.md:196`
 - **Lint:** `npm run lint` `AGENTS.md:11`
 - **Format:** `npm run format` `AGENTS.md:12`
 - **Typecheck:** `npm run typecheck` `AGENTS.md:13`
@@ -18,16 +18,16 @@ Typescript project, with javascript. Default branch: `origin/main`.
 - `packages/cli` -- @anvil-workflows/cli
 - `packages/core` -- @anvil/core
 - `packages/dashboard` -- @anvil/dashboard
-- `packages/derive` -- @anvil/derive (depends on @anvil/audit, @anvil/playbooks, @anvil/profile)
+- `packages/derive` -- @anvil/derive (depends on @anvil/audit, @anvil/core, @anvil/playbooks, @anvil/profile)
 - `packages/discovery` -- @anvil/discovery (depends on @anvil/core, @anvil/playbooks)
 - `packages/git` -- @anvil/git (depends on @anvil/core)
-- `packages/playbooks` -- @anvil/playbooks
-- `packages/plugin-opencode` -- opencode-anvil
-- `packages/pr` -- @anvil/pr (depends on @anvil/profile, @anvil/tickets)
+- `packages/playbooks` -- @anvil/playbooks (depends on @anvil/audit, @anvil/core, @anvil/profile)
+- `packages/plugin-opencode` -- opencode-anvil (depends on @anvil/core)
+- `packages/pr` -- @anvil/pr (depends on @anvil/profile, @anvil/tickets, @anvil/providers, @anvil/worktrees)
 - `packages/profile` -- @anvil/profile (depends on @anvil/core)
 - `packages/providers` -- @anvil/providers (depends on @anvil/core, @anvil/tickets, @anvil/worktrees)
 - `packages/tickets` -- @anvil/tickets (depends on @anvil/core, @anvil/profile)
-- `packages/worktrees` -- @anvil/worktrees (depends on @anvil/core, @anvil/git, @anvil/pr, @anvil/profile, @anvil/tickets)
+- `packages/worktrees` -- @anvil/worktrees (depends on @anvil/core, @anvil/git, @anvil/pr, @anvil/profile, @anvil/tickets, @anvil/providers)
 
 ## High-risk paths
 
