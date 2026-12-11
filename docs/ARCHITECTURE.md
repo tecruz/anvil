@@ -136,6 +136,24 @@ Two consequences worth knowing:
   [ADR-0032](adr/0032-office-optin-main-view.md)). Theme selection is startup-only and
   presentation-only ([ADR-0029](adr/0029-presentation-only-png-themes.md)).
 
+## The surfaces
+
+The CLI is the product; every other surface is a transport or a view over it, with a
+deliberately smaller subset. This table is the whole map, so no surface's limits have to be
+discovered one document at a time.
+
+| Surface | Entry point | Exposes | Deliberate limits |
+| ------- | ----------- | ------- | ----------------- |
+| CLI | `anvil <command>` | the full command surface (`anvil --help`) | the only surface that can do everything |
+| MCP | `anvil mcp` over stdio | `anvil_doctor`, `anvil_plan`, `anvil_crew_status`, each running the CLI with `--json` | read-only tools only; no `brief`, `ready`, `profile`, `status` or ticket tools; the client supplies `cwd`, and `plan` can fetch and write the discovery cache |
+| Plugin | `opencode-anvil` | `anvil_doctor`, `anvil_plan`, `anvil_ticket`, `anvil_status` | returns the CLI envelope as text, so the agent re-parses it; `anvil_ticket` reads `.anvil/ticket.md` directly; `anvil_status` is `anvil status`, not `anvil crew status` |
+| Dashboard | `anvil dashboard` | `doctor`, `ready`, `plan`, `profile`, `brief`, `crew status`, the staging view, and gated Claim/Verify/Ship actions | loopback only, token-gated; a browser page can start work, so the token is a credential |
+| Office | `anvil dashboard --office` | `doctor`, `plan --offline`, `crew status` for three pinned slots | read-only; no brief, staging view or actions; hand-off to OpenCode is copy-only |
+
+The surfaces share the CLI's JSON contracts rather than reimplementing them, which is what
+keeps a tool result and a terminal result from disagreeing. Where a surface has fewer
+tools, that is a choice recorded here, not an accident of what happened to be wired up.
+
 ## Tickets and providers
 
 A ticket command resolves its provider once, in `packages/providers/src/resolve.ts`, from:
