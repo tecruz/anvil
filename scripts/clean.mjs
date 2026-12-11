@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..')
 
-const targets = [join(repoRoot, 'packages', 'cli', 'dist')]
+const targets = [join(repoRoot, 'packages', 'cli', 'dist'), join(repoRoot, 'packages', 'plugin-opencode', 'dist')]
 
 for (const target of targets) {
   rmSync(target, { recursive: true, force: true })
