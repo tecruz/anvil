@@ -56,7 +56,7 @@ Two things to know:
   The install path is the GitHub URL above, exactly as written.
 - **Pin a tag if you care what you get.** A git install with no ref tracks the default
   branch, so a breaking change reaches you on someone else's schedule:
-  `npm install -g github:tecruz/anvil#v0.1.0`.
+  `npm install -g github:tecruz/anvil#v0.2.1`.
 
 The install builds from source (`dist/` is not committed), which is why it needs Node
 22.18+ and why the first install takes a minute. The result is a single file with no
