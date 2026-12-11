@@ -46,16 +46,20 @@ export function renderRootHelp(commands: Command[], style: Style): string {
   lines.push('  -j, --json      Emit the versioned JSON envelope (see `anvil version`)')
   lines.push('      --no-color  Disable ANSI color')
   lines.push('  -h, --help      Show help for a command')
-  lines.push('')
-  lines.push(style.bold('PLANNED'))
-  lines.push(style.dim('  Not implemented yet. Shown so the roadmap is discoverable.'))
-  lines.push(
-    renderTable(
-      ['command', 'summary', 'ships'],
-      PLANNED_COMMANDS.map((c) => [c.usage, c.summary, style.dim(c.milestone)]),
-      style,
-    ),
-  )
+  // Only rendered when something is actually planned: a heading followed by "(none)"
+  // is roadmap UI that lies about the roadmap, and it appears on every --help.
+  if (PLANNED_COMMANDS.length > 0) {
+    lines.push('')
+    lines.push(style.bold('PLANNED'))
+    lines.push(style.dim('  Not implemented yet. Shown so the roadmap is discoverable.'))
+    lines.push(
+      renderTable(
+        ['command', 'summary', 'ships'],
+        PLANNED_COMMANDS.map((c) => [c.usage, c.summary, style.dim(c.milestone)]),
+        style,
+      ),
+    )
+  }
   lines.push('')
   return lines.join('\n')
 }

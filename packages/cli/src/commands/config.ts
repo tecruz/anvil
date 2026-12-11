@@ -48,6 +48,7 @@ export const configCommand: Command = {
   usage: 'anvil config <show|path|init> [flags]',
   details: [
     'show    Print the resolved configuration, merged from global then repo-local.',
+    '        This is the default when no subcommand is given.',
     'path    Print each config file path and whether it exists.',
     'init    Write a starter repo-local config. Refuses to overwrite.',
   ].join('\n'),

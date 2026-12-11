@@ -77,7 +77,8 @@ const GLOBAL_ONLY = {
 export const claimCommand: Command = {
   name: 'claim',
   summary: 'Create a branch, a worktree, and the ticket context for an agent to work in.',
-  usage: 'anvil claim <ticket-ref> [--provider local|github|jira] [--prefix feat] [--base <branch>] [--runner <name>]',
+  usage:
+    'anvil claim <ticket-ref> [--provider local|github|jira] [--prefix feat] [--base <branch>] [--runner <name>] [--worktree-root <dir>]',
   details: [
     'Creates a worktree outside the repository (a short sibling directory, to stay under',
     'the Windows path limit) and makes it warm: the ticket, the acceptance criteria, the',
@@ -97,6 +98,7 @@ export const claimCommand: Command = {
     '--prefix <p>    branch prefix, default `feat` (try fix/, chore/, spike/)',
     '--base <b>      branch from this instead of the ticket or default branch',
     '--runner <r>    record which agent will work here, for `anvil status`',
+    '--worktree-root <dir>  where the worktree is created (default from config)',
   ].join('\n'),
   flags: {
     ...GLOBAL_ONLY,
@@ -381,23 +383,29 @@ export const statusCommand: Command = {
 // anvil issue
 // ---------------------------------------------------------------------------
 
-const ISSUE_SUBCOMMANDS = ['show', 'list', 'create', 'comment', 'set-state', 'pull', 'refresh', 'sync'] as const
+export const ISSUE_SUBCOMMANDS = ['show', 'list', 'create', 'comment', 'set-state', 'pull', 'refresh', 'sync'] as const
 
 export const issueCommand: Command = {
   name: 'issue',
-  summary: 'Work with tickets: show, list, create, comment, set-state, refresh context.',
-  usage: 'anvil issue <show|list|create|comment|set-state|pull|refresh> [args] [--provider local|github|jira]',
+  summary: 'Work with tickets: show, list, create, comment, set-state, pull, refresh, sync.',
+  usage: 'anvil issue <show|list|create|comment|set-state|pull|refresh|sync> [args] [--provider local|github|jira]',
   details: [
     'The provider is the `--provider` flag, else `provider.default`, else whatever the',
     'reference names (`gh-42`, or a ticket URL), else `local`. `local` reads markdown files',
     'and needs no account, no network and no `gh`: it is the escape hatch for a company that',
     'blocks API egress. `jira` needs `provider.jira.site` plus JIRA_EMAIL and JIRA_API_TOKEN.',
     '',
+    'list       the default when no subcommand is given',
     'pull       write the context bundle into the current directory (or a worktree)',
     'refresh    re-read the ticket and rewrite the bundle, picking up new comments',
     'sync       push state from the linked pull request back to the ticket',
     '',
     '--provider <p>  ticket provider: local (default), github or jira',
+    '--body <text>   the body for `create`, or the comment text for `comment`',
+    '--state <s>     filter `list` by state (todo, in_progress, in_review, done, wontfix)',
+    '--label <l>     a label to add on `create` (repeatable)',
+    '--limit <n>     cap the number of tickets `list` returns',
+    '--dir <dir>     the local ticket directory (default ANVIL_TICKETS_DIR or <repo>/.anvil/tickets)',
   ].join('\n'),
   flags: {
     ...GLOBAL_ONLY,
