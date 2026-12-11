@@ -16,6 +16,7 @@
  */
 import { AnvilError, ErrorCode } from '@anvil/core'
 import type { SetupRepositoryState } from './setup.ts'
+import { registerSetupAdapterQueries } from './setup-adapter-queries.ts'
 import {
   buildSetupExecutionPlan,
   extractSetupExecutionRequest,
@@ -330,6 +331,11 @@ export function findSetupAdapterForPlan(saved: unknown): SetupAdapterDefinition 
   if (typeof adapter !== 'string') return null
   return findSetupAdapterById(adapter)
 }
+
+// The approval module asks through this leaf instead of importing the registry, which
+// would close the setup-adapters -> setup-pinned-skill -> setup-approval -> setup-adapters
+// cycle. Registration happens when this module loads, before any command runs.
+registerSetupAdapterQueries({ byId: findSetupAdapterById, forPlan: findSetupAdapterForPlan })
 
 function invalidResolution(reason: string): SetupExecutionPlanResolution {
   return {
