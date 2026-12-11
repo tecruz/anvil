@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import { SHIP_GUARD_ENV } from '@anvil/core'
-import { GhForgeTransport, type RunResult } from '@anvil/providers'
+import { GhForgeTransport, parseGhIssue, type RunResult } from '@anvil/providers'
 
 describe('the forge push transport', () => {
   test('pushes the branch and sets its upstream with the ship marker', async () => {
@@ -78,5 +78,19 @@ describe('the forge push transport', () => {
 
     assert.equal(result.ok, false)
     assert.match(result.detail, /remote: denied/)
+  })
+})
+
+describe('reading a gh issue payload', () => {
+  test('list fields of the wrong type are dropped instead of throwing', () => {
+    // `gh` is an external tool: a field changing shape must degrade, not crash the read.
+    const ticket = parseGhIssue(JSON.stringify({ number: 7, title: 'T', labels: 'oops', comments: {}, assignees: 3 }), {
+      provider: 'github',
+      id: '7',
+      key: 'gh-7',
+    })
+    assert.deepEqual(ticket.labels, [])
+    assert.deepEqual(ticket.comments, [])
+    assert.equal(ticket.ref.key, 'gh-7')
   })
 })
