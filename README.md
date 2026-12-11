@@ -194,7 +194,7 @@ for the exact cache and flag behaviour.
 npm ci                  # install, and build the bundle (prepare runs on install)
 npm run check           # lint, typecheck, the suite, the build, docs, and the eval gate
 npm run test:changed    # only the packages your change affects, and their dependents
-npm run check:coverage  # per-package line-coverage ratchet (arms with --write-baseline)
+npm run check:coverage  # per-package line-coverage ratchet (one baseline per platform; arm with --write-baseline)
 npm run setup:hooks     # once per clone: enable the pre-commit hook
 ```
 

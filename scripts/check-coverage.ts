@@ -18,6 +18,11 @@
  *   npm run check:coverage -- --lcov path/to/lcov.info  # compare an existing report
  *   npm run check:coverage -- --baseline other.json     # compare against another baseline
  *
+ * The default baseline file is per platform (`coverage-baseline.<platform>.json`):
+ * platform-only code, such as the Windows job-object shepherd, executes on one OS and is
+ * unexecuted on the others, so one shared baseline would fail on platform branches rather
+ * than on regressions. A platform with no committed baseline is a measurement, and says so.
+ *
  * The report comes from Node's own lcov coverage reporter, so no dependency is added.
  * Node runs each test file in its own process and every process reports the same files;
  * a line's count is therefore the maximum across records, never a sum, or one line run
@@ -35,7 +40,7 @@ const repoRoot = resolve(fileURLToPath(new URL('..', import.meta.url)))
 /** The same test files `npm test` runs. */
 const TEST_GLOBS = ['packages/*/test/**/*.test.ts', 'scripts/test/**/*.test.ts']
 
-const BASELINE_PATH = join(repoRoot, 'coverage-baseline.json')
+const BASELINE_PATH = join(repoRoot, `coverage-baseline.${process.platform}.json`)
 
 /**
  * A point of slack, in percentage points.
