@@ -1,7 +1,9 @@
 # Verified-patch study
 
-Status: **milestones 1 and 2 implemented and verified offline**. No model has been called, no
-approved run exists, and no effectiveness claim is made.
+Status: milestones 1 and 2 implemented and verified offline. This document was written
+before any model call; a later approved run executed the study and did not meet its
+threshold ([results](evidence/2026-11-26-verified-patch-results.md)). No effectiveness
+claim is made.
 
 This study asks a different question from the earlier verification pilots:
 
