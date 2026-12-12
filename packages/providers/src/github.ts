@@ -519,13 +519,16 @@ export function parseGhIssue(json: string, ref: TicketRef): Ticket {
   }
 
   const id = String(raw.number ?? ref.id)
-  const labels = (raw.labels ?? []).map((l) => l.name ?? '').filter((l) => l !== '')
-  const comments = (raw.comments ?? []).map((c) => ({
+  // A field whose type changed is dropped, not trusted: `labels` used to be assumed an
+  // array, so a string or object from a changed `gh` payload threw out of the read.
+  const labels = (Array.isArray(raw.labels) ? raw.labels : []).map((l) => l.name ?? '').filter((l) => l !== '')
+  const comments = (Array.isArray(raw.comments) ? raw.comments : []).map((c) => ({
     author: c.author?.login ?? 'unknown',
     body: c.body ?? '',
     at: c.createdAt ?? '',
     ...(c.url === undefined ? {} : { url: c.url }),
   }))
+  const assignees = Array.isArray(raw.assignees) ? raw.assignees : []
 
   // `in_review` and `in_progress` are inferred from a label, because GitHub has no such
   // state. Shared with `list` so a listing and a read cannot disagree.
@@ -543,7 +546,7 @@ export function parseGhIssue(json: string, ref: TicketRef): Ticket {
     ...(raw.state === undefined ? {} : { state: raw.state }),
     normalizedState,
     labels,
-    ...(raw.assignees?.[0]?.login === undefined ? {} : { assignee: raw.assignees[0].login }),
+    ...(assignees[0]?.login === undefined ? {} : { assignee: assignees[0].login }),
     ...(raw.milestone?.title === undefined ? {} : { milestone: raw.milestone.title }),
     baseBranch: null,
     comments,
