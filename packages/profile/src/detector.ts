@@ -13,6 +13,7 @@
  *    `addCommand` priority rather than by overwriting.
  */
 
+import { join } from 'node:path'
 import type {
   CommandEntry,
   CommandKind,
@@ -25,6 +26,7 @@ import type {
   Tooling,
 } from './types.ts'
 import type { ProfileReadBoundary, ReadTextResult } from './walk.ts'
+import { readText } from './walk.ts'
 
 /** Mutable accumulator handed to each detector. */
 export interface ProfileDraft {
@@ -89,6 +91,16 @@ export interface Detector {
   /** Cheap pre-check, so most detectors exit before doing work. */
   matches(ctx: DetectorContext): boolean
   detect(ctx: DetectorContext, draft: ProfileDraft): void
+}
+
+/**
+ * Read a repository-relative file through the context's reader.
+ *
+ * Shared so a detector split into its own module reads exactly the way the ones beside it
+ * do, including the Office-only bounded reader when a run provides one.
+ */
+export function read(ctx: DetectorContext, rel: string): string | null {
+  return (ctx.readText ?? readText)(join(ctx.root, ctx.resolve(rel))).text
 }
 
 export function hasFile(ctx: DetectorContext, relPath: string): boolean {
