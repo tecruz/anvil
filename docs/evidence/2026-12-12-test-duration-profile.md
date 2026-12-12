@@ -19,28 +19,28 @@ regression test needs a repeated measurement.
 
 Parsed from the spec reporter's own timings (3,633 measured suites). Top 20:
 
-| Suite | Time |
-| ----- | ---- |
-| failing-verification requires a completed agent tool call and an unchanged check script (eval) | 676.9 s |
-| anvil setup (CLI end to end) | 634.8 s |
-| setup application | 412.2 s |
-| nested verification scores execution evidence, not a written report (eval) | 407.2 s |
+| Suite                                                                                           | Time    |
+| ----------------------------------------------------------------------------------------------- | ------- |
+| failing-verification requires a completed agent tool call and an unchanged check script (eval)  | 676.9 s |
+| anvil setup (CLI end to end)                                                                    | 634.8 s |
+| setup application                                                                               | 412.2 s |
+| nested verification scores execution evidence, not a written report (eval)                      | 407.2 s |
 | fake-agent resume validates verifier evidence before recovery and preserves evidence on refusal | 260.9 s |
-| claims | 228.7 s |
-| setup approval grants | 175.7 s |
-| the packed tarball installs and runs | 172.5 s |
-| crew verify | 139.5 s |
-| resume recovers a failure that exists only in a checkpoint and runs the remaining work | 134.8 s |
-| resume refuses an unreadable checkpoint whose key is not settled | 133.8 s |
-| ship: failure at each mutation boundary | 128.3 s |
-| resume keeps a failed attempt as a scored failure instead of retrying it | 121.3 s |
-| a fresh run archives an unfinished subset record before starting a new one | 118.9 s |
-| pinned-skill fetch and plan | 104.4 s |
-| anvil playbook | 102.6 s |
-| test:changed selection | 101.7 s |
-| an interrupted fake-agent run keeps its checkpoint and resume reuses it | 98.6 s |
-| npm pack -> npm install -> the installed binary does real work | 96.7 s |
-| portfolio claim membership through crew status | 95.2 s |
+| claims                                                                                          | 228.7 s |
+| setup approval grants                                                                           | 175.7 s |
+| the packed tarball installs and runs                                                            | 172.5 s |
+| crew verify                                                                                     | 139.5 s |
+| resume recovers a failure that exists only in a checkpoint and runs the remaining work          | 134.8 s |
+| resume refuses an unreadable checkpoint whose key is not settled                                | 133.8 s |
+| ship: failure at each mutation boundary                                                         | 128.3 s |
+| resume keeps a failed attempt as a scored failure instead of retrying it                        | 121.3 s |
+| a fresh run archives an unfinished subset record before starting a new one                      | 118.9 s |
+| pinned-skill fetch and plan                                                                     | 104.4 s |
+| anvil playbook                                                                                  | 102.6 s |
+| test:changed selection                                                                          | 101.7 s |
+| an interrupted fake-agent run keeps its checkpoint and resume reuses it                         | 98.6 s  |
+| npm pack -> npm install -> the installed binary does real work                                  | 96.7 s  |
+| portfolio claim membership through crew status                                                  | 95.2 s  |
 
 ## Two clusters dominate
 
