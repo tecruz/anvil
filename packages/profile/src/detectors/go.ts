@@ -5,26 +5,20 @@
  * module's conventional commands are the whole of it.
  */
 
-import { join, posix } from 'node:path'
+import { posix } from 'node:path'
 import {
   addCommand,
   addModule,
   addStack,
   addTool,
   type Detector,
-  type DetectorContext,
   filesUnder,
   hasFile,
   markDepsAnalysed,
+  read,
   setMonorepo,
 } from '../detector.ts'
 import { evidence, findLine } from '../manifest.ts'
-import { readText } from '../walk.ts'
-
-// Local copy of the tiny contextual reader while the other detectors still define their own.
-function read(ctx: DetectorContext, rel: string): string | null {
-  return (ctx.readText ?? readText)(join(ctx.root, ctx.resolve(rel))).text
-}
 
 // ---------------------------------------------------------------------------
 // Go
