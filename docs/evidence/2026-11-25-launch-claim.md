@@ -13,6 +13,12 @@ would be needed to claim more.
 > it scores 100 (A), and the installed binary is a single dependency-free file that passes
 > CI on Windows, macOS and Linux.
 
+> **Correction (2026-12-12).** The summary above overstates the record. The results
+> table below is authoritative: two exact matches, one partial match (a documented
+> command, but not the one CI runs) and one `blocked` result that did not name the real
+> blocker. "Three of four" is not supported, and the self-audit score is pinned to the
+> commit it was measured at. The README states the corrected version.
+
 This is a **capability and conformance claim**. It is not a claim that an agent using anvil
 completes tasks faster or more accurately. That claim is not yet supported; see Limits.
 
