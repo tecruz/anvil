@@ -25,6 +25,7 @@ export {
   OFFICE_PALETTE,
   OFFICE_PALETTE_DARK,
 } from './office-assets.ts'
+export { OFFICE_CLIENT_SCRIPT } from './office-client.ts'
 export {
   answerOfficeQuestion,
   assignOfficeRooms,
@@ -32,7 +33,6 @@ export {
   buildOfficeView,
   buildOfficeViewModel,
   initialOfficeImageState,
-  OFFICE_CLIENT_SCRIPT,
   OFFICE_DISPLAY_SCALE,
   OFFICE_FALLBACK_NOTICE,
   OFFICE_FLOOR_BOTTOM_PAD,
@@ -124,7 +124,7 @@ export {
   officeZoneReservedCells,
   officeZonesOnRow,
   officeZoneWidth,
-} from './office-client.ts'
+} from './office-client-model.ts'
 export {
   createOfficeServer,
   OFFICE_CSP,
