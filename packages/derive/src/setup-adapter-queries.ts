@@ -11,7 +11,6 @@
  * registered": it refuses, it never guesses.
  */
 import type { SetupAdapterDefinition } from './setup-adapters.ts'
-import type { SetupExecutionPlan } from './setup-execution.ts'
 
 type ById = (id: string) => SetupAdapterDefinition | null
 type ForPlan = (saved: unknown) => SetupAdapterDefinition | null
