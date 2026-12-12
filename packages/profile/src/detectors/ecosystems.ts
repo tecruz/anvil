@@ -171,6 +171,16 @@ export const kotlinMultiplatformDetector: Detector = {
   },
 }
 
+const CARGO_SAFE = [
+  /^\[(?:workspace|package|dependencies|dev-dependencies|build-dependencies|workspace\.dependencies|features)\]$/,
+  /^(?:name|version|edition|resolver)\s*=\s*["'][^"']+["']$/,
+  /^(?:members|version)\s*=\s*\[\s*(?:["'][^"']+["']\s*,?\s*)*\]$/,
+  /^(?!workspace\s*=)[\w-]+\s*=\s*["'][^"']+["']$/,
+  /^[\w-]+\s*=\s*\{\s*path\s*=\s*["'][^"'\\$]+["']\s*\}$/,
+  /^[\w-]+\s*=\s*\{\s*workspace\s*=\s*true\s*\}$/,
+  /^[\w-]+\s*=\s*\[\]$/,
+]
+
 // ---------------------------------------------------------------------------
 // Rust
 // ---------------------------------------------------------------------------
