@@ -1,18 +1,6 @@
-/**
- * Android and Kotlin Multiplatform detectors.
- *
- * Split out of `ecosystems.ts`. Both read the Gradle build graph they share with the JVM
- * detector; what makes them distinct is the plugin they require, not the build system.
- */
-import { join } from 'node:path'
-import { addStack, type Detector, type DetectorContext, filesUnder } from '../detector.ts'
+import { addStack, type Detector, type DetectorContext, filesUnder, read } from '../detector.ts'
 import { evidence, findLine } from '../manifest.ts'
-import { readText } from '../walk.ts'
 
-// Local copy of the tiny contextual reader while the other detectors still define their own.
-function read(ctx: DetectorContext, rel: string): string | null {
-  return (ctx.readText ?? readText)(join(ctx.root, ctx.resolve(rel))).text
-}
 // ---------------------------------------------------------------------------
 // Android and Kotlin Multiplatform
 // ---------------------------------------------------------------------------
