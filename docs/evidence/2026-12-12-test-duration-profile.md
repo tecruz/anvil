@@ -71,3 +71,32 @@ Parsed from the spec reporter's own timings (3,633 measured suites). Top 20:
 The aspirational target (a full local run under ~5 min) is not justified by
 this one profile; the first measurable goal is the pack/install and setup
 clusters, re-profiled after each change.
+
+## Per-file ranking (full profile)
+
+The suite's own junit timings, aggregated per file by the `test:profile` profiler (#182): 132 files, 5,756 s summed (not wall clock -- files run in parallel). Top 20:
+
+| File                                              | Time    |
+| ------------------------------------------------- | ------- |
+| scripts/test/eval-resume.test.ts                  | 732.1 s |
+| packages/cli/test/setup.test.ts                   | 729.7 s |
+| packages/derive/test/setup-apply.test.ts          | 456.8 s |
+| packages/cli/test/cli.test.ts                     | 353.5 s |
+| packages/worktrees/test/worktrees.test.ts         | 336.7 s |
+| scripts/test/eval-execution-evidence.test.ts      | 324.4 s |
+| packages/worktrees/test/crew.test.ts              | 248.6 s |
+| packages/worktrees/test/ship-failures.test.ts     | 219.2 s |
+| scripts/test/eval-nested-verification.test.ts     | 207.5 s |
+| packages/core/test/windows-job.test.ts            | 196.4 s |
+| packages/derive/test/setup-approval.test.ts       | 186.8 s |
+| packages/derive/test/setup-pinned-skill.test.ts   | 179.2 s |
+| packages/cli/test/tickets.test.ts                 | 167.5 s |
+| packages/cli/test/office-command.test.ts          | 132.2 s |
+| packages/cli/test/office-claim-membership.test.ts | 110.8 s |
+| packages/cli/test/crew-launch.test.ts             | 90.0 s  |
+| packages/cli/test/package.test.ts                 | 89.0 s  |
+| packages/cli/test/office-read-boundary.test.ts    | 75.7 s  |
+| packages/cli/test/ready.test.ts                   | 73.1 s  |
+| packages/cli/test/tracker-doctor.test.ts          | 62.8 s  |
+
+Caveat: this run's suite exit code was non-zero (at least one test failed somewhere), so treat the ranking as directional. The two clusters are unchanged: eval-harness scenarios and CLI end-to-end suites. The next optimization should come from the top of this table, one file at a time, with a re-profile after each change.
