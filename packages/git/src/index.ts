@@ -15,7 +15,6 @@
  * registered, nothing to fetch) rather than abort.
  */
 
-import { execFile } from 'node:child_process'
 import {
   closeSync,
   constants,
@@ -28,11 +27,8 @@ import {
   realpathSync,
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
-import { AnvilError, ErrorCode } from '@anvil/core'
+import { AnvilError, ErrorCode, runProcess } from '@anvil/core'
 import { withDirectoryLock } from './lock.ts'
-
-const execFileAsync = promisify(execFile)
 
 export interface RunResult {
   stdout: string
@@ -45,12 +41,27 @@ export interface RunOptions {
   env?: NodeJS.ProcessEnv
   maxBuffer?: number
   /**
+   * Kill the command after this many milliseconds. Defaults to {@link GIT_TIMEOUT_MS};
+   * callers that know their operation is slower (a large clone, a slow remote) raise it.
+   */
+  timeoutMs?: number
+  /**
    * Prepend `--no-lazy-fetch` (Git 2.45+). Metadata reads pass this only when a promisor
    * remote is configured; on older Git the unknown option fails the command closed instead
    * of letting it fetch missing objects.
    */
   noLazyFetch?: boolean
 }
+
+/**
+ * Upper bound for one git invocation.
+ *
+ * Without one, a credential helper or a promisor remote can hold a command open forever,
+ * and every caller above it waits with no way to tell a slow remote from a hung process.
+ * Five minutes is far above a normal local command and a deliberately generous remote
+ * fetch; a genuinely slower operation passes its own `timeoutMs`.
+ */
+export const GIT_TIMEOUT_MS = 5 * 60 * 1000
 
 /**
  * Environment for metadata-only reads.
@@ -105,36 +116,25 @@ export function clearGitRepositoryOverrides(env: NodeJS.ProcessEnv = process.env
   return copy
 }
 
+/** The process options {@link git} runs with. Exported so the timeout policy is testable. */
+export function gitProcessOptions(options: RunOptions = {}): {
+  cwd?: string
+  env?: NodeJS.ProcessEnv
+  maxBuffer: number
+  timeoutMs: number
+} {
+  return {
+    ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    ...(options.env === undefined ? {} : { env: options.env }),
+    maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
+    timeoutMs: options.timeoutMs ?? GIT_TIMEOUT_MS,
+  }
+}
+
 /** Run a git subcommand with an argument array. Never invokes a shell. */
 export async function git(args: string[], options: RunOptions = {}): Promise<RunResult> {
   const argv = options.noLazyFetch === true ? ['--no-lazy-fetch', ...args] : args
-  try {
-    const { stdout, stderr } = await execFileAsync('git', argv, {
-      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-      ...(options.env === undefined ? {} : { env: options.env }),
-      maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
-      windowsHide: true,
-    })
-    return { stdout, stderr, exitCode: 0 }
-  } catch (err) {
-    const e = err as {
-      code?: number | string
-      stdout?: string
-      stderr?: string
-      message?: string
-    }
-    if (e !== null && typeof e === 'object' && typeof e.code === 'number') {
-      return {
-        stdout: e.stdout ?? '',
-        stderr: e.stderr ?? e.message ?? '',
-        exitCode: e.code,
-      }
-    }
-    throw new AnvilError(ErrorCode.ToolMissing, `Failed to run git: ${e?.message ?? String(err)}`, {
-      hint: 'Is git installed and on PATH? anvil needs it to create worktrees.',
-      cause: err,
-    })
-  }
+  return runProcess('git', argv, gitProcessOptions(options))
 }
 
 /** The shape of {@link git}, so callers can inject a runner in tests. */

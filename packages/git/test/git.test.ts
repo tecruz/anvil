@@ -9,9 +9,11 @@ import {
   clearGitRepositoryOverrides,
   discoverRepo,
   GIT_REPOSITORY_OVERRIDE_VARS,
+  GIT_TIMEOUT_MS,
   type GitRunner,
   git,
   gitOrThrow,
+  gitProcessOptions,
   hasPromisorRemote,
   listWorktreesPorcelainZ,
   parseWorktreeListPorcelainZ,
@@ -356,5 +358,20 @@ describe('worktree list porcelain -z', () => {
       const run: GitRunner = async () => result
       await assert.rejects(() => listWorktreesPorcelainZ('/repos/main', { run }), /failed/)
     }
+  })
+})
+
+describe('git process bounds', () => {
+  test('every git call has a timeout, and a caller can override it', () => {
+    // A hung credential helper or promisor fetch otherwise waits forever, and every
+    // caller above it waits with no way to tell a slow remote from a stuck process.
+    assert.equal(gitProcessOptions().timeoutMs, GIT_TIMEOUT_MS)
+    assert.equal(gitProcessOptions({ timeoutMs: 1234 }).timeoutMs, 1234)
+  })
+
+  test('the other process options are passed through unchanged', () => {
+    const options = gitProcessOptions({ cwd: 'C:/repo', maxBuffer: 42 })
+    assert.equal(options.cwd, 'C:/repo')
+    assert.equal(options.maxBuffer, 42)
   })
 })
