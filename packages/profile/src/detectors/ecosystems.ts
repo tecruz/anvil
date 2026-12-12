@@ -13,12 +13,11 @@ import {
   setMonorepo,
 } from '../detector.ts'
 import { evidence, findLine, maskXmlComments } from '../manifest.ts'
-import type { CommandEntry } from '../types.ts'
 import { dotnetDetector } from './dotnet.ts'
-import { hasBlockComment, linesWithin, stripHashComment } from './manifest-text.ts'
+import { linesWithin } from './manifest-text.ts'
 import { nodeDetector } from './node.ts'
-import { rustDetector } from './rust.ts'
 import { pythonDetector } from './python.ts'
+import { rustDetector } from './rust.ts'
 
 /** Only use ./gradlew when the wrapper is actually committed. */
 function gradlew(ctx: DetectorContext): { cmd: string; wrapper: boolean } {
