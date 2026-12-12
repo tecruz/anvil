@@ -90,6 +90,7 @@ export {
   success,
   type WriteOptions,
 } from './output.ts'
+export { pathWithin } from './paths.ts'
 export {
   SCHEMA_VERSION,
   type SchemaVersion,

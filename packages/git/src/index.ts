@@ -26,8 +26,8 @@ import {
   readSync,
   realpathSync,
 } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { AnvilError, ErrorCode, runProcess } from '@anvil/core'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { AnvilError, ErrorCode, pathWithin, runProcess } from '@anvil/core'
 import { withDirectoryLock } from './lock.ts'
 
 export interface RunResult {
@@ -726,14 +726,6 @@ export interface SplitIndexOptions {
 
 const SPLIT_INDEX_ACTIVE_REASON = 'the Git index uses a split index; refusing to read it'
 const SPLIT_INDEX_UNKNOWN_REASON = 'could not verify whether the Git index uses a split index; refusing to read status'
-
-/** Whether `candidate` is `root` or lies below it, using platform path semantics. */
-function pathWithin(root: string, candidate: string): boolean {
-  const base = process.platform === 'win32' ? root.toLowerCase() : root
-  const target = process.platform === 'win32' ? candidate.toLowerCase() : candidate
-  const rel = relative(base, target)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
-}
 
 /**
  * Strictly validate `git config --bool` output. Only the literal booleans can establish a

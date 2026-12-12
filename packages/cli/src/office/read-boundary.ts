@@ -15,7 +15,8 @@
  */
 
 import { lstatSync, realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { pathWithin } from '@anvil/core'
 import { skillSearchRoots } from '@anvil/discovery'
 import { userPlaybookDir } from '@anvil/playbooks'
 
@@ -84,14 +85,6 @@ export function resolvesInsideCheckout(path: string, cwd: string): boolean {
     if (parent === current) return false
     current = parent
   }
-}
-
-/** Whether `candidate` is `root` or lies below it, using platform path semantics. */
-function pathWithin(root: string, candidate: string): boolean {
-  const base = process.platform === 'win32' ? root.toLowerCase() : root
-  const target = process.platform === 'win32' ? candidate.toLowerCase() : candidate
-  const rel = relative(base, target)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
 function sourceNotice(source: string, path: string): string {

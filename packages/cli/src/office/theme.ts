@@ -13,7 +13,8 @@
  */
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type Stats } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
+import { pathWithin } from '@anvil/core'
 import {
   OFFICE_THEME_MAX_JSON_BYTES,
   OFFICE_THEME_MAX_PNG_BYTES,
@@ -115,9 +116,8 @@ function comparablePath(path: string): string {
 }
 
 /** Whether `candidate` is `root` or lies below it, after canonicalizing both sides. */
-function pathWithin(root: string, candidate: string): boolean {
-  const rel = relative(comparablePath(root), comparablePath(candidate))
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+function pathWithinCanonical(root: string, candidate: string): boolean {
+  return pathWithin(comparablePath(root), comparablePath(candidate))
 }
 
 /**
@@ -246,7 +246,7 @@ function readThemeFile(options: {
     const resolved = realpathSync.native(path)
     const resolvedRoot = realpathSync.native(allowedRoot)
     assertSafeBoundary(resolved)
-    if (!pathWithin(resolvedRoot, resolved)) {
+    if (!pathWithinCanonical(resolvedRoot, resolved)) {
       throw new ThemeLoadError('unsafe theme path', 'the file resolves outside the themes root')
     }
 
