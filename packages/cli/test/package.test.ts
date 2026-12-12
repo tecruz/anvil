@@ -1089,3 +1089,13 @@ describe('the registry tarball (ADR-0012)', () => {
     checkHandshake(responses)
   })
 })
+
+test('the build these assertions depend on exists', () => {
+  // Several tests below return early when dist/ is missing, which reports as a pass while
+  // asserting nothing. One loud failure turns that into a red suite with the fix in the
+  // message; `npm run check` also builds before it tests.
+  assert.ok(
+    existsSync(join(CLI_DIR, 'dist')),
+    'packages/cli/dist is missing: run `npm run build` (npm ci does it through prepare)',
+  )
+})
