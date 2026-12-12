@@ -3,7 +3,6 @@ import {
   addCommand,
   addModule,
   addStack,
-  addTool,
   type Detector,
   type DetectorContext,
   filesUnder,
@@ -15,9 +14,9 @@ import {
 import { evidence, findLine } from '../manifest.ts'
 import type { CommandEntry } from '../types.ts'
 import { dotnetDetector } from './dotnet.ts'
+import { goDetector } from './go.ts'
 import { jvmDetector } from './jvm.ts'
 import { linesWithin, stripHashComment } from './manifest-text.ts'
-import { goDetector } from './go.ts'
 import { nodeDetector } from './node.ts'
 import { pythonDetector } from './python.ts'
 
