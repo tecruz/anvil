@@ -13,12 +13,11 @@ import {
 } from '../detector.ts'
 import { evidence, findLine } from '../manifest.ts'
 import type { CommandEntry } from '../types.ts'
+import { androidDetector, kotlinMultiplatformDetector } from './android.ts'
 import { dotnetDetector } from './dotnet.ts'
 import { goDetector } from './go.ts'
 import { jvmDetector } from './jvm.ts'
 import { linesWithin, stripHashComment } from './manifest-text.ts'
-import { androidDetector, kotlinMultiplatformDetector } from './android.ts'
-import { androidDetector, kotlinMultiplatformDetector } from './android.ts'
 import { nodeDetector } from './node.ts'
 import { pythonDetector } from './python.ts'
 
