@@ -117,7 +117,7 @@ function comparablePath(path: string): string {
 
 /** Whether `candidate` is `root` or lies below it, after canonicalizing both sides. */
 function pathWithinCanonical(root: string, candidate: string): boolean {
-  return pathWithin(comparablePath(root), comparablePath(candidate), { caseInsensitive: false })
+  return pathWithin(comparablePath(root), comparablePath(candidate))
 }
 
 /**

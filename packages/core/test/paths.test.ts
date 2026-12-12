@@ -6,8 +6,9 @@ import { pathWithin } from '../src/paths.ts'
 describe('pathWithin', () => {
   const root = join(sep, 'work', 'repo')
 
-  test('the root itself is within', () => {
+  test('the root itself is within, with or without a trailing separator', () => {
     assert.equal(pathWithin(root, root), true)
+    assert.equal(pathWithin(root, root + sep), true)
   })
 
   test('a descendant is within, at any depth', () => {
@@ -27,9 +28,14 @@ describe('pathWithin', () => {
     assert.equal(pathWithin(root, join(root, '..', '..', 'elsewhere')), false)
   })
 
-  test('case folding is applied when asked', () => {
-    // Windows compares paths case-insensitively; POSIX does not. The option makes that
-    // choice explicit, so a caller that already canonicalized can say so.
-    assert.equal(pathWithin(root, root.toUpperCase(), { caseInsensitive: true }), true)
+  test('case folding follows the platform, not the caller', () => {
+    // Windows compares case-insensitively; POSIX does not. This is the property the
+    // security call sites rely on, so it is asserted rather than assumed.
+    assert.equal(pathWithin(root, root.toUpperCase()), process.platform === 'win32')
+  })
+
+  test('a path on another Windows drive is not within', (t) => {
+    if (process.platform !== 'win32') return t.skip('drive letters are a Windows concept')
+    assert.equal(pathWithin('C:\\work\\repo', 'D:\\work\\repo\\file.ts'), false)
   })
 })

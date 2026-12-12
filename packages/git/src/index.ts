@@ -727,7 +727,6 @@ export interface SplitIndexOptions {
 const SPLIT_INDEX_ACTIVE_REASON = 'the Git index uses a split index; refusing to read it'
 const SPLIT_INDEX_UNKNOWN_REASON = 'could not verify whether the Git index uses a split index; refusing to read status'
 
-
 /**
  * Strictly validate `git config --bool` output. Only the literal booleans can establish a
  * fact; a warning, another value or a non-zero exit other than "unset" stays unknown.

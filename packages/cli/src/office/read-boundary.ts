@@ -87,8 +87,6 @@ export function resolvesInsideCheckout(path: string, cwd: string): boolean {
   }
 }
 
-/** Whether `candidate` is `root` or lies below it, using platform path semantics. */
-
 function sourceNotice(source: string, path: string): string {
   // Environment variables are named exactly as the user set them; filesystem sources name
   // the concrete directory or file that was ignored.
