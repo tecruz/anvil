@@ -19,6 +19,7 @@ import { jvmDetector } from './jvm.ts'
 import { linesWithin, stripHashComment } from './manifest-text.ts'
 import { nodeDetector } from './node.ts'
 import { rustDetector } from './rust.ts'
+import { rustDetector } from './rust.ts'
 import { pythonDetector } from './python.ts'
 
 /** Only use ./gradlew when the wrapper is actually committed. */
