@@ -4,6 +4,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { describe, test } from 'node:test'
 import { createContext, runInContext } from 'node:vm'
 import {
@@ -1813,4 +1814,17 @@ describe('Office image failure fallback', () => {
       assertCanonicalFallback(dom, data)
     })
   }
+})
+
+describe('the generated browser script is pinned', () => {
+  test('a dropped function or a new captured binding cannot change it silently', () => {
+    // The script is assembled from function sources with fn.toString(). A function left out
+    // of OFFICE_CLIENT_FUNCTIONS, or one that starts capturing a module binding, can still
+    // pass every Node-side test because Node resolves those bindings. The pin makes any
+    // change to the page's source a deliberate, reviewed update.
+    assert.equal(
+      createHash('sha256').update(OFFICE_CLIENT_SCRIPT).digest('hex'),
+      '476da3c8d15067a29c589ca3bc200eb448fd8f8db90b676aad36de1d2086a15e',
+    )
+  })
 })
