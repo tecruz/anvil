@@ -14,8 +14,8 @@ import {
 } from '../detector.ts'
 import { evidence, findLine, maskXmlComments } from '../manifest.ts'
 import type { CommandEntry } from '../types.ts'
-import { dotnetDetector } from './dotnet.ts'
 import { androidDetector, kotlinMultiplatformDetector } from './android.ts'
+import { dotnetDetector } from './dotnet.ts'
 import { nodeDetector } from './node.ts'
 import { pythonDetector } from './python.ts'
 
