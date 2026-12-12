@@ -40,7 +40,11 @@ const repoRoot = resolve(fileURLToPath(new URL('..', import.meta.url)))
 /** The same test files `npm test` runs. */
 const TEST_GLOBS = ['packages/*/test/**/*.test.ts', 'scripts/test/**/*.test.ts']
 
-const BASELINE_PATH = join(repoRoot, `coverage-baseline.${process.platform}.json`)
+export function defaultBaselinePath(platform: NodeJS.Platform = process.platform): string {
+  return join(repoRoot, `coverage-baseline.${platform}.json`)
+}
+
+const BASELINE_PATH = defaultBaselinePath()
 
 /**
  * A point of slack, in percentage points.

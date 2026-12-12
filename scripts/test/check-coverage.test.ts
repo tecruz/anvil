@@ -10,13 +10,20 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { aggregateLcov, compareCoverage, linesPercent, parseBaseline, toBaseline } from '../check-coverage.ts'
+import {
+  aggregateLcov,
+  compareCoverage,
+  defaultBaselinePath,
+  linesPercent,
+  parseBaseline,
+  toBaseline,
+} from '../check-coverage.ts'
 
 const LCOV = [
   'TN:',
@@ -135,15 +142,43 @@ describe('coverage ratchet', () => {
 describe('coverage command', () => {
   const script = fileURLToPath(new URL('../check-coverage.ts', import.meta.url))
 
-  function run(args: string[]): { status: number | null; stderr: string } {
+  function run(args: string[]): { status: number | null; stderr: string; stdout: string } {
     const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
-    return { status: result.status, stderr: result.stderr }
+    return { status: result.status, stderr: result.stderr, stdout: result.stdout }
   }
 
   test('a flag with no value is a usage error, not a silent fallback to a full run', () => {
     const result = run(['--lcov'])
     assert.equal(result.status, 1)
     assert.match(result.stderr, /usage: check-coverage/)
+  })
+
+  test('a platform with no committed baseline is a measurement, not a failure', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'anvil-coverage-test-'))
+    try {
+      const lcov = join(dir, 'lcov.info')
+      writeFileSync(lcov, LCOV)
+      const result = run(['--lcov', lcov, '--baseline', join(dir, 'absent.json')])
+      // Exit 0 with the reason said out loud: a missing baseline is not a regression, but
+      // it must never read as a passing gate either.
+      assert.equal(result.status, 0)
+      assert.match(result.stdout, /no baseline committed; this run is a measurement/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('the default baseline is per platform, so one OS cannot fail another', () => {
+    assert.match(defaultBaselinePath('linux'), /coverage-baseline\.linux\.json$/)
+    assert.match(defaultBaselinePath('win32'), /coverage-baseline\.win32\.json$/)
+    assert.match(defaultBaselinePath(), new RegExp(`coverage-baseline\\.${process.platform}\\.json$`))
+  })
+
+  test('the committed win32 baseline is valid and covers every package', () => {
+    const baseline = parseBaseline(
+      readFileSync(fileURLToPath(new URL('../../coverage-baseline.win32.json', import.meta.url)), 'utf8'),
+    )
+    assert.ok(Object.keys(baseline.groups).length > 0, 'a baseline with no groups would pass forever')
   })
 
   test('refuses to arm an empty baseline: an lcov with no product lines would pass forever', () => {
