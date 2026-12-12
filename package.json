@@ -56,7 +56,7 @@
     "eval:check": "node scripts/eval-check.mjs",
     "check:generated": "node scripts/gen-playbooks.ts --check",
     "check:docs": "node scripts/check-docs.mjs",
-    "check": "npm run lint && npm run typecheck && npm run build && npm run test && npm run check:docs && npm run eval:check",
+    "check": "npm run check:generated && npm run lint && npm run typecheck && npm run build && npm run test && npm run check:docs && npm run eval:check",
     "ci:local": "npm ci && npm run check",
     "clean": "node scripts/clean.mjs",
     "setup:hooks": "git config core.hooksPath .githooks"
