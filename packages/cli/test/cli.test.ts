@@ -281,7 +281,10 @@ describe('anvil (no args)', () => {
 
   test('the planned surface is only what is genuinely unimplemented', () => {
     const res = runAnvil([])
-    assert.match(res.stdout, /PLANNED/)
+    // An empty roadmap renders no heading at all: "PLANNED (none)" is UI that lies about
+    // there being a roadmap.
+    if (PLANNED_COMMANDS.length === 0) assert.doesNotMatch(res.stdout, /PLANNED/)
+    else assert.match(res.stdout, /PLANNED/)
     assert.match(res.stdout, /anvil doctor\s+Audit AI-readiness/) // implemented, not planned
     assert.doesNotMatch(res.stdout, /anvil doctor.*M1/) // M1 is done
 
@@ -298,7 +301,8 @@ describe('anvil (no args)', () => {
     // the drift it was written for, and would keep passing if a shipped command were
     // re-added to the roadmap list.
     const res = runAnvil([])
-    const commands = res.stdout.slice(res.stdout.indexOf('COMMANDS'), res.stdout.indexOf('PLANNED'))
+    const plannedAt = res.stdout.indexOf('PLANNED')
+    const commands = res.stdout.slice(res.stdout.indexOf('COMMANDS'), plannedAt === -1 ? undefined : plannedAt)
     const shipped = new Set(
       commands
         .split('\n')
@@ -1256,7 +1260,7 @@ describe('per-command help', () => {
     const res = runAnvil(['config', '--help'])
     assert.equal(res.code, 0)
     assert.match(res.stdout, /USAGE/)
-    assert.match(res.stdout, /anvil config <show\|path\|init>/)
+    assert.match(res.stdout, /anvil config \[show\|path\|init\]/)
     assert.match(res.stdout, /--json/)
   })
 })

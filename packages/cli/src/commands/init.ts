@@ -265,14 +265,15 @@ function renderBrief(ctx: CommandContext, brief: Brief): string {
 export const initCommand: Command = {
   name: 'init',
   summary: 'Derive AGENTS.md, skills and commands from detected facts.',
-  usage: 'anvil init [--apply] [--profile <dir>] [--only <artifact>] [--with-mirrors] [--json]',
+  usage: 'anvil init [--apply] [--profile <dir>] [--only <artifact>] [--with-mirrors] [--allow-warnings] [--json]',
   details: [
     'Without --apply, nothing is written to the repository: artifacts are built into',
     '.anvil/staging/ and a unified diff is printed.',
     '',
     'With --apply, the bundle is validated, re-checked against the current repository',
     'state, written, and the staging directory cleared. A stale bundle is refused rather',
-    'than applied.',
+    'than applied. Validation warnings refuse the apply unless --allow-warnings is passed;',
+    'the refusal prints them, and with the flag they stay in the --json payload.',
     '',
     'The intended workflow: run `anvil init`, let an agent improve the staged files, then',
     '`anvil init --apply`. The bundle records a hash of its inputs, so a repository that',

@@ -69,16 +69,17 @@ const GLOBAL_ONLY = {
   help: { type: 'boolean', short: 'h' },
 } as const
 
-const CREW_SUBCOMMANDS = ['up', 'status', 'verify'] as const
+export const CREW_SUBCOMMANDS = ['up', 'status', 'verify'] as const
 
 export const crewCommand: Command = {
   name: 'crew',
   summary: 'Claim several tickets at once, start agents, and verify them together.',
-  usage: 'anvil crew <up|status|verify> [flags]',
+  usage: 'anvil crew [up|status|verify] [flags]',
   details: [
     'up       claim N tickets in one command, optionally starting an agent in each',
     'status   every claim, whether its agent is still alive, and what would be lost',
     "verify   run every worktree's verify commands under a concurrency policy",
+    '         (no subcommand means status)',
     '',
     'Claims are created one at a time, because `git worktree add` mutates the',
     "repository's shared administrative area. Agents then start in parallel, because each",
@@ -95,6 +96,11 @@ export const crewCommand: Command = {
     '                  smoke-tested on 2.3.0)',
     '--runner <r>      agent binary, default `opencode`',
     '--provider <p>    ticket provider for the whole crew: local (default), github or jira',
+    '--tickets <a,b>   with `up`: claim these tickets instead of every ticket in todo',
+    '--limit <n>       with `up`: cap the number of automatically selected tickets',
+    '--prefix <p>      with `up`: branch prefix (default `feat`)',
+    '--base <b>        with `up`: branch from this instead of the ticket or default branch',
+    '--key <k>         with `verify`: verify only these claim keys (repeatable)',
     '--jobs <n>        concurrent verify runs (overrides the cache policy only with --force-parallel)',
     '--force-parallel  ignore the cache policy and use --jobs literally',
     '--record          with `verify`, write bounded revision-bound evidence for the dashboard',

@@ -139,6 +139,7 @@ export const playbookCommand: Command = {
     '--timeout <ms>       per-request timeout (default 15000)',
     '--warnings           exit non-zero on warnings as well as errors',
     '--force              overwrite an existing playbook with the same id',
+    '--id <playbook-id>   name the playbook by flag instead of position (show, discover)',
     '',
     'discover flags:',
     '--refresh            ignore the cache and fetch again',

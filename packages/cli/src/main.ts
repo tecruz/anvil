@@ -55,7 +55,7 @@ import { resolveDashboardView } from './office/view.ts'
 // not a command, flag, route or MCP tool; PR 4 consumes the bytes.
 export { bundledOfficeAtlas } from './office/atlas.ts'
 
-const COMMANDS: Command[] = [
+export const COMMANDS: Command[] = [
   authCommand,
   briefCommand,
   claimCommand,
