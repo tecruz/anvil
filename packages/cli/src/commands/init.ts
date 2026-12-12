@@ -273,7 +273,7 @@ export const initCommand: Command = {
     'With --apply, the bundle is validated, re-checked against the current repository',
     'state, written, and the staging directory cleared. A stale bundle is refused rather',
     'than applied. Validation warnings refuse the apply unless --allow-warnings is passed;',
-    'the warnings are printed first either way.',
+    'the refusal prints them, and with the flag they stay in the --json payload.',
     '',
     'The intended workflow: run `anvil init`, let an agent improve the staged files, then',
     '`anvil init --apply`. The bundle records a hash of its inputs, so a repository that',

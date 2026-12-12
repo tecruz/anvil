@@ -388,7 +388,7 @@ export const ISSUE_SUBCOMMANDS = ['show', 'list', 'create', 'comment', 'set-stat
 export const issueCommand: Command = {
   name: 'issue',
   summary: 'Work with tickets: show, list, create, comment, set-state, pull, refresh, sync.',
-  usage: 'anvil issue <show|list|create|comment|set-state|pull|refresh|sync> [args] [--provider local|github|jira]',
+  usage: 'anvil issue [show|list|create|comment|set-state|pull|refresh|sync] [args] [--provider local|github|jira]',
   details: [
     'The provider is the `--provider` flag, else `provider.default`, else whatever the',
     'reference names (`gh-42`, or a ticket URL), else `local`. `local` reads markdown files',

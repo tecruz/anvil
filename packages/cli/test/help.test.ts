@@ -24,10 +24,10 @@ describe('command help documents the shipped surface', () => {
       for (const flag of Object.keys(command.flags)) {
         // --json and --help are global and documented once in the root help.
         if (flag === 'json' || flag === 'help') continue
-        assert.ok(
-          text.includes(`--${flag}`),
-          `anvil ${command.name} accepts --${flag} but neither its usage nor its details name it`,
-        )
+        // A word-boundary check, not a substring one: --foo must not be "documented"
+        // merely because --foobar appears somewhere.
+        const named = new RegExp(`(^|[\\s\`(\\[])--${flag}(?![\\w-])`).test(text)
+        assert.ok(named, `anvil ${command.name} accepts --${flag} but neither its usage nor its details name it`)
       }
     }
   })

@@ -45,7 +45,7 @@ function describe(config: AnvilConfig): Array<[string, string]> {
 export const configCommand: Command = {
   name: 'config',
   summary: 'Inspect and scaffold anvil configuration.',
-  usage: 'anvil config <show|path|init> [flags]',
+  usage: 'anvil config [show|path|init] [flags]',
   details: [
     'show    Print the resolved configuration, merged from global then repo-local.',
     '        This is the default when no subcommand is given.',
