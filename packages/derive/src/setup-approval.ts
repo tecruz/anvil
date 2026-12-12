@@ -38,7 +38,7 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } fr
 import { AnvilError, ErrorCode } from '@anvil/core'
 import { canonicalJson, digestJson } from './canonical.ts'
 import type { SetupRepositoryState } from './setup.ts'
-import { findSetupAdapterById, findSetupAdapterForPlan } from './setup-adapters.ts'
+import { findSetupAdapterById, findSetupAdapterForPlan } from './setup-adapter-queries.ts'
 import {
   buildSetupExecutionPlan,
   isSafeSetupExecutionPath,
