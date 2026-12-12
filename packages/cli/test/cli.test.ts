@@ -1260,7 +1260,7 @@ describe('per-command help', () => {
     const res = runAnvil(['config', '--help'])
     assert.equal(res.code, 0)
     assert.match(res.stdout, /USAGE/)
-    assert.match(res.stdout, /anvil config <show\|path\|init>/)
+    assert.match(res.stdout, /anvil config \[show\|path\|init\]/)
     assert.match(res.stdout, /--json/)
   })
 })
