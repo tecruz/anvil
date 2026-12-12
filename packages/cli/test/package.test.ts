@@ -484,7 +484,11 @@ describe('the packed tarball installs and runs', () => {
     git('add', '-A')
     git('-c', 'user.email=t@t.t', '-c', 'user.name=t', 'commit', '-qm', 'init')
 
-    const installed = await runProcess('npm', ['install', '--no-save', tarball], { cwd: consumer })
+    const installed = await runProcess(
+      'npm',
+      ['install', '--no-save', '--no-audit', '--no-fund', '--prefer-offline', tarball],
+      { cwd: consumer },
+    )
     assert.equal(installed.exitCode, 0, `npm install failed: ${installed.stderr}`)
 
     // The bin shim, not the bundle path. On Windows npm writes an anvil.cmd, and this is
@@ -1019,9 +1023,13 @@ describe('the registry tarball (ADR-0012)', () => {
       ['smoke.test.js', "import { test } from 'node:test'\ntest('consumer smoke', () => {})\n"],
     ])
     for (const [path, content] of fixtureFiles) writeFileSync(join(consumer, path), content, 'utf8')
-    const installed = await runProcess('npm', ['install', '--no-save', '--ignore-scripts', tarball], {
-      cwd: consumer,
-    })
+    const installed = await runProcess(
+      'npm',
+      ['install', '--no-save', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline', tarball],
+      {
+        cwd: consumer,
+      },
+    )
     assert.equal(installed.exitCode, 0, `npm install failed: ${installed.stderr}`)
 
     const git = (...args: string[]) => execFileSync('git', args, { cwd: consumer, encoding: 'utf8', stdio: 'pipe' })
