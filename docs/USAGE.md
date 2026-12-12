@@ -852,9 +852,10 @@ order `anvil`, `CountryTracker` and `cannon-clash`. It does not scan siblings, e
 GitHub, clone a repository or query the directory you launched it from. A missing checkout is
 shown as unavailable and does not stop the board from starting.
 
-The Office is opt-in and per-machine: the three slot names are fixed, and the roots come
-from your flags or your user-global `office.json`. It is a local view over the checkouts you
-name, not a hosted or shared team dashboard.
+The Office is opt-in, per-machine and maintainer-oriented: the three slot names and their
+GitHub identities are currently fixed to the maintainer's repositories (only the roots are
+configurable), and the roots come from your flags or your user-global `office.json`. It is a
+local view over the checkouts you name, not a hosted or shared team dashboard.
 
 Configure each slot with a repeatable flag:
 
