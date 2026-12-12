@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "note": "Line coverage per package. Re-arm with: npm run check:coverage -- --write-baseline",
+  "groups": {
+    "packages/audit": {
+      "lines": 96.31
+    },
+    "packages/cli": {
+      "lines": 42.44
+    },
+    "packages/core": {
+      "lines": 93.65
+    },
+    "packages/dashboard": {
+      "lines": 89.82
+    },
+    "packages/derive": {
+      "lines": 91.56
+    },
+    "packages/discovery": {
+      "lines": 97.7
+    },
+    "packages/git": {
+      "lines": 94.72
+    },
+    "packages/playbooks": {
+      "lines": 98.41
+    },
+    "packages/plugin-opencode": {
+      "lines": 99.25
+    },
+    "packages/pr": {
+      "lines": 97.38
+    },
+    "packages/profile": {
+      "lines": 93.09
+    },
+    "packages/providers": {
+      "lines": 92.47
+    },
+    "packages/tickets": {
+      "lines": 97.65
+    },
+    "packages/worktrees": {
+      "lines": 96.34
+    },
+    "scripts": {
+      "lines": 69.37
+    }
+  }
+}
