@@ -188,6 +188,18 @@ async function commandRegistry() {
 /** Flags handled globally, before a command's own parser sees the argv. */
 const GLOBAL_FLAGS = new Set(['json', 'help', 'no-color'])
 
+/**
+ * The subcommands a command's usage line declares, or null when it declares none.
+ *
+ * `anvil issue [show|list|...]` is a closed set; `anvil claim <ticket-ref>` is one
+ * positional argument, not a subcommand, so a pipe is required before the group counts.
+ */
+function subcommandsOf(usage) {
+  const match = /^anvil\s+[a-z][a-z0-9-]*\s+[[<]([a-z][a-z0-9|-]*)[\]>]/.exec(usage)
+  if (match === null || !match[1].includes('|')) return null
+  return new Set(match[1].split('|'))
+}
+
 /** The npm scripts the manifest defines. */
 function scriptNames() {
   const manifest = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
@@ -240,10 +252,15 @@ for (const file of files) {
 
   if (isHistorical) continue
 
+  // Evidence, ADRs and completed plans are records of a past release: an old version or a
+  // flag that no longer exists there is history, not drift. Links and command names are
+  // still checked.
+  const isHistoricalClaim = VERSION_HISTORY.some((prefix) => rel.startsWith(prefix))
+
   // An install pin that disagrees with the manifest sends the reader to bytes that are
   // not this release. Only the two install spellings are checked, not every version
   // mentioned in prose.
-  if (!VERSION_HISTORY.some((prefix) => rel.startsWith(prefix))) {
+  if (!isHistoricalClaim) {
     const versionPattern = /(?:@anvil-workflows\/cli@|github:tecruz\/anvil#v)(\d+\.\d+\.\d+)/g
     let version = versionPattern.exec(text)
     while (version !== null) {
@@ -266,26 +283,37 @@ for (const file of files) {
       match = commandPattern.exec(chunk)
     }
 
-    // A flag named beside a command is checked against that command's own table. The
-    // command and flag must share a line: a flag in a later sentence may belong to
-    // anything, and guessing is how a check earns a reputation for false positives.
-    const invocation = /\banvil\s+([a-z][a-z0-9-]*)([^\n]*)/g
-    match = invocation.exec(chunk)
-    while (match !== null) {
-      const command = commands.get(match[1])
-      if (command !== undefined) {
-        const flagPattern = /(?:^|\s)--([a-z][a-z0-9-]*)/g
-        let flag = flagPattern.exec(match[2])
+    // A flag or subcommand named beside a command is checked against that command's own
+    // definition. Both must share a line with the invocation, and an invocation ends where
+    // the next `anvil` starts: a flag in a later sentence may belong to anything, and
+    // guessing is how a check earns a reputation for false positives.
+    for (const line of chunk.split('\n')) {
+      const invocations = [...line.matchAll(/\banvil\s+([a-z][a-z0-9-]*)/g)]
+      for (let i = 0; i < invocations.length; i++) {
+        const found = invocations[i]
+        const command = commands.get(found[1])
+        if (command === undefined) continue
+        const end = invocations[i + 1]?.index ?? line.length
+        const rest = line.slice(found.index + found[0].length, end)
+        if (isHistoricalClaim) continue
+
+        const subcommands = subcommandsOf(command.usage)
+        const named = /^\s+([a-z][a-z0-9-]*)/.exec(rest)?.[1]
+        if (subcommands !== null && named !== undefined && !subcommands.has(named)) {
+          report(file, `unknown subcommand for \`anvil ${found[1]}\`: \`${named}\``)
+        }
+
+        const flagPattern = /(?:^|[\s`([])--([a-z][a-z0-9-]*)/g
+        let flag = flagPattern.exec(rest)
         while (flag !== null) {
           flagCount++
           const name = flag[1]
           if (!GLOBAL_FLAGS.has(name) && !Object.hasOwn(command.flags, name)) {
-            report(file, `unknown flag for \`anvil ${match[1]}\`: \`--${name}\``)
+            report(file, `unknown flag for \`anvil ${found[1]}\`: \`--${name}\``)
           }
-          flag = flagPattern.exec(match[2])
+          flag = flagPattern.exec(rest)
         }
       }
-      match = invocation.exec(chunk)
     }
 
     const scriptPattern = /\bnpm run ([a-z0-9:_-]+)/g
