@@ -38,16 +38,19 @@ files. The interesting cases are the ones where untrusted input crosses a bounda
 - path traversal from ticket ids, playbook paths or staging manifests
 - the `gh` transport building a command line from ticket-controlled text
 - the Windows `.cmd` shim path, which refuses rather than escapes unsafe arguments
-- the local dashboard, which binds to loopback, requires a one-time token and an
-  Origin-bound POST, but can trigger Claim, Verify and Ship actions from a browser page
+- the local dashboard, which binds to loopback, requires a bearer token (delivered once in
+  the startup URL, valid for the listener's lifetime) and an Origin-bound POST, but can
+  trigger Claim, Verify and Ship actions from a browser page
 - the Office portfolio listener, a separate token-gated loopback server that reads three
   configured checkouts and loads local PNG theme files
 - `anvil mcp`, which accepts a client-supplied working directory and runs the same CLI
   commands; `plan` can fetch from the network and write the discovery cache
-- the opencode plugin, which reads `.anvil/ticket.md` and writes `.anvil/session.json`
+- the opencode plugin, which reads `.anvil/ticket.md` and `.anvil/AGENTS.md`, writes
+  `.anvil/session.json` with ordinary filesystem calls (no containment check), and forwards
+  environment variables to the agent shell
 - the Windows job-object shepherd, which compiles and executes a small .NET helper with
-  `csc.exe` on the first cancelled tool call (cached under the user profile, ACL-vetted,
-  with a bounded `taskkill /T` fallback)
+  `csc.exe` when a Windows child process is spawned (cached under the user profile,
+  ACL-vetted, with a bounded `taskkill /T` fallback)
 
 A dashboard URL contains its bearer token. Anyone who can read the printed URL or the
 terminal scrollback can drive that listener until it exits; treat it like a password.
