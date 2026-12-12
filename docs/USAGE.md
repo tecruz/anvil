@@ -40,27 +40,33 @@ repository you have never seen and cannot modify.
 
 ## Install
 
+Two channels install the `anvil` CLI, with no runtime dependencies. They are not
+necessarily the same bytes: the npm channel pins the published release, while the GitHub
+channel tracks the default branch unless you pin a tag:
+
 ```bash
-npm install -g github:tecruz/anvil
+npm install -g @anvil-workflows/cli@0.2.1   # prebuilt from npm
+npm install -g github:tecruz/anvil          # builds from source
 ```
 
 or, for one run without installing:
 
 ```bash
+npx @anvil-workflows/cli@0.2.1 doctor
 npx github:tecruz/anvil doctor
 ```
 
-Two things to know:
+Three things to know:
 
 - **Do not `npm install -g anvil`.** That name belongs to an unrelated package on npm.
-  The install path is the GitHub URL above, exactly as written.
 - **Pin a tag if you care what you get.** A git install with no ref tracks the default
   branch, so a breaking change reaches you on someone else's schedule:
-  `npm install -g github:tecruz/anvil#v0.1.0`.
-
-The install builds from source (`dist/` is not committed), which is why it needs Node
-22.18+ and why the first install takes a minute. The result is a single file with no
-runtime dependencies, so it runs in a locked-down network with no further installs.
+  `npm install -g github:tecruz/anvil#v0.2.1`.
+- **Both channels need Node 22.18 or newer.** The registry channel ships a prebuilt
+  bundle and needs no build toolchain; the GitHub channel builds from source (`dist/` is
+  not committed), which is why its first install takes a minute. Either way the result is
+  a single file with no runtime dependencies, so it runs in a locked-down network with no
+  further installs.
 
 ## The first three commands
 

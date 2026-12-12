@@ -103,9 +103,11 @@ Two consequences worth knowing:
 - **The root manifest is the package.** The root `package.json` _is_ the npm package
   ([ADR-0007](adr/0007-distribution-git-install.md)), and esbuild inlines every other
   package into one file, `packages/cli/dist/cli.js`. Zero runtime dependencies, one
-  file, and it runs in a locked-down network. `packages/cli` keeps its own manifest for
-  a future registry release, and the plugin has its own publish target, but neither is
-  on npm yet: the root manifest is the install unit today.
+  file, and it runs in a locked-down network. `packages/cli` carries its own manifest and
+  is the registry target: `@anvil-workflows/cli` is published on npm
+  ([ADR-0012](adr/0012-versioned-prebuilt-distribution.md),
+  [ADR-0023](adr/0023-npm-package-name-is-anvil-workflows.md)). The plugin has its own
+  publish target but is not published.
 - **The plugin contains no logic.** It registers four tools that call the CLI with
   `--json`, keeps the ticket context alive across a compaction, and records the session
   id. The same behaviour is available without it, which is the point: the plugin is a
@@ -422,5 +424,8 @@ These are not style preferences. Each one is a bug that was found and fixed.
 | [ADR-0028](adr/0028-portfolio-presidency.md)                   | why the opt-in portfolio opens on the Presidency board      |
 | [ADR-0029](adr/0029-presentation-only-png-themes.md)           | why Office PNG themes change only visuals and labels        |
 | [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md)            | the design, the milestones, and the defects each one found  |
+
+The full, maintained index of every decision is [docs/adr/README.md](adr/README.md); the
+table above is a reading path, not the list.
 
 The [usage guide](USAGE.md) is the other half of this document: what to run.

@@ -12,10 +12,15 @@
 > ([ADR-0008](docs/adr/0008-live-discovery-keeps-registry-curated.md)).
 > Deviation from plan: [ADR-0006](docs/adr/0006-single-file-bundle-location.md).
 
-The proposed next implementation cycle is in
-[docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md). This document retains the original
-milestones and audit history; the new plan covers merge enforcement, benchmark evidence,
-lifecycle recovery, and versioned prebuilt distribution.
+> **Historical record.** This document keeps the M0–M6 design and the audit history that
+> shaped it. It is not the current description of the system: see
+> [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for what exists today, and `anvil --help`
+> for the command surface. Facts here about install paths or providers may predate later
+> decisions.
+
+The reliability/evidence/distribution cycle that followed is in
+[docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md); it is complete, and its acceptance
+evidence is recorded there.
 
 ## The problem
 

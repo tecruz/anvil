@@ -1,8 +1,10 @@
 # Paired pilot: verifying a nested project with stale instructions
 
-**Status: offline controls implemented; real-model pilot not authorized.** The fixture,
-scenario and scoring are in place and covered by hermetic tests. No model has been called.
-This document does not authorize model calls, spend, or a workflow dispatch. The
+**Status: offline controls implemented.** This document was written before the real-model
+pilot was authorized; that pilot has since run and stopped without a verdict
+([nested pilot](evidence/2026-11-25-nested-verification-pilot.md),
+[powered pilot](evidence/2026-11-25-powered-pilot-results.md)). It does not authorize model
+calls, spend, or a workflow dispatch. The
 [installed-skill pilot](evidence/2026-11-14-skill-guidance.md) tied on task success in all
 three pairs; this pilot asks a different question about the guidance Anvil generates.
 
