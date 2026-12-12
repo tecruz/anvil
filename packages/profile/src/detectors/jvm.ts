@@ -1,4 +1,4 @@
-import { join, posix } from 'node:path'
+import { posix } from 'node:path'
 import {
   addCommand,
   addModule,
@@ -8,17 +8,13 @@ import {
   type DetectorContext,
   hasFile,
   markDepsAnalysed,
+  read,
   setMonorepo,
 } from '../detector.ts'
 import { evidence, findLine, maskXmlComments } from '../manifest.ts'
-import { readText } from '../walk.ts'
 import { gradleChangedTestTask, gradlePluginFile, gradlew } from './gradle-common.ts'
 import { linesWithin } from './manifest-text.ts'
 
-// Local copy of the tiny contextual reader; ecosystems.ts defines its own.
-function read(ctx: DetectorContext, rel: string): string | null {
-  return (ctx.readText ?? readText)(join(ctx.root, ctx.resolve(rel))).text
-}
 const GRADLE_SAFE = [
   /^plugins\s*\{[^}]*\}$/,
   /^rootProject\.name\s*=\s*["'][^"'$]+["']$/,

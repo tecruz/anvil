@@ -12,16 +12,16 @@ import {
   read,
   setMonorepo,
 } from '../detector.ts'
-import { evidence, findLine, maskXmlComments } from '../manifest.ts'
+import { evidence, findLine } from '../manifest.ts'
 import type { CommandEntry } from '../types.ts'
 import { dotnetDetector } from './dotnet.ts'
 import { jvmDetector } from './jvm.ts'
-import { hasBlockComment, linesWithin, stripHashComment } from './manifest-text.ts'
+import { linesWithin, stripHashComment } from './manifest-text.ts'
 import { nodeDetector } from './node.ts'
 import { pythonDetector } from './python.ts'
 
 /** Only use ./gradlew when the wrapper is actually committed. */
-function gradlew(ctx: DetectorContext): { cmd: string; wrapper: boolean } {
+function _gradlew(ctx: DetectorContext): { cmd: string; wrapper: boolean } {
   const wrapper = hasFile(ctx, 'gradlew') || hasFile(ctx, 'gradlew.bat')
   return { cmd: wrapper ? './gradlew' : 'gradle', wrapper }
 }
@@ -35,7 +35,7 @@ function gradlew(ctx: DetectorContext): { cmd: string; wrapper: boolean } {
  * from a convention -- which is the whole point: a command naming a task the build does not
  * define selects nothing and fails.
  */
-function gradleChangedTestTask(
+function _gradleChangedTestTask(
   ctx: DetectorContext,
   gradleFiles: readonly string[],
 ): { name: string; file: string; line: number | null } | null {
@@ -72,7 +72,7 @@ function gradleChangedTestTask(
  * Spotless block configures formatting, it does not create the ktlint plugin's `ktlintCheck`
  * task.
  */
-function gradlePluginFile(ctx: DetectorContext, buildFiles: readonly string[], plugin: RegExp): string | null {
+function _gradlePluginFile(ctx: DetectorContext, buildFiles: readonly string[], plugin: RegExp): string | null {
   for (const file of buildFiles) {
     const text = read(ctx, file)
     if (text === null) continue
@@ -313,7 +313,7 @@ export const goDetector: Detector = {
   },
 }
 
-const GRADLE_SAFE = [
+const _GRADLE_SAFE = [
   /^plugins\s*\{[^}]*\}$/,
   /^rootProject\.name\s*=\s*["'][^"'$]+["']$/,
   /^include\(["'][\w:.-]+["'](?:,\s*["'][\w:.-]+["'])*\)$/,
@@ -325,6 +325,16 @@ const GRADLE_SAFE = [
   /^\s+\}$/,
   /^(?:implementation|api|testImplementation|runtimeOnly)\s*\(\s*project\(["'][\w:.-]+["']\)\s*\)$/,
   /^(?:implementation|api|testImplementation|runtimeOnly)\s+project\(["'][\w:.-]+["']\)$/,
+]
+
+const CARGO_SAFE = [
+  /^\[(?:workspace|package|dependencies|dev-dependencies|build-dependencies|workspace\.dependencies|features)\]$/,
+  /^(?:name|version|edition|resolver)\s*=\s*["'][^"']+["']$/,
+  /^(?:members|version)\s*=\s*\[\s*(?:["'][^"']+["']\s*,?\s*)*\]$/,
+  /^(?!workspace\s*=)[\w-]+\s*=\s*["'][^"']+["']$/,
+  /^[\w-]+\s*=\s*\{\s*path\s*=\s*["'][^"'\\$]+["']\s*\}$/,
+  /^[\w-]+\s*=\s*\{\s*workspace\s*=\s*true\s*\}$/,
+  /^[\w-]+\s*=\s*\[\]$/,
 ]
 
 // ---------------------------------------------------------------------------
@@ -613,7 +623,6 @@ export const rustDetector: Detector = {
     }
   },
 }
-
 
 export const ecosystemDetectors: readonly Detector[] = [
   jvmDetector,

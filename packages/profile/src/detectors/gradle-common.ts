@@ -1,12 +1,6 @@
-import { join } from 'node:path'
-import { type DetectorContext, hasFile } from '../detector.ts'
+import { type DetectorContext, hasFile, read } from '../detector.ts'
 import { findLine } from '../manifest.ts'
-import { readText } from '../walk.ts'
 
-// Local copy of the tiny contextual reader; ecosystems.ts defines its own.
-function read(ctx: DetectorContext, rel: string): string | null {
-  return (ctx.readText ?? readText)(join(ctx.root, ctx.resolve(rel))).text
-}
 /** Only use ./gradlew when the wrapper is actually committed. */
 export function gradlew(ctx: DetectorContext): { cmd: string; wrapper: boolean } {
   const wrapper = hasFile(ctx, 'gradlew') || hasFile(ctx, 'gradlew.bat')
