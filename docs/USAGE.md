@@ -40,7 +40,9 @@ repository you have never seen and cannot modify.
 
 ## Install
 
-Two channels install the same `anvil` binary, with no runtime dependencies:
+Two channels install the `anvil` CLI, with no runtime dependencies. They are not
+necessarily the same bytes: the npm channel pins the published release, while the GitHub
+channel tracks the default branch unless you pin a tag:
 
 ```bash
 npm install -g @anvil-workflows/cli@0.2.1   # prebuilt from npm
