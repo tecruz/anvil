@@ -7,8 +7,8 @@
  * the coordinates the art uses. All dynamic text is inserted with `textContent`.
  */
 
+import { OFFICE_CLIENT_SCRIPT } from './office-client.ts'
 import {
-  OFFICE_CLIENT_SCRIPT,
   OFFICE_FLOOR_COLUMNS,
   OFFICE_FLOOR_ROWS,
   OFFICE_GEOMETRY,
@@ -21,7 +21,7 @@ import {
   officeSpriteClass,
   officeTileClass,
   officeZoneOfTile,
-} from './office-client.ts'
+} from './office-client-model.ts'
 import { OFFICE_SLOT_NAMES } from './office-snapshot.ts'
 import {
   OFFICE_ATLAS_CELL_SIZE,
