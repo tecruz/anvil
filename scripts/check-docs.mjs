@@ -6,7 +6,7 @@
  * The rule that caught it in the code is `CI_PARITY`; this is the same idea applied to
  * prose.
  *
- * Three checks, all of them cheap and all of them able to fail:
+ * Every check is cheap, and every check can fail:
  *
  *   1. **Relative links resolve.** Every `[text](target)` in every document points at a
  *      file that exists, and every `#anchor` in a repository document points at a
@@ -38,7 +38,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -156,21 +156,48 @@ function isExternal(target) {
   return /^(https?:|mailto:|tel:)/i.test(target)
 }
 
-/** The command names, read from the CLI's own source of truth. */
-function commandNames() {
+/**
+ * The commands, read from the CLI's own source of truth.
+ *
+ * The command modules export their definitions, so this reads the exact flag tables the
+ * parser uses rather than re-parsing the source with a regex. Node runs the TypeScript
+ * directly on the supported floor, and the imports are the same workspace packages the
+ * CLI itself loads.
+ */
+async function commandRegistry() {
   const dir = join(repoRoot, 'packages', 'cli', 'src', 'commands')
-  const names = new Set()
+  const commands = new Map()
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith('.ts')) continue
-    const text = readFileSync(join(dir, entry.name), 'utf8')
-    const pattern = /\bname: '([a-z][a-z-]*)'/g
-    let match = pattern.exec(text)
-    while (match !== null) {
-      names.add(match[1])
-      match = pattern.exec(text)
+    const module = await import(pathToFileURL(join(dir, entry.name)).href)
+    for (const value of Object.values(module)) {
+      if (
+        typeof value === 'object' &&
+        value !== null &&
+        typeof value.name === 'string' &&
+        typeof value.flags === 'object' &&
+        value.flags !== null
+      ) {
+        commands.set(value.name, value)
+      }
     }
   }
-  return names
+  return commands
+}
+
+/** Flags handled globally, before a command's own parser sees the argv. */
+const GLOBAL_FLAGS = new Set(['json', 'help', 'no-color'])
+
+/**
+ * The subcommands a command's usage line declares, or null when it declares none.
+ *
+ * `anvil issue [show|list|...]` is a closed set; `anvil claim <ticket-ref>` is one
+ * positional argument, not a subcommand, so a pipe is required before the group counts.
+ */
+function subcommandsOf(usage) {
+  const match = /^anvil\s+[a-z][a-z0-9-]*\s+[[<]([a-z][a-z0-9|-]*)[\]>]/.exec(usage)
+  if (match === null || !match[1].includes('|')) return null
+  return new Set(match[1].split('|'))
 }
 
 /** The npm scripts the manifest defines. */
@@ -179,16 +206,25 @@ function scriptNames() {
   return new Set(Object.keys(manifest.scripts ?? {}))
 }
 
-const commands = commandNames()
+const commands = await commandRegistry()
 const scripts = scriptNames()
+const manifestVersion = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).version
+/**
+ * Documents that record a past release: an old version there is evidence, not drift.
+ * CHANGELOG.md is not collected as a document at all.
+ */
+const VERSION_HISTORY = ['docs/evidence/', 'docs/adr/', 'docs/IMPROVEMENT_PLAN.md', 'IMPLEMENTATION_PLAN.md']
 const files = documents()
 let linkCount = 0
 let commandCount = 0
 let scriptCount = 0
+let flagCount = 0
+let versionCount = 0
 
 for (const file of files) {
   const text = readFileSync(file, 'utf8')
-  const isHistorical = HISTORICAL.includes(relative(repoRoot, file).replace(/\\/g, '/'))
+  const rel = relative(repoRoot, file).replace(/\\/g, '/')
+  const isHistorical = HISTORICAL.includes(rel)
 
   for (const raw of linkTargets(text)) {
     const target = cleanTarget(raw)
@@ -216,6 +252,26 @@ for (const file of files) {
 
   if (isHistorical) continue
 
+  // Evidence, ADRs and completed plans are records of a past release: an old version or a
+  // flag that no longer exists there is history, not drift. Links and command names are
+  // still checked.
+  const isHistoricalClaim = VERSION_HISTORY.some((prefix) => rel.startsWith(prefix))
+
+  // An install pin that disagrees with the manifest sends the reader to bytes that are
+  // not this release. Only the two install spellings are checked, not every version
+  // mentioned in prose.
+  if (!isHistoricalClaim) {
+    const versionPattern = /(?:@anvil-workflows\/cli@|github:tecruz\/anvil#v)(\d+\.\d+\.\d+)/g
+    let version = versionPattern.exec(text)
+    while (version !== null) {
+      versionCount++
+      if (version[1] !== manifestVersion) {
+        report(file, `install version ${version[1]} does not match package.json ${manifestVersion}`)
+      }
+      version = versionPattern.exec(text)
+    }
+  }
+
   for (const chunk of codeChunks(text)) {
     const commandPattern = /\banvil\s+([a-z][a-z0-9-]*)/g
     let match = commandPattern.exec(chunk)
@@ -225,6 +281,39 @@ for (const file of files) {
         report(file, `unknown command: \`anvil ${match[1]}\``)
       }
       match = commandPattern.exec(chunk)
+    }
+
+    // A flag or subcommand named beside a command is checked against that command's own
+    // definition. Both must share a line with the invocation, and an invocation ends where
+    // the next `anvil` starts: a flag in a later sentence may belong to anything, and
+    // guessing is how a check earns a reputation for false positives.
+    for (const line of chunk.split('\n')) {
+      const invocations = [...line.matchAll(/\banvil\s+([a-z][a-z0-9-]*)/g)]
+      for (let i = 0; i < invocations.length; i++) {
+        const found = invocations[i]
+        const command = commands.get(found[1])
+        if (command === undefined) continue
+        const end = invocations[i + 1]?.index ?? line.length
+        const rest = line.slice(found.index + found[0].length, end)
+        if (isHistoricalClaim) continue
+
+        const subcommands = subcommandsOf(command.usage)
+        const named = /^\s+([a-z][a-z0-9-]*)/.exec(rest)?.[1]
+        if (subcommands !== null && named !== undefined && !subcommands.has(named)) {
+          report(file, `unknown subcommand for \`anvil ${found[1]}\`: \`${named}\``)
+        }
+
+        const flagPattern = /(?:^|[\s`([])--([a-z][a-z0-9-]*)/g
+        let flag = flagPattern.exec(rest)
+        while (flag !== null) {
+          flagCount++
+          const name = flag[1]
+          if (!GLOBAL_FLAGS.has(name) && !Object.hasOwn(command.flags, name)) {
+            report(file, `unknown flag for \`anvil ${found[1]}\`: \`--${name}\``)
+          }
+          flag = flagPattern.exec(rest)
+        }
+      }
     }
 
     const scriptPattern = /\bnpm run ([a-z0-9:_-]+)/g
@@ -248,5 +337,5 @@ if (problems.length > 0) {
 }
 
 process.stdout.write(
-  `docs check: ${files.length} documents, ${linkCount} links, ${commandCount} command mentions, ${scriptCount} script mentions\n`,
+  `docs check: ${files.length} documents, ${linkCount} links, ${commandCount} command mentions, ${scriptCount} script mentions, ${flagCount} flags, ${versionCount} install versions\n`,
 )
