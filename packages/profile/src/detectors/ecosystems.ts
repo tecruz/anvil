@@ -1,26 +1,12 @@
-import { posix } from 'node:path'
-import {
-  addCommand,
-  addModule,
-  addStack,
-  type Detector,
-  type DetectorContext,
-  hasFile,
-  markDepsAnalysed,
-  read,
-  setMonorepo,
-} from '../detector.ts'
-import { evidence, findLine } from '../manifest.ts'
-import type { CommandEntry } from '../types.ts'
+import { type Detector, type DetectorContext, hasFile, read } from '../detector.ts'
+import { findLine } from '../manifest.ts'
 import { androidDetector, kotlinMultiplatformDetector } from './android.ts'
 import { dotnetDetector } from './dotnet.ts'
 import { goDetector } from './go.ts'
 import { jvmDetector } from './jvm.ts'
-import { linesWithin, stripHashComment } from './manifest-text.ts'
 import { nodeDetector } from './node.ts'
-import { rustDetector } from './rust.ts'
-import { rustDetector } from './rust.ts'
 import { pythonDetector } from './python.ts'
+import { rustDetector } from './rust.ts'
 
 /** Only use ./gradlew when the wrapper is actually committed. */
 function _gradlew(ctx: DetectorContext): { cmd: string; wrapper: boolean } {
@@ -86,7 +72,6 @@ function _gradlePluginFile(ctx: DetectorContext, buildFiles: readonly string[], 
   return null
 }
 // ---------------------------------------------------------------------------
-
 
 export const ecosystemDetectors: readonly Detector[] = [
   jvmDetector,
