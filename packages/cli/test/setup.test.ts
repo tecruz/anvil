@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -82,12 +83,34 @@ function commit(root: string) {
     'fixture',
   )
 }
-function repo(project: Record<string, unknown> = {}): string {
+/**
+ * A committed fixture repository, reused as the starting point for every `repo()` call.
+ *
+ * Every test used to run `git init` and commit the same files. Copying a finished
+ * repository produces the same bytes without the process spawns, and every caller still
+ * gets its own directory, so no test can see another's writes.
+ */
+let fixtureTemplate: string | null = null
+
+function templateRepo(): string {
+  if (fixtureTemplate !== null) return fixtureTemplate
   const root = scratch()
   git(root, 'init', '--initial-branch=main')
-  writeFileSync(join(root, 'anvil.config.json'), JSON.stringify({ project }))
   writeFileSync(join(root, 'AGENTS.md'), '# Fixture\n')
   writeFileSync(join(root, '.gitignore'), '.config-home/\n')
+  commit(root)
+  fixtureTemplate = root
+  return root
+}
+
+function repo(project: Record<string, unknown> = {}): string {
+  const template = templateRepo()
+  const root = scratch()
+  // Copy the contents, including .git: the template is a real repository, not a file set.
+  for (const entry of readdirSync(template)) {
+    cpSync(join(template, entry), join(root, entry), { recursive: true })
+  }
+  writeFileSync(join(root, 'anvil.config.json'), JSON.stringify({ project }))
   commit(root)
   return root
 }
