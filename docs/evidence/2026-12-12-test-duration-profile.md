@@ -100,3 +100,19 @@ The suite's own junit timings, aggregated per file by the `test:profile` profile
 | packages/cli/test/tracker-doctor.test.ts          | 62.8 s  |
 
 Caveat: this run's suite exit code was non-zero (at least one test failed somewhere), so treat the ranking as directional. The two clusters are unchanged: eval-harness scenarios and CLI end-to-end suites. The next optimization should come from the top of this table, one file at a time, with a re-profile after each change.
+
+## Measured after the optimizations
+
+The baselines above are kept as they were measured. These are the changes made
+from them, each re-measured on the same machine and each with its own PR:
+
+| Change                                                                | Before | After                                     | Tests              |
+| --------------------------------------------------------------------- | ------ | ----------------------------------------- | ------------------ |
+| Shared baseline in `scripts/test/eval-resume.test.ts` (#186)          | 732 s  | 334.5 s (-54%)                            | 11 pass            |
+| Node compile cache shared across spawned CLI processes (#187)         | 29 s   | 20.3 s (-30%) on `tracker-doctor.test.ts` | pass               |
+| Fixture repository shared in `packages/cli/test/setup.test.ts` (#188) | 730 s  | 368.8 s (-49%)                            | 47 pass, 1 skipped |
+
+They are independent single-machine measurements, not a benchmark of the whole
+suite; re-profile with `npm run test:profile` after they all land. The remaining
+hotspots (`setup-apply.test.ts`, the worktrees suites) do real filesystem, ACL or
+lock work per test, so they need bespoke changes rather than a shared template.
