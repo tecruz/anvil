@@ -12,8 +12,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
-import { test } from 'node:test'
+import { basename, dirname, join } from 'node:path'
+import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -51,38 +51,56 @@ interface IsolatedHarness {
  * (signing, hooks, a worktree pointer) from reaching the copied harness's commits, and all
  * temp files land under the test's runtime directory.
  */
-function isolatedHarness(prefix: string): IsolatedHarness {
+function isolatedHarness(prefix: string, options: { baseline?: boolean } = {}): IsolatedHarness {
   const source = fileURLToPath(new URL('../../', import.meta.url))
   const workspace = mkdtempSync(join(tmpdir(), prefix))
   const root = join(workspace, 'repo')
   const runtime = join(workspace, 'runtime')
-  mkdirSync(root)
-  mkdirSync(runtime)
-  const skip = new Set(['node_modules', 'dist', '.git'])
-  for (const path of [
-    'packages',
-    'eval',
-    'scripts/eval.ts',
-    'scripts/eval-check-broker.ts',
-    'scripts/build.mjs',
-    'package.json',
-    'package-lock.json',
-  ]) {
-    cpSync(join(source, path), join(root, path), {
-      recursive: true,
-      filter: (entry) => !skip.has(basename(entry)),
-    })
+  if (options.baseline === true) {
+    // Copy the completed baseline the before hook produced. Re-running the harness matrix
+    // for the same fixture is minutes; copying its workspace is seconds. node_modules is a
+    // junction to the checkout, so it is skipped in the copy and recreated below.
+    assert.notEqual(baselineWorkspace, null, 'the baseline template is created by the before hook')
+    for (const entry of readdirSync(baselineWorkspace as string)) {
+      cpSync(join(baselineWorkspace as string, entry), join(workspace, entry), {
+        recursive: true,
+        filter: (src) => src !== join(baselineWorkspace as string, 'repo', 'node_modules'),
+      })
+    }
+    symlinkSync(
+      join(source, 'node_modules'),
+      join(root, 'node_modules'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+  } else {
+    mkdirSync(root)
+    mkdirSync(runtime)
+    const skip = new Set(['node_modules', 'dist', '.git'])
+    for (const path of [
+      'packages',
+      'eval',
+      'scripts/eval.ts',
+      'scripts/eval-check-broker.ts',
+      'scripts/build.mjs',
+      'package.json',
+      'package-lock.json',
+    ]) {
+      cpSync(join(source, path), join(root, path), {
+        recursive: true,
+        filter: (entry) => !skip.has(basename(entry)),
+      })
+    }
+    symlinkSync(
+      join(source, 'node_modules'),
+      join(root, 'node_modules'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
   }
-  symlinkSync(
-    join(source, 'node_modules'),
-    join(root, 'node_modules'),
-    process.platform === 'win32' ? 'junction' : 'dir',
-  )
 
   const gitConfig = join(workspace, 'gitconfig')
   const hooks = join(workspace, 'hooks')
   writeFileSync(gitConfig, '')
-  mkdirSync(hooks)
+  mkdirSync(hooks, { recursive: true })
   const env: NodeJS.ProcessEnv = { ...process.env, TMP: runtime, TEMP: runtime, TMPDIR: runtime }
   delete env.ANVIL_EVAL
   delete env.ANVIL_EVAL_FAKE_HALT_AFTER_CHECKPOINTS
@@ -131,6 +149,28 @@ function isolatedHarness(prefix: string): IsolatedHarness {
     cleanup: () => rmSync(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }),
   }
 }
+
+/**
+ * One completed baseline, shared by tests that only need a finished run to mutate.
+ *
+ * Each test still gets its own copy (see `isolatedHarness`), so no test can see another's
+ * writes. What is shared is the expensive agent work that produced the baseline: running
+ * the harness matrix once per test was the file's dominant cost.
+ */
+let baselineWorkspace: string | null = null
+
+before(() => {
+  const template = isolatedHarness('anvil-eval-baseline-')
+  const result = template.invoke('--write-baseline')
+  assert.equal(result.status, 0, result.output)
+  baselineWorkspace = dirname(template.root)
+})
+
+after(() => {
+  if (baselineWorkspace !== null) {
+    rmSync(baselineWorkspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
 
 /** Split a run key into the fields `checkpointFileName` encodes. */
 function keyFields(key: string): Pick<EvalRunRecordResult, 'scenario' | 'variant' | 'model' | 'repetition'> {
@@ -355,11 +395,9 @@ test('fake-agent resume validates verifier evidence before recovery and preserve
 })
 
 test('resume keeps a failed attempt as a scored failure instead of retrying it', { timeout: 600_000 }, () => {
-  const harness = isolatedHarness('anvil-eval-resume-failed-')
+  const harness = isolatedHarness('anvil-eval-resume-failed-', { baseline: true })
   try {
     const { read, write, invoke } = harness
-    const baseline = invoke('--write-baseline')
-    assert.equal(baseline.status, 0, baseline.output)
 
     const complete = JSON.parse(read('eval-results/run.json')) as EvalRunRecord
     const failed = structuredClone(complete)
@@ -406,11 +444,9 @@ test('resume keeps a failed attempt as a scored failure instead of retrying it',
 test('resume recovers a failure that exists only in a checkpoint and runs the remaining work', {
   timeout: 600_000,
 }, () => {
-  const harness = isolatedHarness('anvil-eval-resume-checkpoint-only-failure-')
+  const harness = isolatedHarness('anvil-eval-resume-checkpoint-only-failure-', { baseline: true })
   try {
     const { read, write, invoke } = harness
-    const baseline = invoke('--write-baseline')
-    assert.equal(baseline.status, 0, baseline.output)
 
     const complete = JSON.parse(read('eval-results/run.json')) as EvalRunRecord
     // Build the state from the baseline record: two results are missing from run.json, and
@@ -481,11 +517,9 @@ test('resume recovers a failure that exists only in a checkpoint and runs the re
 })
 
 test('resume refuses an unreadable checkpoint whose key is not settled', { timeout: 600_000 }, () => {
-  const harness = isolatedHarness('anvil-eval-resume-unreadable-')
+  const harness = isolatedHarness('anvil-eval-resume-unreadable-', { baseline: true })
   try {
     const { read, invoke } = harness
-    const baseline = invoke('--write-baseline')
-    assert.equal(baseline.status, 0, baseline.output)
 
     const complete = JSON.parse(read('eval-results/run.json')) as EvalRunRecord
     const target = complete.results[0]!
@@ -550,11 +584,9 @@ test('resume refuses an unreadable checkpoint whose key is not settled', { timeo
 })
 
 test('resume refuses a checkpoint that would replace a recorded failure', { timeout: 600_000 }, () => {
-  const harness = isolatedHarness('anvil-eval-resume-conflict-')
+  const harness = isolatedHarness('anvil-eval-resume-conflict-', { baseline: true })
   try {
     const { read, invoke } = harness
-    const baseline = invoke('--write-baseline')
-    assert.equal(baseline.status, 0, baseline.output)
 
     const complete = JSON.parse(read('eval-results/run.json')) as EvalRunRecord
     const completed = complete.results[0]!
@@ -600,11 +632,9 @@ test('resume refuses a checkpoint that would replace a recorded failure', { time
 })
 
 test('resume refuses a run record with a result it never declared', { timeout: 600_000 }, () => {
-  const harness = isolatedHarness('anvil-eval-resume-undeclared-')
+  const harness = isolatedHarness('anvil-eval-resume-undeclared-', { baseline: true })
   try {
     const { read, invoke } = harness
-    const baseline = invoke('--write-baseline')
-    assert.equal(baseline.status, 0, baseline.output)
 
     const complete = JSON.parse(read('eval-results/run.json')) as EvalRunRecord
     const undeclared = structuredClone(complete.results[0]!)
@@ -628,11 +658,9 @@ test('resume refuses a run record with a result it never declared', { timeout: 6
 })
 
 test('a fresh run archives an unfinished record before starting a new one', { timeout: 600_000 }, () => {
-  const harness = isolatedHarness('anvil-eval-fresh-archive-')
+  const harness = isolatedHarness('anvil-eval-fresh-archive-', { baseline: true })
   try {
     const { read, invoke } = harness
-    const baseline = invoke('--write-baseline')
-    assert.equal(baseline.status, 0, baseline.output)
 
     const complete = JSON.parse(read('eval-results/run.json')) as EvalRunRecord
     const partial = structuredClone(complete)
@@ -669,11 +697,9 @@ test('a fresh run archives an unfinished record before starting a new one', { ti
 })
 
 test('a fresh run archives an unfinished subset record before starting a new one', { timeout: 600_000 }, () => {
-  const harness = isolatedHarness('anvil-eval-fresh-archive-subset-')
+  const harness = isolatedHarness('anvil-eval-fresh-archive-subset-', { baseline: true })
   try {
     const { read, invoke } = harness
-    const baseline = invoke('--write-baseline')
-    assert.equal(baseline.status, 0, baseline.output)
 
     const complete = JSON.parse(read('eval-results/run.json')) as EvalRunRecord
     for (const completionState of ['partial', 'failed'] as const) {
@@ -708,11 +734,9 @@ test('a fresh run archives an unfinished subset record before starting a new one
 })
 
 test('a fresh run does not overwrite an existing archive of the same run', { timeout: 600_000 }, () => {
-  const harness = isolatedHarness('anvil-eval-fresh-archive-keep-')
+  const harness = isolatedHarness('anvil-eval-fresh-archive-keep-', { baseline: true })
   try {
     const { read, invoke } = harness
-    const baseline = invoke('--write-baseline')
-    assert.equal(baseline.status, 0, baseline.output)
 
     const complete = JSON.parse(read('eval-results/run.json')) as EvalRunRecord
     const partial = structuredClone(complete)
@@ -835,11 +859,9 @@ test('an interrupted fake-agent run keeps its checkpoint and resume reuses it', 
 })
 
 test('the gate refuses hermetic evidence that is not fake-agent only', { timeout: 600_000 }, () => {
-  const harness = isolatedHarness('anvil-eval-hermetic-')
+  const harness = isolatedHarness('anvil-eval-hermetic-', { baseline: true })
   try {
     const { root, invoke } = harness
-    const baseline = invoke('--write-baseline')
-    assert.equal(baseline.status, 0, baseline.output)
     const passing = invoke('--check')
     assert.equal(passing.status, 0, passing.output)
 
