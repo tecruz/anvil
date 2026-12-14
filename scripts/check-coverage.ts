@@ -49,10 +49,11 @@ const BASELINE_PATH = defaultBaselinePath()
 /**
  * A point of slack, in percentage points.
  *
- * Coverage is not perfectly identical across operating systems: a Windows-only branch
- * exists and a POSIX-only one does too. Half a point is a provisional allowance for that
- * noise -- it has to be confirmed once a baseline is armed, because a baseline measured on
- * one OS is only honest if the other OSes land within it.
+ * Coverage is not perfectly identical across runs of the same tree: a Node patch, a
+ * platform branch or a timing-dependent path can move a line in or out. The baseline is
+ * keyed by platform, so this allowance does not have to cover code that cannot run on this
+ * OS at all. Half a point is the deliberate allowance for the residual noise (#153); it is
+ * a floor, not a target, and a drop larger than it fails the ratchet.
  */
 const DEFAULT_TOLERANCE = 0.5
 
