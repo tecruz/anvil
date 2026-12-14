@@ -23,6 +23,12 @@ updates:
         update-types:
           - minor
           - patch
+    # The OpenCode plugin SDK is pinned on purpose: the peer range is what consumers
+    # may use, while the dev dependency is the exact release the typecheck and smoke
+    # test run against. A routine bump of the pin would typecheck a release nobody
+    # tested, so raise the peer floor, the pin and the docs together instead.
+    ignore:
+      - dependency-name: "@opencode/plugin"
 
   - package-ecosystem: github-actions
     directory: /
