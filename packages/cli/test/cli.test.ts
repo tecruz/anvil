@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
+  cpSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -64,16 +65,30 @@ interface RunOptions {
   inRepo?: boolean
 }
 
+/**
+ * An initialized `.git` directory, copied into each scratch repository.
+ *
+ * `git init` costs about 143 ms per call on this machine (measured), and this helper runs
+ * once for every CLI invocation, so the suite paid it hundreds of times. Copying an
+ * already-initialized directory produces the same repository without the process spawn.
+ */
+let templateGit: string | null = null
+function templateGitDir(): string {
+  if (templateGit !== null) return templateGit
+  const root = mkdtempSync(join(tmpdir(), 'anvil-cli-git-'))
+  temps.push(root)
+  execFileSync('git', ['init', '--initial-branch=main'], { cwd: root, stdio: 'pipe' })
+  templateGit = join(root, '.git')
+  return templateGit
+}
+
 function runAnvil(args: string[], opts: RunOptions = {}): RunResult {
   const scratch = mkdtempSync(join(tmpdir(), 'anvil-cli-'))
   const cwd = opts.cwd ?? scratch
   const configHome = opts.env?.ANVIL_CONFIG_HOME ?? join(scratch, 'config-home')
   try {
     if (opts.cwd === undefined && opts.inRepo !== false) {
-      execFileSync('git', ['init', '--initial-branch=main'], {
-        cwd,
-        stdio: 'pipe',
-      })
+      cpSync(templateGitDir(), join(cwd, '.git'), { recursive: true })
     }
     const res = execFileSync(process.execPath, [CLI, ...args], {
       cwd,
