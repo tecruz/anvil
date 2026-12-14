@@ -96,7 +96,9 @@ the context an agent needs), `anvil crew verify`, `anvil ship`. Run `anvil --hel
 rest, and add `--json` to anything for the versioned envelope the opencode plugin consumes.
 
 `anvil dashboard --office` opens the opt-in Presidency board for up to three explicitly named
-checkouts (`anvil`, `CountryTracker`, `cannon-clash`). Configure them with repeatable
+checkouts (`anvil`, `CountryTracker`, `cannon-clash`). It is maintainer-oriented for now: the
+three slot identities are fixed to the maintainer's repositories, though the roots are
+configurable. Configure them with repeatable
 `--office-slot <slot>=<absolute-root>` flags or the user-global `office.json`, choose a local
 PNG theme with `--theme`, and open the one-time loopback URL it prints. Set
 `"defaultView": "office"` in `office.json` to make the Office your main view; `--repo` and
