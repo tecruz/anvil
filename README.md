@@ -200,8 +200,9 @@ npm run check:coverage  # per-package line-coverage ratchet (win32 baseline comm
 npm run setup:hooks     # once per clone: enable the pre-commit hook
 ```
 
-`npm run check` is exactly what CI runs, on Windows, Linux and macOS, and a `CI_PARITY` rule
-exists to catch the day those two stop agreeing. The docs check is part of it on purpose:
+The CI `check` matrix runs exactly `npm run check`, on Windows, Linux and macOS (the other
+jobs add the playbook rot check, the live `gh` contract and the Windows coverage ratchet),
+and a `CI_PARITY` rule exists to catch the day those two stop agreeing. The docs check is part of it on purpose:
 a document that names a command which does not exist, or a script the manifest does not
 have, fails the build.
 

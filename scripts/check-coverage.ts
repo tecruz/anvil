@@ -49,11 +49,12 @@ const BASELINE_PATH = defaultBaselinePath()
 /**
  * A point of slack, in percentage points.
  *
- * Coverage is not perfectly identical across runs of the same tree: a Node patch, a
- * platform branch or a timing-dependent path can move a line in or out. The baseline is
- * keyed by platform, so this allowance does not have to cover code that cannot run on this
- * OS at all. Half a point is the deliberate allowance for the residual noise (#153); it is
- * a floor, not a target, and a drop larger than it fails the ratchet.
+ * The baseline is the floor; this is the allowance on top of it. Coverage is not perfectly
+ * identical across runs of the same tree (a Node patch, a platform branch or a
+ * timing-dependent path can move a line), and the baseline was measured in one environment,
+ * so 0.5 is a starting allowance, not a confirmed bound: re-check it whenever the baseline
+ * is re-armed. The baseline is keyed by platform, so this does not have to cover code that
+ * cannot run on this OS at all.
  */
 const DEFAULT_TOLERANCE = 0.5
 
@@ -210,6 +211,10 @@ function measure(): { lcov: string } | { status: number } {
     const result = spawnSync(
       process.execPath,
       [
+        // The same compile cache `npm test` uses; without it every spawned test process
+        // re-parses the suite from cold.
+        '--import',
+        './scripts/test-env.mjs',
         '--test',
         '--experimental-test-coverage',
         '--test-reporter=spec',

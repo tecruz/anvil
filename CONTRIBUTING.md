@@ -38,6 +38,9 @@ are waived, but the checks below still have to pass before anything merges.
    - `macos-latest (Node LTS)`
    - `playbook registry (rot check)`
    - `gh contract (live)`
+
+   The `coverage ratchet (Windows)` job also runs, but it is advisory until it is added to
+   branch protection: a red run is still a failure to fix, not something to merge past.
 2. `npm run check` passes locally (lint, typecheck, test suite, build, docs check, eval gate).
 3. `npm run eval -- --fake-agent` passes and `npm run eval:check` passes.
 4. No high-risk path (`.github/workflows/**`) is changed without flagging it in the PR
