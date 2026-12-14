@@ -101,4 +101,15 @@ describe('ci.yml keeps the required checks honest', () => {
     assert.match(playbooks, /run: npm run build/)
     assert.match(playbooks, /run: node packages\/cli\/dist\/cli\.js playbook check/)
   })
+
+  test('the coverage ratchet runs the gate on the platform whose baseline is committed', () => {
+    // Advisory today (not in branch protection), so nothing else notices if this job stops
+    // running the gate. The Node major is pinned to the one the baseline was measured on.
+    const coverage = job('coverage')
+    assert.match(coverage, /runs-on: windows-latest/)
+    assert.match(coverage, /node-version: '24\.x'/)
+    assert.match(coverage, /run: npm run check:coverage/)
+    assert.doesNotMatch(coverage, /continue-on-error/)
+    assert.doesNotMatch(coverage, /^\s*if:/m, 'the coverage job must not be conditional')
+  })
 })

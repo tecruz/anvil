@@ -6,10 +6,11 @@
 # Linux run says very little about a tool whose hardest requirement is running on someone
 # else's Windows machine.
 #
-# What CI runs is exactly what `npm run check` runs, because the `CI_PARITY` rule exists to
-# catch the case where they diverge: an agent is told "verified" on the strength of a
-# command CI never executes. One command, run in both places, is the only version of that
-# rule that holds.
+# The `check` matrix runs exactly what `npm run check` runs, because the `CI_PARITY` rule
+# exists to catch the case where they diverge: an agent is told "verified" on the strength
+# of a command CI never executes. One command, run in both places, is the only version of
+# that rule that holds. The other jobs add independent checks that are not part of that
+# command: the playbook rot check, the live `gh` contract, and the coverage ratchet.
 #
 # Actions are pinned by commit SHA, with the tag in a comment. A tag can move under you, and
 # a moved tag in a workflow is code you did not review running with this repository's token.
@@ -178,3 +179,44 @@ jobs:
             # so the count is checked rather than assumed: an empty or renamed file must fail.
             echo "$out" | grep -Eq 'pass [1-9][0-9]*' || { echo "::error::$file ran zero tests"; exit 1; }
           done
+
+  # The coverage ratchet (#153). Separate from the matrix because it re-runs the whole suite
+  # to measure line coverage, so folding it into `npm run check` would run everything twice.
+  # It is not part of `npm run check`; that command remains exactly what the matrix runs.
+  #
+  # Windows only, because only win32 has a committed baseline (coverage-baseline.win32.json):
+  # platform-only code executes on one OS and not the others, so a shared baseline would fail
+  # on platform branches rather than regressions. A Linux or macOS run without its baseline
+  # is an explicit measurement, never a silent pass; arming one means measuring there and
+  # committing coverage-baseline.<platform>.json.
+  #
+  # The major is pinned to the one the baseline was measured on (Node 24.13.0): Node's
+  # coverage output is not a stable contract across majors, so an automatic LTS bump would
+  # silently compare different measurements. Moving majors is a deliberate re-arm
+  # (`npm run check:coverage -- --write-baseline`), reviewed like any other file.
+  #
+  # Advisory for now: it is not a required check until it has run once and is added to
+  # branch protection by a maintainer.
+  coverage:
+    name: coverage ratchet (Windows)
+    runs-on: windows-latest
+    # The suite took ~34 minutes on a developer machine; a hung run should not burn six hours.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+          check-latest: true
+          cache: npm
+
+      - name: report toolchain
+        run: |
+          node --version
+          npm --version
+
+      - run: npm ci
+
+      - name: per-package line coverage against the committed win32 baseline
+        run: npm run check:coverage
