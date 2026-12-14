@@ -9,8 +9,8 @@ merge-gate demonstration was recorded on 2026-11-14, and the Phase 1 artifact-re
 demonstration was recorded on 2026-11-17. No Phase 4 criterion remains open.
 Prepared: 2026-10-27, after the corrective hardening in PR #4.
 
-This is the next implementation cycle, not a rewrite of the completed
-[M0–M6 plan](../IMPLEMENTATION_PLAN.md). The goal is to demonstrate that anvil helps
+This was the implementation cycle that followed the completed
+[M0–M6 plan](../IMPLEMENTATION_PLAN.md), not a rewrite of it. The goal is to demonstrate that anvil helps
 agents finish real work, retain trustworthy evidence, and make failures and installation
 predictable. Adding more commands, trackers, or agent integrations is out of scope.
 
