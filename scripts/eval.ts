@@ -934,16 +934,6 @@ async function main(): Promise<void> {
   process.exit(0)
 }
 
-// Only run the harness when this file is executed directly, so `run` and the other
-// helpers can be imported by tests without launching a benchmark.
-const argv1 = process.argv[1]
-if (typeof argv1 === 'string' && import.meta.url === pathToFileURL(argv1).href) {
-  await main().catch((err) => {
-    console.error(err)
-    process.exit(1)
-  })
-}
-
 // ---------------------------------------------------------------------------
 // The run
 // ---------------------------------------------------------------------------
@@ -3597,4 +3587,18 @@ function flagValue(flag: string, args: readonly string[]): string | null {
 function trim(text: string): string {
   const lines = text.split('\n').filter((l) => l.trim() !== '')
   return lines.slice(0, 40).join('\n')
+}
+
+// Only run the harness when this file is executed directly, so `run` and the other
+// helpers can be imported by tests without launching a benchmark.
+//
+// This stays at the end of the module on purpose: `await main()` suspends module
+// evaluation, and anything main() reaches while suspended would read a later
+// declaration in its temporal dead zone.
+const argv1 = process.argv[1]
+if (typeof argv1 === 'string' && import.meta.url === pathToFileURL(argv1).href) {
+  await main().catch((err) => {
+    console.error(err)
+    process.exit(1)
+  })
 }
