@@ -7,7 +7,7 @@ import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import type { EvalSkillSpec } from '../../packages/cli/src/eval-gate.ts'
-import { installScenarioSkill } from '../eval.ts'
+import { captureInstalledSkill, installScenarioSkill } from '../eval.ts'
 
 const source = fileURLToPath(new URL('../../', import.meta.url))
 const cli = join(source, 'packages', 'cli', 'src', 'main.ts')
@@ -48,6 +48,9 @@ describe('installing a scenario skill through the approved apply path', () => {
     const content = readFileSync(installed, 'utf8')
     assert.match(content, /^---\nname: release-notes\n/m)
     assert.match(content, /release-line contract in `README\.md`/)
+    // The installed artifact must be capturable: the harness attributes later reads to
+    // this identity, and a null capture silently turns every run into "unattributable".
+    assert.notEqual(captureInstalledSkill(workdir, skill.name), null)
     assert.equal(
       existsSync(join(workdir, '.anvil-eval-skill-source.md')),
       false,
