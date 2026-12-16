@@ -100,7 +100,10 @@ function verifyInstance(identity: WorktreeInstanceIdentity): boolean {
   const now = captureInstance(identity.path)
   if (now === null) return false
   return (
-    now.path === identity.path && now.dev === identity.dev && now.ino === identity.ino && now.birthtimeNs === identity.birthtimeNs
+    now.path === identity.path &&
+    now.dev === identity.dev &&
+    now.ino === identity.ino &&
+    now.birthtimeNs === identity.birthtimeNs
   )
 }
 
