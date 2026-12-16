@@ -1,0 +1,164 @@
+/**
+ * The dispatch session (ADR-0033 enablement wiring).
+ *
+ * The pieces of Office dispatch that live in the CLI process: the selectable set derived
+ * from the snapshot, the listener wiring, and the queue that hands each created order to
+ * the typed terminal approval one at a time.
+ *
+ * It starts nothing. An order reaches `LAUNCH-APPROVED` and stops there; the supervised
+ * spawn is a later slice. Without an interactive terminal there is no session at all.
+ */
+
+import type { DispatchBinding, OfficeDispatchSelection, OfficeDispatchWiring, OfficeSnapshot } from '@anvil/dashboard'
+import { DispatchTokenAuthority } from '@anvil/dashboard'
+import { approveDispatchOrder, type DispatchApprovalResult } from './dispatch-approval.ts'
+import { buildDispatchSelections, type DispatchSelection, verifyDispatchSelection } from './dispatch-selections.ts'
+import {
+  createOrder,
+  DISPATCH_LIMITS,
+  type DispatchStore,
+  dispatchClaimIdentity,
+  withDispatchLock,
+} from './dispatch-store.ts'
+
+export interface DispatchSessionOptions {
+  store: DispatchStore
+  /** The Office session token, which the cookie carries too. */
+  sessionId: string
+  /** The terminal that started the listener. Dispatch needs it, so a pipe is refused. */
+  input: NodeJS.ReadableStream & { isTTY?: boolean }
+  output: NodeJS.WritableStream
+  /** Injected by tests. */
+  now?: () => Date
+}
+
+export interface DispatchSession {
+  /** The listener wiring, or null when the terminal cannot host dispatch. */
+  wiring: OfficeDispatchWiring | null
+  /** Why there is no wiring, when there is none. */
+  reason: string | null
+  /** Replace the selectable set, as a fresh snapshot does. */
+  update(snapshot: OfficeSnapshot): void
+  /** Wait for the queued approvals to finish. */
+  close(): Promise<void>
+}
+
+/** What the page is allowed to see of a selection: no identity, no path beyond the root. */
+function pageSelection(selection: DispatchSelection): OfficeDispatchSelection {
+  return {
+    id: selection.id,
+    snapshotGeneration: selection.snapshotGeneration,
+    slotId: selection.slotId,
+    repositoryRoot: selection.repositoryRoot,
+    claimKey: selection.claimKey,
+    branch: selection.branch,
+    ticket: selection.ticket,
+  }
+}
+
+/**
+ * Create the session for one Office listener process.
+ *
+ * `wiring` is null on a stream that is not a terminal: ADR-0030 says no interactive TTY
+ * means no dispatch, and a pipe is not a review.
+ */
+export function createDispatchSession(options: DispatchSessionOptions): DispatchSession {
+  if (options.input.isTTY !== true) {
+    return {
+      wiring: null,
+      reason: 'dispatch needs an interactive terminal',
+      update: () => {},
+      close: async () => {},
+    }
+  }
+
+  const authority = new DispatchTokenAuthority({
+    previewTokenMs: DISPATCH_LIMITS.previewTokenMs,
+    writeTokenMs: DISPATCH_LIMITS.writeTokenMs,
+    // An approval may live as long as the pending order it approves.
+    approvalMs: DISPATCH_LIMITS.pendingOrderMs,
+  })
+  let current: { generation: string; selections: Map<string, DispatchSelection> } = {
+    generation: '',
+    selections: new Map(),
+  }
+  let draining: Promise<void> = Promise.resolve()
+  let closed = false
+  const results: DispatchApprovalResult[] = []
+
+  const enqueue = (orderId: string, binding: DispatchBinding): void => {
+    if (closed) return
+    // One at a time, in order: two prompts interleaved on one terminal would be unreadable.
+    draining = draining.then(async () => {
+      const result = await approveDispatchOrder({
+        store: options.store,
+        orderId,
+        authority,
+        binding,
+        input: options.input,
+        output: options.output,
+      })
+      results.push(result)
+    })
+  }
+
+  const wiring: OfficeDispatchWiring = {
+    authority,
+    instructionChars: DISPATCH_LIMITS.instructionChars,
+    instructionBytes: DISPATCH_LIMITS.instructionBytes,
+    bodyBytes: DISPATCH_LIMITS.requestBodyBytes,
+    resolveSelection: (selectionId) => {
+      const selection = current.selections.get(selectionId)
+      if (selection === undefined) return null
+      const verified = verifyDispatchSelection(selection)
+      if (!verified.ok) {
+        // Never retarget: a changed worktree drops the selection entirely.
+        current.selections.delete(selectionId)
+        return null
+      }
+      return pageSelection(selection)
+    },
+    createPendingOrder: async (input) => {
+      const selection = current.selections.get(input.selection.id)
+      if (selection === undefined) {
+        throw new Error('The selection is no longer available.')
+      }
+      const claimIdentity = dispatchClaimIdentity(selection)
+      // The lock is held from revalidation until the order exists, and the same lock is
+      // what a release or removal of this claim must take.
+      return withDispatchLock({ store: options.store, claimIdentity }, async () => {
+        const again = verifyDispatchSelection(selection)
+        if (!again.ok) {
+          current.selections.delete(selection.id)
+          throw new Error(again.reason)
+        }
+        const order = createOrder({
+          store: options.store,
+          target: selection,
+          instruction: input.instruction,
+          ...(options.now === undefined ? {} : { now: options.now() }),
+        })
+        enqueue(order.orderId, {
+          selectionId: selection.id,
+          snapshotGeneration: selection.snapshotGeneration,
+          instructionDigest: input.instructionDigest,
+          sessionId: input.sessionId,
+        })
+        return { orderId: order.orderId }
+      })
+    },
+  }
+
+  return {
+    wiring,
+    reason: null,
+    update(snapshot) {
+      const built = buildDispatchSelections(snapshot)
+      current = { generation: built.generation, selections: new Map(built.selections) }
+    },
+    async close() {
+      closed = true
+      await draining
+    },
+  }
+}

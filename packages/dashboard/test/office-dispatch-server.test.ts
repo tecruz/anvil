@@ -70,7 +70,7 @@ async function withServer<T>(fn: (harness: Harness) => Promise<T>, withDispatch 
     instructionBytes: 4_096,
     bodyBytes: 8 * 1024,
     resolveSelection: (id) => (id === SELECTION.id ? SELECTION : null),
-    createPendingOrder: (input) => {
+    createPendingOrder: async (input) => {
       created.push({ instruction: input.instruction, sessionId: input.sessionId })
       return { orderId: 'a'.repeat(32) }
     },

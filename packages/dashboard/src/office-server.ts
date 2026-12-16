@@ -72,7 +72,7 @@ export interface OfficeDispatchWiring {
     instruction: string
     instructionDigest: string
     sessionId: string
-  }): { orderId: string }
+  }): Promise<{ orderId: string }>
 }
 
 export interface OfficeServerTheme {
@@ -327,7 +327,7 @@ export async function createOfficeServer(options: OfficeServerOptions): Promise<
           sendJson(req, res, 403, { error: 'The write token is missing, expired or already used.' })
           return
         }
-        const created = options.dispatch.createPendingOrder({
+        const created = await options.dispatch.createPendingOrder({
           selection,
           instruction: check.instruction,
           instructionDigest: check.instructionDigest,

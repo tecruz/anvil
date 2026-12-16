@@ -1,0 +1,186 @@
+/**
+ * The dispatch session: selections, order creation under the lock, and the approval queue.
+ *
+ * A real protected store and a real temporary worktree, with an in-memory terminal. No
+ * HTTP server and no process.
+ */
+
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough, Writable } from 'node:stream'
+import { after, before, describe, test } from 'node:test'
+import type { OfficeSnapshot } from '@anvil/dashboard'
+import { buildDispatchSelections } from '../src/office/dispatch-selections.ts'
+import { createDispatchSession } from '../src/office/dispatch-session.ts'
+import {
+  type DispatchStore,
+  dispatchInstructionDigest,
+  prepareDispatchStore,
+  readOrder,
+} from '../src/office/dispatch-store.ts'
+
+const roots: string[] = []
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true })
+})
+
+function temp(prefix: string): string {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
+  roots.push(dir)
+  return dir
+}
+
+let worktree: string
+let store: DispatchStore
+before(() => {
+  worktree = join(temp('anvil-session-worktree-'), 'wt')
+  mkdirSync(worktree)
+  store = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-session-store-') })
+})
+
+function snapshot(): OfficeSnapshot {
+  const at = '2026-12-16T10:00:00.000Z'
+  return {
+    schemaVersion: 1,
+    snapshotAt: at,
+    slots: [
+      {
+        name: 'anvil',
+        status: 'validated',
+        configuredRoot: process.cwd(),
+        canonicalRoot: process.cwd(),
+        reason: null,
+        youthAcademy: false,
+        sources: {
+          doctor: { status: 'ok', data: {}, error: null, argv: [], cwd: '/repo', snapshotAt: at },
+          plan: { status: 'ok', data: {}, error: null, argv: [], cwd: '/repo', snapshotAt: at },
+          crewStatus: {
+            status: 'ok',
+            data: {
+              crew: [
+                {
+                  key: 'gh-42',
+                  branch: 'gh-42-fix',
+                  worktree,
+                  present: true,
+                  worktreeMembership: 'verified',
+                  ticketRef: { provider: 'github', id: '42', key: 'gh-42', repository: 'tecruz/anvil' },
+                },
+              ],
+            },
+            error: null,
+            argv: [],
+            cwd: '/repo',
+            snapshotAt: at,
+          },
+        },
+      },
+    ],
+    themeId: null,
+    notices: [],
+  }
+}
+
+function terminal(isTTY = true): { input: PassThrough & { isTTY?: boolean }; output: Writable; text: () => string } {
+  const input = new PassThrough() as PassThrough & { isTTY?: boolean }
+  input.isTTY = isTTY
+  let written = ''
+  const output = new Writable({
+    write(chunk, _encoding, callback) {
+      written += String(chunk)
+      callback()
+    },
+  })
+  return { input, output, text: () => written }
+}
+
+const INSTRUCTION = 'Fix the failing test.'
+
+describe('the dispatch session', () => {
+  test('without a terminal there is no session at all', async () => {
+    const term = terminal(false)
+    const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })
+    assert.equal(session.wiring, null)
+    assert.equal(session.reason, 'dispatch needs an interactive terminal')
+    await session.close()
+  })
+
+  test('a selection resolves only while its worktree is the same instance', async () => {
+    const term = terminal()
+    const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selections = [...buildDispatchSelections(snapshot()).selections.keys()]
+      const id = selections[0]
+      assert.ok(id !== undefined)
+      const resolved = wiring.resolveSelection(id)
+      assert.equal(resolved?.claimKey, 'gh-42')
+      // The page never sees the instance identity.
+      assert.equal('rootIdentity' in (resolved ?? {}), false)
+      assert.equal(wiring.resolveSelection('sel-unknown'), null)
+    } finally {
+      await session.close()
+    }
+  })
+
+  test('creating an order takes the lock, stores a PENDING order and queues its approval', async () => {
+    const term = terminal()
+    const session = createDispatchSession({
+      store,
+      sessionId: 'session-secret',
+      input: term.input,
+      output: term.output,
+    })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      // The operator types the order id once the prompt is printed. It is not known yet,
+      // so the terminal answers from the store: feed the line after creation.
+      const created = await wiring.createPendingOrder({
+        selection,
+        instruction: INSTRUCTION,
+        instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+        sessionId: 'session-secret',
+      })
+      assert.match(created.orderId, /^[0-9a-f]{32}$/)
+      const read = readOrder(store, created.orderId)
+      assert.equal(read.state === 'present' ? read.order.state : null, 'PENDING')
+
+      // The prompt is pending on the terminal; answer with the order id and let the queue run.
+      term.input.write(`${created.orderId}\n`)
+      await session.close()
+      const after = readOrder(store, created.orderId)
+      assert.equal(after.state === 'present' ? after.order.state : null, 'LAUNCH-APPROVED')
+    } finally {
+      await session.close()
+    }
+  })
+
+  test('a worktree recreated under the same path drops the selection', async () => {
+    const term = terminal()
+    const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const id = [...buildDispatchSelections(snapshot()).selections.keys()][0]
+      assert.ok(id !== undefined)
+      assert.ok(wiring.resolveSelection(id) !== null)
+
+      rmdirSync(worktree)
+      mkdirSync(worktree)
+      assert.equal(wiring.resolveSelection(id), null)
+      // And it stays dropped.
+      assert.equal(wiring.resolveSelection(id), null)
+    } finally {
+      await session.close()
+    }
+  })
+})
