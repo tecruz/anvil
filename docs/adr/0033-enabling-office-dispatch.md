@@ -1,6 +1,6 @@
 # ADR-0033: Enabling Office dispatch
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Extends: [ADR-0030](0030-office-handoff-to-opencode.md), [ADR-0025](0025-local-dashboard.md),
   [ADR-0026](0026-dashboard-gated-actions.md)
