@@ -992,7 +992,7 @@ describe('Office hand-off: static boundaries', () => {
     assert.doesNotMatch(OFFICE_CSS, /\.office-sprite(?![a-z0-9-])/, 'the unused bare sprite class must be gone')
   })
 
-  test('the Office CSP is pinned and the server stays GET/HEAD only', () => {
+  test('the Office CSP is pinned and reads stay GET/HEAD only', () => {
     assert.equal(
       OFFICE_CSP,
       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'",
@@ -1000,8 +1000,10 @@ describe('Office hand-off: static boundaries', () => {
     const source = readFileSync(new URL('../src/office-server.ts', import.meta.url), 'utf8')
     assert.match(source, /req\.method !== 'GET' && req\.method !== 'HEAD'/)
     assert.match(source, /res\.setHeader\('allow', 'GET, HEAD'\)/)
-    assert.doesNotMatch(source, /['"]POST['"]/)
-    assert.doesNotMatch(source, /method\s*===\s*['"]POST['"]/)
+    // POST is the closed dispatch exception (ADR-0033); its exact route set is pinned in
+    // office-questions.test.ts and exercised in office-dispatch-server.test.ts.
+    assert.match(source, /if \(req\.method === 'POST'\) \{/)
+    assert.match(source, /options\.dispatch === undefined \|\| !DISPATCH_ROUTES\.has\(url\.pathname\)/)
   })
 
   test('the single-repo Work view keeps exactly its three actions', () => {

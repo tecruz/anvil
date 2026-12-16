@@ -944,15 +944,26 @@ describe('Office questions: static boundaries', () => {
     }
   })
 
-  test('the Office CSP is pinned and the server keeps a GET/HEAD-only method gate', () => {
+  test('the Office CSP is pinned and POST is a closed dispatch exception', () => {
     assert.equal(
       OFFICE_CSP,
       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'",
     )
     const source = readFileSync(new URL('../src/office-server.ts', import.meta.url), 'utf8')
+    // Reads stay GET/HEAD only.
     assert.match(source, /req\.method !== 'GET' && req\.method !== 'HEAD'/)
     assert.match(source, /res\.setHeader\('allow', 'GET, HEAD'\)/)
-    assert.doesNotMatch(source, /['"]POST['"]/)
-    assert.doesNotMatch(source, /method\s*===\s*['"]POST['"]/)
+    // The one exception ADR-0033 records: POST exists only on the three dispatch routes,
+    // only when dispatch is wired in, and the route set is the whole list.
+    const routes = /const DISPATCH_ROUTES = new Set\(\[([^\]]*)\]\)/.exec(source)
+    assert.ok(routes !== null, 'the dispatch routes must be one named set')
+    assert.deepEqual(
+      [...(routes[1] ?? '').matchAll(/'([^']+)'/g)].map((match) => match[1]),
+      ['/api/dispatch/preview', '/api/dispatch/accept', '/api/dispatch/order'],
+    )
+    assert.match(source, /if \(req\.method === 'POST'\) \{/)
+    assert.match(source, /options\.dispatch === undefined \|\| !DISPATCH_ROUTES\.has\(url\.pathname\)/)
+    // No other method is accepted anywhere.
+    assert.doesNotMatch(source, /method\s*===\s*'(PUT|PATCH|DELETE)'/)
   })
 })

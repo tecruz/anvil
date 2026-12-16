@@ -126,8 +126,20 @@ export {
   officeZoneWidth,
 } from './office-client-model.ts'
 export {
+  checkDispatchPost,
+  type DispatchBinding,
+  type DispatchPostCheck,
+  type DispatchPostRequest,
+  DispatchTokenAuthority,
+  PREVIEW_TOKEN_HEADER,
+  type TokenAuthorityOptions,
+  WRITE_TOKEN_HEADER,
+} from './office-dispatch.ts'
+export {
   createOfficeServer,
   OFFICE_CSP,
+  type OfficeDispatchSelection,
+  type OfficeDispatchWiring,
   type OfficeServerHandle,
   type OfficeServerOptions,
   type OfficeServerTheme,

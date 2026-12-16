@@ -3,14 +3,17 @@
  *
  * It is deliberately separate from the single-repo dashboard listener: the Office page has
  * its own routes, its own CSP (with `img-src 'self'` only for the fixed atlas), its own
- * session cookie and its own cached portfolio snapshot. There is no route that accepts a
- * command, path, theme id, file name or repository from a request, and no POST route at all.
+ * session cookie and its own cached portfolio snapshot. No route accepts a command, path,
+ * theme id, file name or repository from a request. The only POST routes are the three
+ * dispatch routes, present only when dispatch is deliberately wired in, and none of them
+ * can launch anything: the listener never starts a process.
  */
 
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer, type Server } from 'node:http'
 import { OFFICE_CSS, OFFICE_HTML, OFFICE_JS } from './office-assets.ts'
+import { checkDispatchPost, type DispatchTokenAuthority } from './office-dispatch.ts'
 import type { OfficeSnapshot } from './office-snapshot.ts'
 import type { OfficeThemeLabelKey } from './theme.ts'
 
@@ -30,6 +33,48 @@ export const OFFICE_CSP = [
 
 const ROUTES = new Set(['/', '/app.js', '/app.css', '/api/snapshot', '/assets/office.png'])
 
+/** The only POST routes, and only when dispatch is wired in. */
+const DISPATCH_ROUTES = new Set(['/api/dispatch/preview', '/api/dispatch/accept', '/api/dispatch/order'])
+
+/**
+ * What an opaque selection id names.
+ *
+ * Resolved server-side from state the listener already holds, never from the request: the
+ * page sends only the id, and every field here is revalidated by the caller before an
+ * order is created.
+ */
+export interface OfficeDispatchSelection {
+  id: string
+  /** The snapshot generation the selection was made against. */
+  snapshotGeneration: string
+  slotId: string
+  /** Canonical slot root. */
+  repositoryRoot: string
+  claimKey: string
+  branch: string
+  ticket: { provider: string; id: string; key: string } | null
+}
+
+/**
+ * The dispatch wiring, supplied by the CLI only when dispatch was deliberately enabled.
+ *
+ * The listener owns the HTTP checks and the tokens; the CLI owns the store and the
+ * selections, because the dashboard package has no dependency on either.
+ */
+export interface OfficeDispatchWiring {
+  authority: DispatchTokenAuthority
+  instructionChars: number
+  instructionBytes: number
+  bodyBytes: number
+  resolveSelection(selectionId: string): OfficeDispatchSelection | null
+  createPendingOrder(input: {
+    selection: OfficeDispatchSelection
+    instruction: string
+    instructionDigest: string
+    sessionId: string
+  }): { orderId: string }
+}
+
 export interface OfficeServerTheme {
   themeId: string | null
   name: string | null
@@ -45,6 +90,8 @@ export interface OfficeServerOptions {
   port?: number
   /** Injected for deterministic tests and internal callers. */
   token?: string
+  /** Off by default: present only when dispatch was deliberately enabled. */
+  dispatch?: OfficeDispatchWiring
 }
 
 export interface OfficeServerHandle {
@@ -132,6 +179,31 @@ function sameToken(left: string, right: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
+/**
+ * Read a request body up to `limit`.
+ *
+ * An oversize upload is drained and then refused, never stored and never left half-read
+ * on the socket: the refusal is a response the client can read.
+ */
+async function readBoundedBody(
+  req: IncomingMessage,
+  limit: number,
+): Promise<{ ok: true; bytes: Buffer } | { ok: false; status: number; message: string }> {
+  const chunks: Buffer[] = []
+  let total = 0
+  let oversize = false
+  for await (const chunk of req) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string)
+    total += bytes.length
+    if (total > limit) oversize = true
+    else chunks.push(bytes)
+  }
+  if (oversize) {
+    return { ok: false, status: 413, message: `Request body is limited to ${String(limit)} bytes.` }
+  }
+  return { ok: true, bytes: Buffer.concat(chunks) }
+}
+
 export async function createOfficeServer(options: OfficeServerOptions): Promise<OfficeServerHandle> {
   const port = options.port ?? 0
   const token = options.token ?? randomBytes(24).toString('base64url')
@@ -171,8 +243,100 @@ export async function createOfficeServer(options: OfficeServerOptions): Promise<
         return
       }
 
-      // Method errors come before any route or Origin handling: an unsupported method is
-      // refused uniformly, including every POST.
+      // POST exists only for the dispatch routes, and only when dispatch was wired in.
+      // Without it, every POST is refused uniformly, exactly as before.
+      if (req.method === 'POST') {
+        if (options.dispatch === undefined || !DISPATCH_ROUTES.has(url.pathname)) {
+          res.setHeader('allow', 'GET, HEAD')
+          send(req, res, 405, 'Method not allowed\n', 'text/plain; charset=utf-8')
+          return
+        }
+        const body = await readBoundedBody(req, options.dispatch.bodyBytes)
+        if (!body.ok) {
+          sendJson(req, res, body.status, { error: body.message })
+          return
+        }
+        // The strict check: exact loopback Host, Origin exactly http://<Host>, one value
+        // per security header, the session cookie, exact JSON content type, bounded body.
+        const check = checkDispatchPost({
+          port: boundPort,
+          rawHeaders: req.rawHeaders,
+          body: body.bytes,
+          cookieName,
+          sessionToken: token,
+          instructionChars: options.dispatch.instructionChars,
+          instructionBytes: options.dispatch.instructionBytes,
+          bodyBytes: options.dispatch.bodyBytes,
+        })
+        if (!check.ok) {
+          sendJson(req, res, check.status, { error: check.message })
+          return
+        }
+        const selection = options.dispatch.resolveSelection(check.selectionId)
+        if (selection === null) {
+          sendJson(req, res, 404, { error: 'Unknown selection.' })
+          return
+        }
+        const binding = {
+          selectionId: selection.id,
+          snapshotGeneration: selection.snapshotGeneration,
+          instructionDigest: check.instructionDigest,
+          sessionId: check.sessionId,
+        }
+        if (url.pathname === '/api/dispatch/preview') {
+          // Creates nothing: it renders the preview and issues the one-use token.
+          const issued = options.dispatch.authority.issuePreview(binding)
+          sendJson(req, res, 200, {
+            previewToken: issued.token,
+            expiresAt: new Date(issued.expiresAt).toISOString(),
+            preview: {
+              selection: {
+                slotId: selection.slotId,
+                repositoryRoot: selection.repositoryRoot,
+                claimKey: selection.claimKey,
+                branch: selection.branch,
+                ticket: selection.ticket,
+              },
+              instruction: check.instruction,
+              instructionDigest: check.instructionDigest,
+              snapshotGeneration: selection.snapshotGeneration,
+            },
+          })
+          return
+        }
+        if (url.pathname === '/api/dispatch/accept') {
+          if (check.previewToken === null) {
+            sendJson(req, res, 403, { error: 'A preview token is required.' })
+            return
+          }
+          const accepted = options.dispatch.authority.acceptPreview(check.previewToken, binding)
+          if (accepted === null) {
+            sendJson(req, res, 403, {
+              error: 'The preview token is missing, expired or no longer matches this selection.',
+            })
+            return
+          }
+          sendJson(req, res, 200, {
+            writeToken: accepted.token,
+            expiresAt: new Date(accepted.expiresAt).toISOString(),
+          })
+          return
+        }
+        // /api/dispatch/order: the write token authorizes exactly one PENDING order.
+        if (check.writeToken === null || !options.dispatch.authority.consumeWrite(check.writeToken, binding)) {
+          sendJson(req, res, 403, { error: 'The write token is missing, expired or already used.' })
+          return
+        }
+        const created = options.dispatch.createPendingOrder({
+          selection,
+          instruction: check.instruction,
+          instructionDigest: check.instructionDigest,
+          sessionId: check.sessionId,
+        })
+        sendJson(req, res, 201, { orderId: created.orderId, state: 'PENDING' })
+        return
+      }
+
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.setHeader('allow', 'GET, HEAD')
         send(req, res, 405, 'Method not allowed\n', 'text/plain; charset=utf-8')
@@ -239,6 +403,9 @@ export async function createOfficeServer(options: OfficeServerOptions): Promise<
           const value = await snapshot(url.searchParams.get('refresh') === '1')
           sendJson(req, res, 200, {
             ...value,
+            // Whether the page may offer dispatch controls at all. Approval still happens
+            // in the terminal that started the listener, never in the browser.
+            dispatch: { enabled: options.dispatch !== undefined, approval: 'terminal' },
             presentation: {
               themeId,
               name: themeName,
