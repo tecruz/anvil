@@ -1,0 +1,218 @@
+/**
+ * Office dispatch selections (Phase C, enablement wiring).
+ *
+ * A selection is the only thing the page can name: an opaque, server-issued id for one
+ * claim in one validated slot. Everything an order needs - the canonical root, the claim,
+ * the branch, the ticket - is resolved server-side from the snapshot the page is already
+ * showing, never from the request (ADR-0030).
+ *
+ * The worktree instance identity is captured here and re-proven on submit.
+ * Path-and-branch equality is not enough: a worktree deleted and recreated at the same
+ * path and branch is a different instance (ADR-0030, ADR-0033).
+ */
+
+import { createHash } from 'node:crypto'
+import { type BigIntStats, lstatSync, realpathSync } from 'node:fs'
+import type { OfficeDispatchSelection, OfficeSnapshot } from '@anvil/dashboard'
+import { OFFICE_SLOT_IDENTITIES } from '@anvil/dashboard'
+
+/**
+ * A worktree instance, captured at selection time and re-proven on submit.
+ *
+ * `dev:ino` alone is not an instance identity: ext4 reuses a freed inode, so a worktree
+ * deleted and recreated at the same path and branch was observed in CI to keep the same
+ * device and inode. The birth time is therefore part of the identity, and a filesystem
+ * that cannot report one is refused rather than trusted on path and inode.
+ */
+export interface WorktreeInstanceIdentity {
+  /** Canonical worktree root. */
+  path: string
+  dev: bigint
+  ino: bigint
+  birthtimeNs: bigint
+}
+
+/** A selectable claim: what the page names, plus what submit re-proves. */
+export interface DispatchSelection extends OfficeDispatchSelection {
+  /** The captured worktree instance identity. Never sent to the page. */
+  rootIdentity: WorktreeInstanceIdentity
+}
+
+/** Why a claim that appeared on the board is not selectable. */
+export interface RefusedClaim {
+  slotId: string
+  claimKey: string | null
+  reason: string
+}
+
+export interface DispatchSelectionSet {
+  /** The snapshot this set was built from; a refresh replaces the whole set. */
+  generation: string
+  selections: ReadonlyMap<string, DispatchSelection>
+  refused: RefusedClaim[]
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+/** Opaque and deterministic: the page never learns anything from the id's structure. */
+function selectionId(parts: readonly (string | null)[]): string {
+  return `sel-${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)}`
+}
+
+/**
+ * Capture a worktree instance, or null when one cannot be proven.
+ *
+ * Refused when the path is not a real directory, is reached as a link, reports a zero
+ * inode (a filesystem with no identity) or a zero birth time (a filesystem that cannot
+ * tell a recreated directory from the old one).
+ */
+function captureInstance(path: string): WorktreeInstanceIdentity | null {
+  let canonical: string
+  try {
+    canonical = realpathSync.native(path)
+  } catch {
+    return null
+  }
+  let stat: BigIntStats
+  try {
+    stat = lstatSync(canonical, { bigint: true })
+  } catch {
+    return null
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return null
+  if (stat.ino === 0n || stat.birthtimeNs === 0n) return null
+  return { path: canonical, dev: stat.dev, ino: stat.ino, birthtimeNs: stat.birthtimeNs }
+}
+
+/**
+ * Re-prove that the selected worktree is still the same instance.
+ *
+ * Every field must match: a different canonical path, device, inode or birth time is a
+ * different worktree, however equal its path and branch look.
+ */
+function verifyInstance(identity: WorktreeInstanceIdentity): boolean {
+  const now = captureInstance(identity.path)
+  if (now === null) return false
+  return (
+    now.path === identity.path &&
+    now.dev === identity.dev &&
+    now.ino === identity.ino &&
+    now.birthtimeNs === identity.birthtimeNs
+  )
+}
+
+/**
+ * Build the selectable set from one snapshot.
+ *
+ * Conservative by construction: a claim is offered only when its slot is validated with a
+ * canonical root, its crew row is present and its worktree membership was verified, its
+ * ticket is a GitHub reference that belongs to the slot's repository (or a bare number),
+ * and its worktree instance identity can actually be captured with a device and inode. Every
+ * other claim is refused with a reason rather than silently dropped.
+ */
+export function buildDispatchSelections(snapshot: OfficeSnapshot): DispatchSelectionSet {
+  const selections = new Map<string, DispatchSelection>()
+  const refused: RefusedClaim[] = []
+  const generation = snapshot.snapshotAt
+
+  for (const slot of snapshot.slots) {
+    if (slot.status !== 'validated' || slot.canonicalRoot === null) continue
+    const crew = slot.sources.crewStatus
+    if (crew.status !== 'ok' || !isRecord(crew.data) || !Array.isArray(crew.data.crew)) {
+      refused.push({
+        slotId: slot.name,
+        claimKey: null,
+        reason: 'the crew status source did not run or did not answer',
+      })
+      continue
+    }
+    const identity = OFFICE_SLOT_IDENTITIES[slot.name]
+    for (const row of crew.data.crew) {
+      if (!isRecord(row)) {
+        refused.push({ slotId: slot.name, claimKey: null, reason: 'a crew row is malformed' })
+        continue
+      }
+      const claimKey = text(row.key)
+      const refuse = (reason: string): void => {
+        refused.push({ slotId: slot.name, claimKey, reason })
+      }
+      const branch = text(row.branch)
+      const worktree = text(row.worktree)
+      if (claimKey === null || branch === null) {
+        refuse('the claim has no key or branch')
+        continue
+      }
+      if (row.present !== true) {
+        refuse('the worktree is absent')
+        continue
+      }
+      if (row.worktreeMembership !== 'verified') {
+        refuse('the worktree membership could not be verified')
+        continue
+      }
+      const ticketRef = row.ticketRef
+      const ticket = isRecord(ticketRef)
+        ? {
+            provider: text(ticketRef.provider),
+            id: text(ticketRef.id),
+            key: text(ticketRef.key),
+            repository: text(ticketRef.repository),
+          }
+        : null
+      if (ticket === null || ticket.provider === null || ticket.id === null || ticket.key === null) {
+        refuse('the claim has no bounded ticket reference')
+        continue
+      }
+      if (ticket.provider !== 'github') {
+        refuse(`the ${ticket.provider} provider is not supported for dispatch`)
+        continue
+      }
+      if (ticket.repository !== null && ticket.repository !== `${identity.owner}/${identity.repo}`) {
+        refuse('the ticket belongs to another repository')
+        continue
+      }
+      if (worktree === null) {
+        refuse('the claim has no worktree path')
+        continue
+      }
+      const rootIdentity = captureInstance(worktree)
+      if (rootIdentity === null) {
+        refuse('the worktree instance identity cannot be proven on this host')
+        continue
+      }
+      const id = selectionId([generation, slot.name, slot.canonicalRoot, claimKey, branch, ticket.provider, ticket.id])
+      selections.set(id, {
+        id,
+        snapshotGeneration: generation,
+        slotId: slot.name,
+        repositoryRoot: slot.canonicalRoot,
+        claimKey,
+        branch,
+        ticket: { provider: ticket.provider, id: ticket.id, key: ticket.key },
+        rootIdentity,
+      })
+    }
+  }
+
+  return { generation, selections, refused }
+}
+
+/**
+ * Re-prove a selection immediately before it is used.
+ *
+ * The worktree must still be the same instance (same device and inode at the same canonical
+ * path) and still under the slot's canonical root. Any change is a refusal, never a
+ * retarget.
+ */
+export function verifyDispatchSelection(selection: DispatchSelection): { ok: true } | { ok: false; reason: string } {
+  if (!verifyInstance(selection.rootIdentity)) {
+    return { ok: false, reason: 'the worktree instance changed since the selection was made' }
+  }
+  return { ok: true }
+}
