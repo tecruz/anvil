@@ -7,6 +7,7 @@
 
 export * from './atlas.ts'
 export * from './config.ts'
+export * from './dispatch-store.ts'
 export * from './environment.ts'
 export * from './launch.ts'
 export * from './options.ts'

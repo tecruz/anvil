@@ -139,6 +139,8 @@ export {
   inspectSetupApproval,
   inspectSetupApprovalTransition,
   isTrustedRootAlias,
+  type ProtectedStoreIdentity,
+  prepareProtectedStore,
   prepareSetupApprovalStore,
   prepareSetupStore,
   type ReadSetupApprovalGrantResult,
