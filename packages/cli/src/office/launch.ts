@@ -8,11 +8,14 @@
  * This module does not register a command, route or MCP tool of its own.
  */
 
+import { randomBytes } from 'node:crypto'
 import { AnvilError, ErrorCode } from '@anvil/core'
 import type { OfficeSlotName, OfficeSnapshot } from '@anvil/dashboard'
 import { createOfficeServer, type DashboardInvoke, type OfficeServerHandle } from '@anvil/dashboard'
 import { bundledOfficeAtlas } from './atlas.ts'
 import { type OfficeConfig, type OfficeConfigRead, officeConfigHomeFromEnv, readOfficeConfig } from './config.ts'
+import { createDispatchSession, type DispatchSession } from './dispatch-session.ts'
+import { prepareDispatchStore } from './dispatch-store.ts'
 import { createOfficePortfolio, type OfficePortfolioLoad } from './portfolio-snapshot.ts'
 import { loadOfficeTheme, type OfficeThemeSelection } from './theme.ts'
 
@@ -35,6 +38,12 @@ export interface OfficeLaunchOptions {
   /** Test seam; direct callers can avoid installing process-wide signal handlers. */
   installSignalHandlers?: boolean
   now?: () => Date
+  /** Session-only dispatch opt-in (`--dispatch`). Off by default; no config can enable it. */
+  dispatch?: boolean
+  /** Test seam; production uses the process's own terminal. */
+  dispatchInput?: NodeJS.ReadableStream & { isTTY?: boolean }
+  /** Test seam; production writes the approval review to stderr. */
+  dispatchOutput?: NodeJS.WritableStream
 }
 
 export interface OfficeLaunch {
@@ -46,6 +55,8 @@ export interface OfficeLaunch {
   theme: OfficeThemeSelection
   /** The snapshot warmed before the listener started. */
   snapshot: OfficeSnapshot
+  /** Whether dispatch was opted into for this session. */
+  dispatch: boolean
   /** Close the listener (and remove signal handlers). Safe to call more than once. */
   close(): Promise<void>
   /** Resolves when the listener closes; the value is the process exit status to return. */
@@ -113,10 +124,40 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
   const startup = await portfolio.load()
   let warmed: OfficePortfolioLoad | null = startup
 
+  // One session token for the listener and the dispatch session: the cookie carries it,
+  // and a dispatch order must come from the same process session.
+  const token = randomBytes(24).toString('base64url')
+
+  // ADR-0030/ADR-0033: dispatch is a session-only opt-in, needs an interactive terminal for
+  // the typed approval, and is never enabled by office.json or a repository value.
+  let dispatchSession: DispatchSession | null = null
+  if (options.dispatch === true) {
+    const roots = Object.values(effectiveConfig.slots).filter((root): root is string => typeof root === 'string')
+    const store = prepareDispatchStore(roots.length === 0 ? [process.cwd()] : roots, options.env)
+    dispatchSession = createDispatchSession({
+      store,
+      sessionId: token,
+      input: options.dispatchInput ?? (process.stdin as NodeJS.ReadableStream & { isTTY?: boolean }),
+      output: options.dispatchOutput ?? process.stderr,
+      ...(options.now === undefined ? {} : { now: options.now }),
+    })
+    if (dispatchSession.wiring === null) {
+      throw new AnvilError(ErrorCode.Usage, `--dispatch is unavailable: ${dispatchSession.reason}`, {
+        hint: 'Dispatch needs an interactive terminal that can show the typed approval.',
+      })
+    }
+    // The startup snapshot was loaded before the session existed; offer its claims too.
+    dispatchSession.update(startup.snapshot)
+  }
+
   let server: OfficeServerHandle
   try {
     server = await createOfficeServer({
       port: options.port ?? 0,
+      token,
+      ...(dispatchSession?.wiring === null || dispatchSession?.wiring === undefined
+        ? {}
+        : { dispatch: dispatchSession.wiring }),
       theme: {
         themeId: theme.themeId,
         name: theme.name,
@@ -125,12 +166,18 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
         notices: theme.notices,
       },
       loadSnapshot: async () => {
+        let value: OfficeSnapshot
         if (warmed !== null) {
           const first = warmed
           warmed = null
-          return first.snapshot
+          value = first.snapshot
+        } else {
+          value = (await portfolio.load()).snapshot
         }
-        return (await portfolio.load()).snapshot
+        // A fresh snapshot is a fresh selection generation: old selection ids stop
+        // resolving, which is the "fresh selection" rule for a changed target.
+        dispatchSession?.update(value)
+        return value
       },
     })
   } catch (error) {
@@ -152,7 +199,11 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
   async function shutdown(code: number): Promise<void> {
     if (closedCode === null) closedCode = code
     try {
-      closing ??= server.close().finally(removeSignalHandlers)
+      closing ??= (async () => {
+        // The approval queue reads the terminal; stop it before the listener goes away.
+        await dispatchSession?.close()
+        await server.close()
+      })().finally(removeSignalHandlers)
       await closing
     } catch {
       // A close failure cannot leave this process serving: the signal handler still
@@ -184,6 +235,7 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
     configNotices: [...effectiveRead.notices],
     theme,
     snapshot: startup.snapshot,
+    dispatch: dispatchSession !== null,
     close: () => shutdown(0),
     wait: () => waitPromise,
   }

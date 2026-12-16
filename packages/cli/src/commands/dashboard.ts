@@ -152,6 +152,9 @@ export const dashboardCommand: Command = {
     '--office            start the portfolio Office board instead of the single-repo view',
     '--office-slot <slot>=<root>  set one fixed slot root; repeat once per slot',
     '--theme <id>        local theme id from ANVIL_CONFIG_HOME/themes/<id>',
+    '--dispatch          opt in, for this session only, to dispatch orders: an order',
+    '                    needs a typed approval in this terminal and nothing launches',
+    '                    yet. Off by default; no config file can enable it.',
   ].join('\n'),
   flags: {
     json: { type: 'boolean', short: 'j' },
@@ -162,6 +165,7 @@ export const dashboardCommand: Command = {
     office: { type: 'boolean' },
     'office-slot': { type: 'string', multiple: true },
     theme: { type: 'string' },
+    dispatch: { type: 'boolean' },
   },
 
   async run(ctx, rawArgs) {
@@ -170,6 +174,7 @@ export const dashboardCommand: Command = {
     const office = args.values.office === true
     const hasOfficeSlot = args.values['office-slot'] !== undefined
     const hasTheme = args.values.theme !== undefined
+    const hasDispatch = args.values.dispatch === true
 
     // ADR-0032: resolve the view before anything else, from the one read main.ts already
     // did when it was available. Only a loaded office.json selects the Office; a rejected
@@ -184,13 +189,13 @@ export const dashboardCommand: Command = {
     })
 
     if (view === 'single') {
-      if (hasOfficeSlot || hasTheme) {
-        throw new AnvilError(ErrorCode.Usage, '--office-slot and --theme require --office', {
+      if (hasOfficeSlot || hasTheme || hasDispatch) {
+        throw new AnvilError(ErrorCode.Usage, '--office-slot, --theme and --dispatch require --office', {
           hint:
             args.values.single === true
               ? 'Drop --single, or drop the Office-only flags for the single-repo view.'
               : args.values.repo !== undefined
-                ? 'Drop the Office-only flags. --office-slot and --theme belong to an Office launch, and --office cannot be combined with --repo.'
+                ? 'Drop the Office-only flags. --office-slot, --theme and --dispatch belong to an Office launch, and --office cannot be combined with --repo.'
                 : 'Pass --office, or set "defaultView": "office" in office.json and run a bare `anvil dashboard`.',
         })
       }
@@ -217,6 +222,7 @@ export const dashboardCommand: Command = {
     const launched = await startOffice({
       slots: officeOptions.slots,
       themeId: officeOptions.themeId,
+      dispatch: officeOptions.dispatch,
       port,
       readConfig: () => read,
     })
