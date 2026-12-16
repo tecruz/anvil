@@ -1185,6 +1185,12 @@ export async function withRepoLock<T>(options: RepoLockOptions, fn: () => Promis
   return withDirectoryLock(lockPath, { root: commonDir, timeoutMs, pollMs, name: options.name }, fn)
 }
 
+/**
+ * The bakery directory lock, for callers that coordinate around a directory of their own
+ * (the Office order store) rather than a repository.
+ */
+export { withDirectoryLock } from './lock.ts'
+
 /** Serialize `git fetch` across processes. */
 export async function withFetchLock<T>(options: LockOptions, fn: () => Promise<T>): Promise<T> {
   return withRepoLock({ ...options, name: 'fetch' }, fn)

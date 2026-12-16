@@ -208,7 +208,7 @@ export { approvalStoreDir } from './setup-store.ts'
  * without issuing a grant.
  */
 export function prepareSetupApprovalStore(env: NodeJS.ProcessEnv = process.env): string {
-  return ensureStoreRoot(env)
+  return ensureStoreRootAt(approvalStoreDir(env), APPROVAL_STORE_IDENTITY)
 }
 
 /** The ordered operations, canonicalized, so a precondition change invalidates a grant. */
@@ -889,6 +889,23 @@ function isInsideOrEqual(root: string, target: string): boolean {
 }
 
 /**
+ * How a protected store names itself in messages, and the process-level env var that
+ * overrides its location. Never a value a config file can set.
+ */
+export interface ProtectedStoreIdentity {
+  /** The name in a message, e.g. "approval store". */
+  label: string
+  /** The override read from the environment. */
+  envVar: string
+}
+
+/** The setup-approval store's identity. */
+export const APPROVAL_STORE_IDENTITY: ProtectedStoreIdentity = {
+  label: 'approval store',
+  envVar: 'ANVIL_APPROVAL_HOME',
+}
+
+/**
  * Refuse to keep authority for a repository inside that repository, before anything is
  * created.
  *
@@ -897,10 +914,14 @@ function isInsideOrEqual(root: string, target: string): boolean {
  * checkout has been removed. Containment is still decided physically, so a store reached
  * through a link inside the repository is still refused.
  */
-function assertStoreOutsideRepository(storeDir: string, repositoryRoot: string): void {
+function assertStoreOutsideRepository(
+  storeDir: string,
+  repositoryRoot: string,
+  identity: ProtectedStoreIdentity,
+): void {
   if (isInsideOrEqual(resolveThroughExisting(repositoryRoot), resolveThroughExisting(storeDir))) {
-    throw new AnvilError(ErrorCode.PreflightFailed, 'The approval store must live outside the repository it approves', {
-      hint: 'Set ANVIL_APPROVAL_HOME to a directory outside the repository, or use the default under your home.',
+    throw new AnvilError(ErrorCode.PreflightFailed, `The ${identity.label} must live outside the repository`, {
+      hint: `Set ${identity.envVar} to a directory outside the repository, or use the default under your home.`,
     })
   }
 }
@@ -926,7 +947,7 @@ function locateStore(env: NodeJS.ProcessEnv | undefined): LocatedStore {
  * Create every missing component of `dir`, returning the directories this call created, deepest
  * last. A component that already exists is left alone and not reported.
  */
-function createMissingDirectories(dir: string): string[] {
+function createMissingDirectories(dir: string, identity: ProtectedStoreIdentity): string[] {
   const root = parse(dir).root
   const created: string[] = []
   let current = root
@@ -939,8 +960,8 @@ function createMissingDirectories(dir: string): string[] {
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') {
         removeCreatedDirectories(created)
-        throw new AnvilError(ErrorCode.PreflightFailed, `Cannot create the approval store at ${dir}`, {
-          hint: 'Set ANVIL_APPROVAL_HOME to a writable directory outside the repository, or use the default under your home.',
+        throw new AnvilError(ErrorCode.PreflightFailed, `Cannot create the ${identity.label} at ${dir}`, {
+          hint: `Set ${identity.envVar} to a writable directory outside the repository, or use the default under your home.`,
           cause,
         })
       }
@@ -970,37 +991,43 @@ function removeCreatedDirectories(created: string[]): void {
  * the access control list of a directory anvil did not create is not authority. On Windows,
  * replacing the inherited entries of a store anvil did create is what makes it private.
  */
-function ensureStoreRoot(env: NodeJS.ProcessEnv | undefined): string {
-  const dir = approvalStoreDir(env)
+/**
+ * Prepare any protected store root at `dir` and return it.
+ *
+ * The setup-approval store and the Office order store share this: owner-only, no links,
+ * outside every checkout, and refused rather than repaired when already unsafe. The
+ * identity names the store in messages and its process-level override.
+ */
+function ensureStoreRootAt(dir: string, identity: ProtectedStoreIdentity): string {
   const link = ancestorLinkProblem(dir)
   if (link !== null) {
-    throw new AnvilError(ErrorCode.PreflightFailed, `Refusing the approval store at ${dir}: ${link}`, {
-      hint: 'The approval store must be reached without passing through a link or junction.',
+    throw new AnvilError(ErrorCode.PreflightFailed, `Refusing the ${identity.label} at ${dir}: ${link}`, {
+      hint: `The ${identity.label} must be reached without passing through a link or junction.`,
     })
   }
 
-  const created = createMissingDirectories(dir)
+  const created = createMissingDirectories(dir, identity)
   try {
     // Reject a store that is not a real directory before touching its access control list: a
     // refused store must never be modified.
     const structure = structureProblem(dir, 'directory')
     if (structure !== null) {
-      throw new AnvilError(ErrorCode.PreflightFailed, `Refusing the approval store at ${dir}: ${structure}`, {
-        hint: 'The approval store must be a real directory, not a link or a file.',
+      throw new AnvilError(ErrorCode.PreflightFailed, `Refusing the ${identity.label} at ${dir}: ${structure}`, {
+        hint: `The ${identity.label} must be a real directory, not a link or a file.`,
       })
     }
     if (created.includes(dir)) {
       const hardening = process.platform === 'win32' ? hardenWindowsStore(dir) : null
       if (hardening !== null) {
-        throw new AnvilError(ErrorCode.PreflightFailed, `Refusing the approval store at ${dir}: ${hardening}`, {
-          hint: 'The approval store must be a private directory for your user. Choose a location you own.',
+        throw new AnvilError(ErrorCode.PreflightFailed, `Refusing the ${identity.label} at ${dir}: ${hardening}`, {
+          hint: `The ${identity.label} must be a private directory for your user. Choose a location you own.`,
         })
       }
     }
     const problem = protectionProblem(dir, 'directory')
     if (problem !== null) {
-      throw new AnvilError(ErrorCode.PreflightFailed, `Refusing the approval store at ${dir}: ${problem}`, {
-        hint: 'The approval store must be a real directory owned by your user, not writable by group or other.',
+      throw new AnvilError(ErrorCode.PreflightFailed, `Refusing the ${identity.label} at ${dir}: ${problem}`, {
+        hint: `The ${identity.label} must be a real directory owned by your user, not writable by group or other.`,
       })
     }
     return dir
@@ -1018,8 +1045,19 @@ function ensureStoreRoot(env: NodeJS.ProcessEnv | undefined): string {
  * this root and inherit the same ownership, ACL and link checks.
  */
 export function prepareSetupStore(repositoryRoot: string, env: NodeJS.ProcessEnv = process.env): string {
-  assertStoreOutsideRepository(approvalStoreDir(env), repositoryRoot)
-  return ensureStoreRoot(env)
+  return prepareProtectedStore(approvalStoreDir(env), repositoryRoot, APPROVAL_STORE_IDENTITY)
+}
+
+/**
+ * Prepare any protected store for a repository and return its root.
+ *
+ * Containment is checked before anything is created, so a store inside the repository it
+ * would serve leaves nothing behind. The order store of Office dispatch uses this with its
+ * own identity; the protections are the setup-approval store's, unchanged.
+ */
+export function prepareProtectedStore(dir: string, repositoryRoot: string, identity: ProtectedStoreIdentity): string {
+  assertStoreOutsideRepository(dir, repositoryRoot, identity)
+  return ensureStoreRootAt(dir, identity)
 }
 
 /**
@@ -1203,7 +1241,7 @@ export function readSetupApprovalGrant(
   // A store the approved repository could itself write is not authority; refuse it rather
   // than read a grant a repository may have planted.
   try {
-    assertStoreOutsideRepository(located.dir, grant.repository.root)
+    assertStoreOutsideRepository(located.dir, grant.repository.root, APPROVAL_STORE_IDENTITY)
   } catch {
     return { ok: false, status: 'unknown', reason: 'The approval store is inside the repository it approves.' }
   }
@@ -1218,8 +1256,8 @@ export function saveSetupApprovalGrant(
   assertGrantId(grant.id)
   // Containment is checked before anything is created, so a rejected store cannot leave a
   // directory behind inside the repository.
-  assertStoreOutsideRepository(approvalStoreDir(options.env), grant.repository.root)
-  const storeDir = ensureStoreRoot(options.env)
+  assertStoreOutsideRepository(approvalStoreDir(options.env), grant.repository.root, APPROVAL_STORE_IDENTITY)
+  const storeDir = ensureStoreRootAt(approvalStoreDir(options.env), APPROVAL_STORE_IDENTITY)
   const dir = join(storeDir, grant.id)
   try {
     mkdirSync(dir, { mode: PRIVATE_DIRECTORY_MODE })
