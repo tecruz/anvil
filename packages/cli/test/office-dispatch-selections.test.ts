@@ -91,8 +91,9 @@ describe('dispatch selections', () => {
     assert.equal(selection.branch, 'gh-42-fix')
     assert.deepEqual(selection.ticket, { provider: 'github', id: '42', key: 'gh-42' })
     assert.equal(selection.snapshotGeneration, '2026-12-16T10:00:00.000Z')
-    assert.notEqual(selection.rootIdentity.dev, null)
-    assert.notEqual(selection.rootIdentity.ino, null)
+    assert.ok(selection.rootIdentity.dev > 0n)
+    assert.ok(selection.rootIdentity.ino > 0n)
+    assert.ok(selection.rootIdentity.birthtimeNs > 0n, 'the birth time is part of the identity')
   })
 
   test('the id is stable for one snapshot and changes with the generation or the claim', {
@@ -129,7 +130,7 @@ describe('dispatch selections', () => {
     assert.ok(reasons.some((reason) => /another repository/.test(reason)))
     assert.ok(reasons.some((reason) => /jira provider is not supported/.test(reason)))
     assert.ok(reasons.some((reason) => /no bounded ticket reference/.test(reason)))
-    assert.ok(reasons.some((reason) => /identity cannot be captured/.test(reason)))
+    assert.ok(reasons.some((reason) => /identity cannot be proven/.test(reason)))
     assert.ok(reasons.some((reason) => /malformed/.test(reason)))
   })
 

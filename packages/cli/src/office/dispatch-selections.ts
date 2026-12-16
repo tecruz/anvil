@@ -6,24 +6,36 @@
  * the branch, the ticket - is resolved server-side from the snapshot the page is already
  * showing, never from the request (ADR-0030).
  *
- * The worktree instance identity (`dev:ino`) is captured here and re-proven on submit.
+ * The worktree instance identity is captured here and re-proven on submit.
  * Path-and-branch equality is not enough: a worktree deleted and recreated at the same
  * path and branch is a different instance (ADR-0030, ADR-0033).
  */
 
 import { createHash } from 'node:crypto'
+import { type BigIntStats, lstatSync, realpathSync } from 'node:fs'
 import type { OfficeDispatchSelection, OfficeSnapshot } from '@anvil/dashboard'
 import { OFFICE_SLOT_IDENTITIES } from '@anvil/dashboard'
-import {
-  type ClaimWorktreeRootIdentity,
-  captureClaimWorktreeRootIdentity,
-  verifyClaimWorktreeRootIdentity,
-} from '@anvil/worktrees'
+
+/**
+ * A worktree instance, captured at selection time and re-proven on submit.
+ *
+ * `dev:ino` alone is not an instance identity: ext4 reuses a freed inode, so a worktree
+ * deleted and recreated at the same path and branch was observed in CI to keep the same
+ * device and inode. The birth time is therefore part of the identity, and a filesystem
+ * that cannot report one is refused rather than trusted on path and inode.
+ */
+export interface WorktreeInstanceIdentity {
+  /** Canonical worktree root. */
+  path: string
+  dev: bigint
+  ino: bigint
+  birthtimeNs: bigint
+}
 
 /** A selectable claim: what the page names, plus what submit re-proves. */
 export interface DispatchSelection extends OfficeDispatchSelection {
   /** The captured worktree instance identity. Never sent to the page. */
-  rootIdentity: ClaimWorktreeRootIdentity
+  rootIdentity: WorktreeInstanceIdentity
 }
 
 /** Why a claim that appeared on the board is not selectable. */
@@ -51,6 +63,45 @@ function text(value: unknown): string | null {
 /** Opaque and deterministic: the page never learns anything from the id's structure. */
 function selectionId(parts: readonly (string | null)[]): string {
   return `sel-${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)}`
+}
+
+/**
+ * Capture a worktree instance, or null when one cannot be proven.
+ *
+ * Refused when the path is not a real directory, is reached as a link, reports a zero
+ * inode (a filesystem with no identity) or a zero birth time (a filesystem that cannot
+ * tell a recreated directory from the old one).
+ */
+function captureInstance(path: string): WorktreeInstanceIdentity | null {
+  let canonical: string
+  try {
+    canonical = realpathSync.native(path)
+  } catch {
+    return null
+  }
+  let stat: BigIntStats
+  try {
+    stat = lstatSync(canonical, { bigint: true })
+  } catch {
+    return null
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return null
+  if (stat.ino === 0n || stat.birthtimeNs === 0n) return null
+  return { path: canonical, dev: stat.dev, ino: stat.ino, birthtimeNs: stat.birthtimeNs }
+}
+
+/**
+ * Re-prove that the selected worktree is still the same instance.
+ *
+ * Every field must match: a different canonical path, device, inode or birth time is a
+ * different worktree, however equal its path and branch look.
+ */
+function verifyInstance(identity: WorktreeInstanceIdentity): boolean {
+  const now = captureInstance(identity.path)
+  if (now === null) return false
+  return (
+    now.path === identity.path && now.dev === identity.dev && now.ino === identity.ino && now.birthtimeNs === identity.birthtimeNs
+  )
 }
 
 /**
@@ -127,9 +178,9 @@ export function buildDispatchSelections(snapshot: OfficeSnapshot): DispatchSelec
         refuse('the claim has no worktree path')
         continue
       }
-      const rootIdentity = captureClaimWorktreeRootIdentity(worktree)
-      if (rootIdentity === null || rootIdentity.dev === null || rootIdentity.ino === null) {
-        refuse('the worktree instance identity cannot be captured on this host')
+      const rootIdentity = captureInstance(worktree)
+      if (rootIdentity === null) {
+        refuse('the worktree instance identity cannot be proven on this host')
         continue
       }
       const id = selectionId([generation, slot.name, slot.canonicalRoot, claimKey, branch, ticket.provider, ticket.id])
@@ -157,7 +208,7 @@ export function buildDispatchSelections(snapshot: OfficeSnapshot): DispatchSelec
  * retarget.
  */
 export function verifyDispatchSelection(selection: DispatchSelection): { ok: true } | { ok: false; reason: string } {
-  if (!verifyClaimWorktreeRootIdentity(selection.rootIdentity)) {
+  if (!verifyInstance(selection.rootIdentity)) {
     return { ok: false, reason: 'the worktree instance changed since the selection was made' }
   }
   return { ok: true }
