@@ -29,6 +29,7 @@ export const HTML = `<!doctype html>
   <button class="tab" id="tab-work" role="tab" aria-controls="work" aria-selected="false" tabindex="-1" data-view="work" type="button">Work</button>
 </nav>
 <main>
+  <p id="load-status" class="muted" role="status"></p>
   <p id="notes" class="notes"></p>
   <p id="refresh-error" class="error" hidden></p>
   <div id="snapshot-error" hidden></div>
@@ -454,7 +455,11 @@ function renderBrief(parent, brief) {
   card.appendChild(make('h2', '', 'Task brief'));
   card.appendChild(make('div', 'muted', 'From the snapshot at ' + brief.generatedAt + '. Nothing was run, written or sent to a tracker.'));
   card.appendChild(make('strong', '', brief.title));
-  if (brief.objective) card.appendChild(make('div', 'objective', brief.objective));
+  // A title is a truncation of the pasted task, so the objective often repeats it. Show the
+  // full text once: the objective only when it adds something the title does not already say.
+  if (brief.objective && brief.objective !== brief.title && !String(brief.objective).startsWith(String(brief.title))) {
+    card.appendChild(make('div', 'objective', brief.objective));
+  }
 
   card.appendChild(make('h3', '', 'Start here'));
   const start = Array.isArray(brief.startHere) ? brief.startHere : [];
@@ -524,10 +529,24 @@ function renderBrief(parent, brief) {
   if (references.length === 0) {
     card.appendChild(make('div', 'muted', 'No workflow command lines were found to cite. This is unknown CI coverage, not a pass.'));
   } else {
+    // Grouped by file and collapsed: this repository alone yields 41 citations, which used to
+    // push the task map four screens down. Every citation stays in the DOM, reachable with
+    // the keyboard through each summary, and the exact file:line text is unchanged.
+    const byFile = new Map();
     for (const reference of references) {
-      const row = make('div', 'check');
-      row.appendChild(make('code', 'path', reference.file + ':' + reference.line));
-      card.appendChild(row);
+      const file = String(reference.file || 'unknown');
+      if (!byFile.has(file)) byFile.set(file, []);
+      byFile.get(file).push(reference);
+    }
+    for (const [file, entries] of byFile) {
+      const disclosure = make('details');
+      disclosure.appendChild(make('summary', '', file + ' — ' + entries.length + ' citation' + (entries.length === 1 ? '' : 's')));
+      for (const reference of entries) {
+        const row = make('div', 'check');
+        row.appendChild(make('code', 'path', reference.file + ':' + reference.line));
+        disclosure.appendChild(row);
+      }
+      card.appendChild(disclosure);
     }
     card.appendChild(make('div', 'muted', 'Read-only citations. Open the cited lines to see what CI runs; this page does not run them, resolve their directories, or claim they are exhaustive.'));
   }
@@ -639,8 +658,11 @@ function renderTaskMap(target, brief, restoreSearchFocus) {
   for (const mode of ['map', 'list']) {
     const button = make('button', '', mode === 'map' ? 'Map' : 'List');
     button.type = 'button';
+    button.dataset.focus = 'mode:' + mode;
+    button.setAttribute('aria-pressed', state.mapView === mode ? 'true' : 'false');
     button.addEventListener('click', function () {
       state.mapView = mode;
+      state.mapFocus = 'mode:' + mode;
       renderTaskMap(target, brief);
     });
     controls.appendChild(button);
@@ -672,18 +694,42 @@ function renderTaskMap(target, brief, restoreSearchFocus) {
   } else if (state.mapView === 'list') {
     const table = make('table');
     const head = make('tr');
-    for (const label of ['node', 'kind', 'why', 'evidence']) head.appendChild(make('th', '', label));
+    for (const label of ['node', 'kind', 'why', 'evidence', '']) head.appendChild(make('th', '', label));
     table.appendChild(head);
     for (const node of nodes) {
       const row = make('tr');
       for (const value of [node.label, node.kind, node.reason, node.evidence || 'unknown']) {
         row.appendChild(make('td', '', value));
       }
+      const cell = make('td');
+      cell.appendChild(selectionButton(node.id, state.mapSelection === node.id, target, brief));
+      row.appendChild(cell);
       table.appendChild(row);
     }
     // Node labels and evidence are unbroken paths (measured: a 1160px-wide table against
     // a 390px viewport), so the list view gets the same scroll region as the claims table.
     card.appendChild(tableScroller(table, 'Task map table'));
+
+    // The map's edges used to exist only as mouse-only rows in the map view, so the list
+    // view -- documented as the keyboard-friendly alternative -- had no way to read one.
+    if (edges.length > 0) {
+      const edgeTable = make('table');
+      const edgeHead = make('tr');
+      for (const label of ['from', 'to', 'why', 'evidence', '']) edgeHead.appendChild(make('th', '', label));
+      edgeTable.appendChild(edgeHead);
+      for (const edge of edges) {
+        const row = make('tr');
+        for (const value of [edge.from, edge.to, edge.label, edge.evidence || 'unknown']) {
+          row.appendChild(make('td', '', value));
+        }
+        const cell = make('td');
+        const key = edgeSelectionKey(edge);
+        cell.appendChild(selectionButton(key, state.mapSelection === key, target, brief));
+        row.appendChild(cell);
+        edgeTable.appendChild(row);
+      }
+      card.appendChild(tableScroller(edgeTable, 'Task map edges table'));
+    }
   } else {
     const grid = make('div', 'mapgrid');
     for (const kind of ['file', 'module', 'check', 'unknown']) {
@@ -692,8 +738,11 @@ function renderTaskMap(target, brief, restoreSearchFocus) {
       for (const node of nodes.filter(function (n) { return n.kind === kind; })) {
         const button = make('button', 'mapnode' + (node.kind === 'unknown' ? ' unknown' : '') + (state.mapSelection === node.id ? ' selected' : ''), node.label);
         button.type = 'button';
+        button.dataset.focus = 'node:' + node.id;
+        button.setAttribute('aria-pressed', state.mapSelection === node.id ? 'true' : 'false');
         button.addEventListener('click', function () {
           state.mapSelection = node.id;
+          state.mapFocus = 'node:' + node.id;
           renderTaskMap(target, brief);
         });
         column.appendChild(button);
@@ -703,9 +752,15 @@ function renderTaskMap(target, brief, restoreSearchFocus) {
     card.appendChild(grid);
     const edgeList = make('div');
     for (const edge of edges) {
-      const row = make('div', 'mapedge', edge.from + '  →  ' + edge.to + '  (' + edge.label + ')');
+      // A real button, so Enter and Space work without a key handler of our own.
+      const key = edgeSelectionKey(edge);
+      const row = make('button', 'mapedge', edge.from + '  →  ' + edge.to + '  (' + edge.label + ')');
+      row.type = 'button';
+      row.dataset.focus = key;
+      row.setAttribute('aria-pressed', state.mapSelection === key ? 'true' : 'false');
       row.addEventListener('click', function () {
-        state.mapSelection = edgeSelectionKey(edge);
+        state.mapSelection = key;
+        state.mapFocus = key;
         renderTaskMap(target, brief);
       });
       edgeList.appendChild(row);
@@ -714,6 +769,8 @@ function renderTaskMap(target, brief, restoreSearchFocus) {
   }
 
   const detail = make('div', 'muted');
+  // The selection's evidence is announced, not only repainted.
+  detail.setAttribute('role', 'status');
   const selectedNode = nodes.find(function (node) { return node.id === state.mapSelection; });
   const selectedEdge =
     typeof state.mapSelection === 'string' && state.mapSelection.startsWith('edge:')
@@ -731,10 +788,37 @@ function renderTaskMap(target, brief, restoreSearchFocus) {
     card.appendChild(make('div', 'muted', 'Dashed nodes are unknown, not "no dependency". The profile did not analyse them.'));
   }
   target.appendChild(card);
+  // The card above was rebuilt, so the control that was activated no longer exists.
+  // Re-focus its replacement by the stable key it was given, rather than dropping focus
+  // to <body>. The search box keeps its own behaviour below.
+  if (state.mapFocus) {
+    const wanted = state.mapFocus;
+    state.mapFocus = null;
+    for (const button of target.querySelectorAll('button')) {
+      if (button.dataset && button.dataset.focus === wanted) {
+        button.focus();
+        break;
+      }
+    }
+  }
   if (restoreSearchFocus && typeof search.focus === 'function') {
     search.focus();
     if (typeof search.setSelectionRange === 'function') search.setSelectionRange(search.value.length, search.value.length);
   }
+}
+
+/** One "Select" control for a list row; it carries the same key the map view focuses. */
+function selectionButton(key, selected, target, brief) {
+  const button = make('button', '', 'Select');
+  button.type = 'button';
+  button.dataset.focus = key;
+  button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+  button.addEventListener('click', function () {
+    state.mapSelection = key;
+    state.mapFocus = key;
+    renderTaskMap(target, brief);
+  });
+  return button;
 }
 
 /** A derived fix reads as "action -- why"; the action is the useful heading for a task. */
@@ -756,7 +840,14 @@ function renderSuggestions(parent, snap) {
   const all = plan.data && Array.isArray(plan.data.suggestions) ? plan.data.suggestions : [];
   const suggestions = all.filter((entry) => entry && entry.tier === 'derived' && entry.external !== true).slice(0, 8);
   if (suggestions.length === 0) {
-    parent.appendChild(make('div', 'muted', 'No repository suggestion is open. Paste a task above instead.'));
+    // Say which filter emptied the list: plan can return suggestions that are all references
+    // (official/community/risk) or external reading, and "No repository suggestion" then
+    // contradicted the Repository tab, which lists exactly those.
+    const message = all.length === 0
+      ? 'anvil plan returned no suggestion. Paste a task above instead.'
+      : 'anvil plan returned ' + all.length + ' suggestion' + (all.length === 1 ? '' : 's') +
+        ', but none is a derived repository fix to build a task brief from. The Repository tab lists all of them.';
+    parent.appendChild(make('div', 'muted', message));
     return;
   }
   for (const suggestion of suggestions) {
@@ -808,12 +899,16 @@ function renderActions(parent) {
   card.appendChild(make('div', 'muted', 'Optional. Each action re-runs the same CLI command and approval checks; confirm before it starts. Ship verifies with --probe.'));
 
   const claimRow = make('div');
+  const ticketLabel = make('label', 'muted', 'Ticket reference');
+  ticketLabel.htmlFor = 'claim-ticket';
   const ticket = make('input');
+  ticket.id = 'claim-ticket';
   ticket.type = 'text';
   ticket.placeholder = 'ticket reference';
   // Match the server's MAX_TICKET_URL_LENGTH (500): a 200-char cap silently cut nested issue
   // URLs such as https://gitlab.example.com/group/project/-/issues/123, dropping the ref.
   ticket.maxLength = 500;
+  claimRow.appendChild(ticketLabel);
   claimRow.appendChild(ticket);
   const claimButton = make('button', '', 'Claim');
   claimButton.type = 'button';
@@ -831,12 +926,16 @@ function renderActions(parent) {
   if (keys.length === 0) {
     shipRow.appendChild(make('span', 'muted', 'No claim to ship yet.'));
   } else {
+    const selectLabel = make('label', 'muted', 'Claim to ship');
+    selectLabel.htmlFor = 'ship-claim';
     const select = make('select');
+    select.id = 'ship-claim';
     for (const key of keys) {
       const option = make('option', '', key);
       option.value = key;
       select.appendChild(option);
     }
+    shipRow.appendChild(selectLabel);
     shipRow.appendChild(select);
     const shipButton = make('button', '', 'Ship (with verification)');
     shipButton.type = 'button';
@@ -1066,10 +1165,26 @@ function showSnapshotError(message) {
   node.appendChild(make('div', 'error', 'Could not read the snapshot: ' + message + '.' + tail));
 }
 
+/**
+ * Announce a snapshot load and expose it as busy state, visibly and to assistive tech.
+ * The refresh button carries the same state, so it cannot look idle while the page waits.
+ */
+function setLoading(label) {
+  const status = document.querySelector('#load-status');
+  if (status) status.textContent = label;
+  const main = document.querySelector('main');
+  if (main && typeof main.setAttribute === 'function') main.setAttribute('aria-busy', label === '' ? 'false' : 'true');
+  const button = document.querySelector('#refresh');
+  if (button) {
+    button.disabled = label !== '';
+    button.textContent = label === '' ? 'Refresh' : label === 'Refreshing snapshot...' ? 'Refreshing...' : 'Loading...';
+  }
+}
+
 async function load(refresh) {
   if (state.loading) return;
   state.loading = true;
-  document.querySelector('#refresh').disabled = true;
+  setLoading(refresh ? 'Refreshing snapshot...' : 'Loading snapshot...');
   renderBriefEntries(document);
   try {
     const response = await fetch('/api/snapshot' + (refresh ? '?refresh=1' : ''), { credentials: 'same-origin' });
@@ -1099,7 +1214,7 @@ async function load(refresh) {
     showSnapshotError(state.refreshError);
   } finally {
     state.loading = false;
-    document.querySelector('#refresh').disabled = false;
+    setLoading('');
     renderBriefEntries(document);
   }
 }

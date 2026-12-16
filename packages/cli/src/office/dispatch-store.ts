@@ -644,7 +644,15 @@ export function expirePendingOrders(options: { store: DispatchStore; now?: Date 
     const read = readOrder(options.store, orderId)
     if (read.state !== 'present' || read.order.state !== 'PENDING') continue
     if (Date.parse(read.order.pendingExpiresAt) > now.getTime()) continue
-    transitionOrder({ store: options.store, orderId, to: 'EXPIRED', now, detail: 'pending-order-expired' })
+    try {
+      transitionOrder({ store: options.store, orderId, to: 'EXPIRED', now, detail: 'pending-order-expired' })
+    } catch (cause) {
+      // Two sessions may reconcile the same store. If the order is no longer pending, the
+      // other writer won and this one has nothing left to do; otherwise the failure is real.
+      const again = readOrder(options.store, orderId)
+      if (again.state === 'present' && again.order.state === 'PENDING') throw cause
+      continue
+    }
     expired.push(orderId)
   }
   return expired
@@ -655,7 +663,9 @@ export function expirePendingOrders(options: { store: DispatchStore; now?: Date 
  *
  * An uncertain order is kept regardless of age, and an order that cannot be read is kept
  * too: deleting something whose state is unknown is exactly how a record of a possible
- * launch would disappear.
+ * launch would disappear. `UNKNOWN` is terminal for transitions but not resolved: ADR-0030
+ * requires a separate resolution record before its claim is released, so pruning it would
+ * throw away the only evidence of what may have run.
  */
 export function pruneTerminalOrders(options: { store: DispatchStore; now?: Date; retentionMs?: number }): string[] {
   const now = (options.now ?? new Date()).getTime()
@@ -664,6 +674,7 @@ export function pruneTerminalOrders(options: { store: DispatchStore; now?: Date;
   for (const orderId of listOrderIds(options.store)) {
     const read = readOrder(options.store, orderId)
     if (read.state !== 'present' || !isTerminalState(read.order.state)) continue
+    if (read.order.state === 'UNKNOWN') continue
     if (Date.parse(read.order.updatedAt) + retention > now) continue
     rmSync(join(options.store.orders, orderId), { recursive: true, force: true })
     rmSync(join(options.store.receipts, `${orderId}.jsonl`), { force: true })

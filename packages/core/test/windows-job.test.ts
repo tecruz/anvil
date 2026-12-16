@@ -1387,11 +1387,15 @@ describe('Windows job shepherd: privacy-gate budget', () => {
 
   test('a compile is not charged against the gate budget', async () => {
     const env = { ANVIL_CONFIG_HOME: tempDir() }
-    cancellationHooks.privacyGateBudgetMs = 250
+    // The compile has to be longer than the whole budget: if it were charged, the gate
+    // would be exhausted. Both values are well above the stubbed calls' cost, because a
+    // loaded CI runner can add hundreds of milliseconds of scheduling between them (a
+    // 250 ms budget once failed before the simulated compile had even finished sleeping).
+    cancellationHooks.privacyGateBudgetMs = 5_000
     stubCache()
     stubWindowsTool()
     cancellationHooks.compileWindowsShepherd = async (request) => {
-      await sleep(750)
+      await sleep(6_000)
       writeFileSync(request.exePath, 'helper-binary', 'utf8')
     }
 

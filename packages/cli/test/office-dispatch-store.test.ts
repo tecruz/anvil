@@ -234,11 +234,12 @@ describe('orders in a real store', () => {
     transitionOrder({ store: own, orderId: uncertain, to: 'LAUNCH-APPROVED', now: created })
     transitionOrder({ store: own, orderId: uncertain, to: 'DISPATCHED-UNCERTAIN', now: created })
 
-    const beforeExpiry = new Date('2026-12-16T09:10:00.000Z')
+    const beforeExpiry = new Date('2026-12-16T09:14:59.999Z')
     assert.ok(!expirePendingOrders({ store: own, now: beforeExpiry }).includes(id))
 
-    const afterExpiry = new Date('2026-12-16T09:16:00.000Z')
-    assert.ok(expirePendingOrders({ store: own, now: afterExpiry }).includes(id))
+    // The deadline is inclusive: at exactly pendingExpiresAt the order is over.
+    const atExpiry = new Date('2026-12-16T09:15:00.000Z')
+    assert.ok(expirePendingOrders({ store: own, now: atExpiry }).includes(id))
     const read = readOrder(own, id)
     assert.equal(read.state === 'present' ? read.order.state : null, 'EXPIRED')
 
@@ -272,12 +273,30 @@ describe('orders in a real store', () => {
     })
     transitionOrder({ store: own, orderId: fresh, to: 'CANCELLED', now: new Date('2026-12-16T00:00:01.000Z') })
 
+    // UNKNOWN is terminal for transitions but unresolved: ADR-0030 keeps its record and
+    // receipt until an explicit resolution record exists, whatever its age.
+    const unknown = orderId()
+    const unknownOrder = createOrder({
+      store: own,
+      target: target(),
+      instruction: INSTRUCTION,
+      now: created,
+      orderId: unknown,
+    })
+    transitionOrder({ store: own, orderId: unknown, to: 'LAUNCH-APPROVED', now: created })
+    createDispatchReceipt({ store: own, order: unknownOrder, approval: { typed: unknown, at: created.toISOString() } })
+    transitionOrder({ store: own, orderId: unknown, to: 'DISPATCHED-UNCERTAIN', now: created })
+    transitionOrder({ store: own, orderId: unknown, to: 'UNKNOWN', now: created })
+
     const pruned = pruneTerminalOrders({ store: own, now: new Date('2026-12-16T12:00:00.000Z') })
     assert.ok(pruned.includes(done))
     assert.ok(!pruned.includes(fresh))
+    assert.ok(!pruned.includes(unknown), 'an unresolved UNKNOWN order is never pruned')
     assert.equal(existsSync(join(own.orders, done)), false)
     assert.equal(existsSync(join(own.receipts, `${done}.jsonl`)), false)
     assert.ok(listOrderIds(own).includes(fresh))
+    assert.ok(existsSync(join(own.orders, unknown)))
+    assert.ok(existsSync(join(own.receipts, `${unknown}.jsonl`)))
   })
 
   test('the store is refused when it would live inside the repository it serves', () => {

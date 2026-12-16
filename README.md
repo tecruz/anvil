@@ -61,6 +61,12 @@ Three things worth knowing:
 - **The binary is one file with zero runtime dependencies**, so once installed it runs in a
   locked-down network with no further installs.
 
+**Both channels above install 0.2.1, and the Office is newer than that.** The Office board
+(`anvil dashboard --office` and the flags around it) exists on `main` but not in the published
+`0.2.1` package or the `v0.2.1` tag, so a pinned install opens the classic single-repo
+dashboard only. Run `anvil dashboard --help` to see what your install supports; the published
+manual for `0.2.1` is [docs/USAGE.md at v0.2.1](https://github.com/tecruz/anvil/blob/v0.2.1/docs/USAGE.md).
+
 ## What a finding looks like
 
 Start with `anvil doctor` on a repository you know. Here is one real finding from this
@@ -70,8 +76,8 @@ repository, condensed from the full report:
 | -------------------- | ------------------------------------------------------------------------ |
 | `TEST_FAST`          | The rule passed, with both claims found.                                 |
 | `test:changed`       | The npm script behind the command, labelled `documented` and `detected`. |
-| `README.md:172`      | The line in this document that names the command.                        |
-| `package.json:51`    | The line that defines the script.                                        |
+| `README.md:207`      | The line in this document that names the command.                        |
+| `package.json:52`    | The line that defines the script.                                        |
 
 Anvil reports both because a documented command that no longer runs is a defect and an
 executable command nobody documented is invisible to an agent. When a finding is `fail` or `na`,
@@ -95,8 +101,11 @@ Working a ticket is four commands: `anvil issue create`, `anvil claim` (branch, 
 the context an agent needs), `anvil crew verify`, `anvil ship`. Run `anvil --help` for the
 rest, and add `--json` to anything for the versioned envelope the opencode plugin consumes.
 
-`anvil dashboard --office` opens the opt-in Presidency board for up to three explicitly named
-checkouts (`anvil`, `CountryTracker`, `cannon-clash`). It is maintainer-oriented for now: the
+`anvil dashboard --office` (on `main`, not in 0.2.1) opens the opt-in Presidency board for up
+to three explicitly named checkouts (`anvil`, `CountryTracker`, `cannon-clash`). `--dispatch`
+is a further session-only opt-in: the listener accepts dispatch requests, an order needs a
+typed approval in the terminal that started it, and an approved order stops before anything
+launches. The page itself has no dispatch controls yet. It is maintainer-oriented for now: the
 three slot identities are fixed to the maintainer's repositories, though the roots are
 configurable. Configure them with repeatable
 `--office-slot <slot>=<absolute-root>` flags or the user-global `office.json`, choose a local

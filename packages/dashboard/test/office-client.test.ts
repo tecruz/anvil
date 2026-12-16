@@ -320,7 +320,6 @@ interface OfficeDom {
   document: { createElement(tag: string): OfficeDomElement; getElementById(id: string): OfficeDomElement | null }
   registry: Map<string, OfficeDomElement>
   links: Array<{ href: string; text: string }>
-  narrowListeners: Array<(event: { matches: boolean }) => void>
 }
 
 function createOfficeDom(): OfficeDom {
@@ -367,7 +366,7 @@ function createOfficeDom(): OfficeDom {
     return { href, text }
   })
 
-  return { document, registry, links, narrowListeners: [] }
+  return { document, registry, links }
 }
 
 function collect(element: OfficeDomElement): OfficeDomElement[] {
@@ -386,11 +385,6 @@ function withClass(root: OfficeDomElement, className: string): OfficeDomElement[
 
 function fire(element: OfficeDomElement, type: 'focus' | 'blur'): void {
   for (const listener of element.listeners[type] ?? []) listener()
-}
-
-function fireNarrow(dom: OfficeDom, matches: boolean): void {
-  assert.ok(dom.narrowListeners.length > 0, 'the client must subscribe to the narrow-width change')
-  for (const listener of dom.narrowListeners) listener({ matches })
 }
 
 function floorPlane(dom: OfficeDom): OfficeDomElement {
@@ -429,8 +423,6 @@ async function renderOfficeClient(options: {
   imageOk: boolean
   imageBehavior?: OfficeImageBehavior
   snapshot?: OfficeSnapshot & { presentation?: OfficePresentation }
-  /** When set, the vm context gets a `matchMedia` whose narrow query answers this. */
-  narrow?: boolean
 }): Promise<OfficeDom> {
   const behavior = options.imageBehavior ?? 'load'
   const dom = createOfficeDom()
@@ -438,16 +430,6 @@ async function renderOfficeClient(options: {
     console,
     document: dom.document,
     Image: officeDomImageFor(behavior),
-    ...(options.narrow === undefined
-      ? {}
-      : {
-          matchMedia: (query: string) => ({
-            matches: query === '(max-width: 63.99rem)' ? options.narrow : false,
-            addEventListener: (type: string, listener: (event: { matches: boolean }) => void): void => {
-              if (query === '(max-width: 63.99rem)' && type === 'change') dom.narrowListeners.push(listener)
-            },
-          }),
-        }),
     fetch: async (input: string): Promise<{ ok: boolean; status: number; json(): Promise<unknown> }> => {
       if (input === '/assets/office.png') {
         return { ok: options.imageOk, status: options.imageOk ? 200 : 403, json: async () => null }
@@ -1522,7 +1504,8 @@ describe('Office view model', () => {
     data.slots[0]!.sources.plan.cwd = root
 
     const view = buildOfficeViewModel(data, null, false, 'posix')
-    const card = officeCardsForRoom(view, 'presidency').find((item) => item.kind === 'recommendation')
+    // The slot-level facts (root, read command, hand-off) live on the one slot card.
+    const card = officeCardsForRoom(view, 'presidency').find((item) => item.kind === 'slot')
     assert.ok(card)
     const text = card.lines.join('\n')
     assert.match(text, /Canonical root \(validated at snapshot time\):/)
@@ -1568,7 +1551,7 @@ describe('Office view model', () => {
     )
 
     const view = buildOfficeViewModel(data, null, false, 'posix')
-    const card = officeCardsForRoom(view, 'presidency').find((item) => item.kind === 'recommendation')
+    const card = officeCardsForRoom(view, 'presidency').find((item) => item.kind === 'slot')
     assert.ok(card)
     assert.equal(card.lines.filter((line) => line.startsWith('Canonical root (validated at snapshot time):')).length, 1)
     assert.equal(
@@ -1708,86 +1691,39 @@ describe('Office fallback state machine', () => {
   })
 })
 
-describe('Office narrow-width collapse and skip link', () => {
-  test('a narrow viewport closes both forms once, and a wide one leaves the HTML default open', async () => {
+describe('Office form collapse and skip link', () => {
+  test('both forms start collapsed at every width, with no viewport listener', async () => {
     assert.match(OFFICE_CLIENT_SCRIPT, /office-questions-collapse/)
     assert.match(OFFICE_CLIENT_SCRIPT, /office-handoff-collapse/)
-    assert.match(OFFICE_CLIENT_SCRIPT, /matchMedia/)
+    // One deliberate collapse on load (ADR-0032 amendment); no width-driven reopening.
+    assert.doesNotMatch(OFFICE_CLIENT_SCRIPT, /matchMedia/)
 
-    const narrow = await renderOfficeClient({ imageOk: true, narrow: true })
-    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
-      const element = narrow.registry.get(id)
-      assert.ok(element, `${id} must exist`)
-      assert.equal(element.open, false, `${id} must collapse on a narrow viewport`)
+    for (const imageOk of [true, false]) {
+      const dom = await renderOfficeClient({ imageOk })
+      for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
+        const element = dom.registry.get(id)
+        assert.ok(element, `${id} must exist`)
+        assert.equal(element.open, false, `${id} must start collapsed`)
+      }
     }
-    // The collapse runs once at load: a form the user re-opens stays open across a refresh.
+  })
+
+  test('a form the user re-opens stays open across a snapshot refresh', async () => {
+    const dom = await renderOfficeClient({ imageOk: true })
     for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
-      const element = narrow.registry.get(id)
+      const element = dom.registry.get(id)
       assert.ok(element)
       element.open = true
     }
-    const refresh = narrow.registry.get('office-refresh')
+    const refresh = dom.registry.get('office-refresh')
     assert.ok(refresh, 'office-refresh must exist')
     const clicks = refresh.listeners.click ?? []
     assert.ok(clicks.length > 0, 'the refresh button must have a click handler')
     for (const listener of clicks) listener()
     await new Promise((resolve) => setTimeout(resolve, 50))
     for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
-      assert.equal(narrow.registry.get(id)?.open, true, `${id} must not re-collapse on refresh`)
+      assert.equal(dom.registry.get(id)?.open, true, `${id} must not re-collapse on refresh`)
     }
-
-    const wide = await renderOfficeClient({ imageOk: true, narrow: false })
-    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
-      const element = wide.registry.get(id)
-      assert.ok(element, `${id} must exist`)
-      assert.equal(element.open, true, `${id} must stay open on a wide viewport`)
-    }
-  })
-
-  test('a form the script closed re-opens when the viewport widens and closes again while untouched', async () => {
-    const dom = await renderOfficeClient({ imageOk: true, narrow: true })
-    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
-      assert.equal(dom.registry.get(id)?.open, false, `${id} must start collapsed on a narrow viewport`)
-    }
-
-    fireNarrow(dom, false)
-    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
-      assert.equal(dom.registry.get(id)?.open, true, `${id} must re-open after the viewport widens`)
-    }
-
-    fireNarrow(dom, true)
-    for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
-      assert.equal(dom.registry.get(id)?.open, false, `${id} must collapse again while the user is untouched`)
-    }
-  })
-
-  test('a user toggle wins over later width changes in both directions', async () => {
-    const dom = await renderOfficeClient({ imageOk: true, narrow: true })
-    const questions = dom.registry.get('office-questions-collapse')
-    const handoff = dom.registry.get('office-handoff-collapse')
-    assert.ok(questions && handoff)
-    assert.equal(questions.open, false)
-    assert.equal(handoff.open, false)
-
-    // The user opens only the questions form; the hand-off form stays script-closed.
-    questions.open = true
-    fireNarrow(dom, false)
-    assert.equal(questions.open, true, 'a user-opened form stays open after a widen')
-    assert.equal(handoff.open, true, 'an untouched script-closed form still re-opens on a widen')
-
-    fireNarrow(dom, true)
-    assert.equal(questions.open, true, 'a user-opened form stays open after a narrow')
-    assert.equal(handoff.open, false, 'an untouched form collapses again on a narrow')
-
-    // The user closes the questions form on the narrow viewport; widening must not reopen it.
-    questions.open = false
-    fireNarrow(dom, false)
-    assert.equal(questions.open, false, 'a user-closed form stays closed after a widen')
-    assert.equal(handoff.open, true, 'the untouched form still follows the widen')
-
-    fireNarrow(dom, true)
-    assert.equal(questions.open, false, 'a user-closed form stays closed after a narrow')
-    assert.equal(handoff.open, false, 'the untouched form still follows the narrow')
   })
 
   test('the skip link is shown only while the floor exists', async () => {
@@ -1824,7 +1760,7 @@ describe('the generated browser script is pinned', () => {
     // change to the page's source a deliberate, reviewed update.
     assert.equal(
       createHash('sha256').update(OFFICE_CLIENT_SCRIPT).digest('hex'),
-      '476da3c8d15067a29c589ca3bc200eb448fd8f8db90b676aad36de1d2086a15e',
+      'd35a626cdd7c10c70458aae1d53b7810d1896b9cdac4c755e0f2c365bab40917',
     )
   })
 })

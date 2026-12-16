@@ -195,8 +195,9 @@ jobs:
   # silently compare different measurements. Moving majors is a deliberate re-arm
   # (`npm run check:coverage -- --write-baseline`), reviewed like any other file.
   #
-  # Advisory for now: it is not a required check until it has run once and is added to
-  # branch protection by a maintainer.
+  # Required by classic branch protection (the ninth context, after the eight the main
+  # ruleset also lists); keep the job name stable, because a rename silently un-requires it.
+  # Only win32 has a committed baseline, so this runs on Windows only.
   coverage:
     name: coverage ratchet (Windows)
     runs-on: windows-latest

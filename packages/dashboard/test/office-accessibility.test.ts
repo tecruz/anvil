@@ -545,10 +545,7 @@ describe('Office layout', () => {
     // The status line lives inside the preview popover, so "Preview ready" or "Copied" never
     // grows the panel. The clipboard note stays in normal flow after the preview area.
     assert.doesNotMatch(cssRule('.office-handoff-status'), /position:/)
-    assert.doesNotMatch(
-      cssRule('.office-handoff-note, .office-handoff-version, .office-handoff-clipboard-note'),
-      /position:/,
-    )
+    assert.doesNotMatch(cssRule('.office-handoff-note, .office-handoff-clipboard-note'), /position:/)
     const handoffStart = OFFICE_HTML.indexOf('<section id="office-handoff"')
     const sceneStart = OFFICE_HTML.indexOf('<section id="office-scene"')
     assert.ok(handoffStart > 0 && sceneStart > handoffStart)
@@ -596,7 +593,7 @@ describe('Office layout', () => {
     assert.doesNotMatch(outside, /\.office-question-field,\s*\.office-handoff-field\s*{[^}]*margin:\s*0\.3rem/)
     assert.doesNotMatch(
       outside,
-      /\.office-questions-note,\s*\.office-questions-version,\s*\.office-handoff-note,\s*\.office-handoff-version,\s*\.office-handoff-clipboard-note\s*{[^}]*margin:\s*0\.15rem 0/,
+      /\.office-questions-note,\s*\.office-questions-version,\s*\.office-handoff-note,\s*\.office-handoff-clipboard-note\s*{[^}]*margin:\s*0\.15rem 0/,
     )
     assert.doesNotMatch(outside, /\.office-scene\s*{[^}]*margin:\s*0\.35rem 0 1rem/)
     assert.doesNotMatch(outside, /#office-scene-heading\s*{[^}]*font-size:\s*1\.1rem/)
@@ -736,7 +733,8 @@ describe('Office small-screen and system-theme support', () => {
 
     assert.match(OFFICE_CLIENT_SCRIPT, /office-questions-collapse/)
     assert.match(OFFICE_CLIENT_SCRIPT, /office-handoff-collapse/)
-    assert.match(OFFICE_CLIENT_SCRIPT, /matchMedia/)
+    // One collapse at load at every width; no width-driven reopening (ADR-0032 amendment).
+    assert.doesNotMatch(OFFICE_CLIENT_SCRIPT, /matchMedia/)
   })
 
   test('room links, the skip link and the summary meet the 24px target outside the compact block', () => {

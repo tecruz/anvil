@@ -29,7 +29,7 @@ widened to everything that depends on them -- usually a fraction of the full sui
 This is a solo-maintainer repository: there is no second reviewer, so review requirements
 are waived, but the checks below still have to pass before anything merges.
 
-1. All eight required CI checks pass on the **final commit** of the PR:
+1. All nine required CI checks pass on the **final commit** of the PR:
    - `windows-latest`
    - `ubuntu-latest`
    - `macos-latest`
@@ -38,9 +38,10 @@ are waived, but the checks below still have to pass before anything merges.
    - `macos-latest (Node LTS)`
    - `playbook registry (rot check)`
    - `gh contract (live)`
+   - `coverage ratchet (Windows)`
 
-   The `coverage ratchet (Windows)` job also runs, but it is advisory until it is added to
-   branch protection: a red run is still a failure to fix, not something to merge past.
+   The coverage ratchet is required by branch protection but is not in the `main` ruleset,
+   and it only has a win32 baseline: a red run there is a failure to fix, on any PR.
 2. `npm run check` passes locally (lint, typecheck, test suite, build, docs check, eval gate).
 3. `npm run eval -- --fake-agent` passes and `npm run eval:check` passes.
 4. No high-risk path (`.github/workflows/**`) is changed without flagging it in the PR
@@ -49,9 +50,10 @@ are waived, but the checks below still have to pass before anything merges.
    with `npm run eval -- --fake-agent` and confirm `npm run eval:check` passes before
    merging — the gate binds summaries to the implementation hash.
 
-**Branch protection is enforced.** Both the branch protection rules and the `main`
-ruleset require all eight CI contexts above to pass before a merge, and branches must be
-up to date with `main` (strict mode). Administrators cannot bypass the checks: branch
+**Branch protection is enforced.** The `main` ruleset requires the eight CI contexts that
+predate the coverage job, and classic branch protection requires those eight plus
+`coverage ratchet (Windows)`, so all nine must pass before a merge; branches must be up to
+date with `main` (strict mode). Administrators cannot bypass the checks: branch
 protection is enforced for admins, and the ruleset has no bypass actors. Pull requests
 are required but need zero approving reviewers — this is a solo-maintainer repository, so
 review requirements are waived. Force pushes and deletion of `main` are blocked.
@@ -252,9 +254,11 @@ It is separate from `ci.yml` because it spends tokens and needs credentials. Con
 `OPENCODE_API_KEY` (the small, Zen model) and/or `OPENROUTER_API_KEY` (the frontier model)
 as repository secrets or on the `eval` environment, then trigger it once by hand to prove
 the setup. The job installs OpenCode 2 (`@opencode/cli@2.1.4`), removes the checked-out summary
-before it runs, and finishes with `npm run eval:check`: a scenario that misses its baseline
-expectation or records an agent error turns the run red. The complete summary is attached
-to the run page, so a red build has its evidence next to it. Bump the pinned agent version
+before it runs, and gates the run it produced with
+`npm run eval -- --check-run <runId> --models <models>`: a scenario that misses its baseline
+expectation or records an agent error turns the run red, and the validated summary is
+written as `benchmark-summary.json` (never as the committed hermetic `latest.json`). The
+complete summary is attached to the run page, so a red build has its evidence next to it. Bump the pinned agent version
 deliberately; the report is only comparable across runs that name the same agent.
 
 Real-model runs require OpenCode 2. The harness runs `opencode run --standalone --auto`
@@ -304,7 +308,7 @@ cannot mean a required approving review. What it means here:
 - The pull request says which workflow changed, what it now runs, and which required check
   could be weakened, renamed or skipped by the change.
 - A change that removes, renames or makes a job non-blocking carries the before/after job list
-  and a green run on the final commit. Branch protection requires the eight CI contexts by
+  and a green run on the final commit. Branch protection requires the nine CI contexts by
   name, so a removed or renamed job blocks the merge until the repository settings are
   deliberately updated. That catches the blunt case only: a job that keeps its name can still
   be skipped or weakened (`if:`, `continue-on-error`, a removed step) while the run reports

@@ -960,8 +960,8 @@ describe('Office hand-off: static boundaries', () => {
     assert.match(panel, /id="office-handoff-cancel"[^>]*>Cancel</)
     assert.match(panel, /id="office-handoff-reason"[^>]*role="status"[^>]*aria-live="polite"/)
     assert.match(panel, /id="office-handoff-status"[^>]*role="status"[^>]*aria-live="polite"/)
-    assert.match(panel, /Anvil's launcher target is OpenCode v2\.3\.0\./)
-    assert.match(panel, /The dispatch phase is not enabled\./)
+    // The launcher-target note lives once, in the questions panel; it is not repeated here.
+    assert.doesNotMatch(panel, /launcher target is OpenCode/)
     assert.match(panel, /Anvil cannot tell whether the prompt was pasted or used\./)
   })
 

@@ -89,12 +89,6 @@ interface OfficeClientImage {
 
 declare const document: OfficeClientDocument
 declare const Image: new () => OfficeClientImage
-declare const matchMedia:
-  | ((query: string) => {
-      matches: boolean
-      addEventListener?: (type: string, listener: (event: { matches: boolean }) => void) => void
-    })
-  | undefined
 declare const navigator: {
   userAgent?: string
   platform?: string
@@ -760,55 +754,13 @@ function startOfficeClient(): void {
   clearHandoffPreview()
   populateHandoffClaims()
   updateHandoffEligibility()
-  // The HTML default is open, so no-JS keeps every control visible. A narrow viewport
-  // collapses the two forms once, but a form the script closed re-opens when the viewport
-  // widens. Once the user toggles a form, the script never touches it again, and a
-  // snapshot refresh never re-collapses anything. matchMedia is absent in the fake DOMs, where
-  // this is a no-op.
-  const COLLAPSE_NARROW = '(max-width: 63.99rem)'
-  const collapseState: Record<string, { userTouched: boolean; scriptClosed: boolean; scriptOpen: boolean | null }> = {}
+  // The HTML default is open, so no-JS keeps every control visible. The script collapses both
+  // forms once on load at every width (ADR-0032 amendment, 2026-12-16): Presidency is the home
+  // and the forms are on demand. It never reopens or recloses them afterwards -- the user's
+  // toggle wins -- and it does not react to viewport changes.
   for (const id of ['office-questions-collapse', 'office-handoff-collapse']) {
     const node = document.getElementById(id)
-    if (node === null) continue
-    const state = { userTouched: false, scriptClosed: false, scriptOpen: null as boolean | null }
-    collapseState[id] = state
-    node.addEventListener('toggle', () => {
-      // Browsers coalesce details toggle events queued in the same task, so the guard matches states
-      // instead of counting events: a toggle whose resulting open state is the one the
-      // script last set is the script's; any other resulting state is the user's.
-      if (state.scriptOpen !== null && node.open === state.scriptOpen) {
-        state.scriptOpen = null
-        return
-      }
-      state.scriptOpen = null
-      state.userTouched = true
-      state.scriptClosed = false
-    })
-  }
-  function setCollapseOpen(id: string, open: boolean): void {
-    const state = collapseState[id]
-    const node = document.getElementById(id)
-    if (state === undefined || node === null || node.open === open) return
-    state.scriptOpen = open
-    node.open = open
-    state.scriptClosed = !open
-  }
-  const narrow = typeof matchMedia === 'function' ? matchMedia(COLLAPSE_NARROW) : null
-  if (narrow?.matches) {
-    for (const id of Object.keys(collapseState)) setCollapseOpen(id, false)
-  }
-  if (narrow !== null && typeof narrow.addEventListener === 'function') {
-    narrow.addEventListener('change', (event) => {
-      for (const id of Object.keys(collapseState)) {
-        const state = collapseState[id]
-        if (state === undefined) continue
-        if (event.matches) {
-          if (!state.userTouched) setCollapseOpen(id, false)
-        } else if (state.scriptClosed) {
-          setCollapseOpen(id, true)
-        }
-      }
-    })
+    if (node !== null) node.open = false
   }
   probeImage()
   void load(false)

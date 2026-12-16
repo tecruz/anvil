@@ -8,7 +8,16 @@
 
 import assert from 'node:assert/strict'
 import { type ChildProcessByStdio, spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { connect, createServer as createNetServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -20,7 +29,8 @@ import { crc32 } from 'node:zlib'
 import { parseCliArgs } from '@anvil/core'
 import { createDashboardServer, createOfficeServer, OFFICE_SLOT_NAMES, type OfficeSnapshot } from '@anvil/dashboard'
 import { readOfficeConfig } from '../src/office/config.ts'
-import { startOffice } from '../src/office/launch.ts'
+import { createOrder, prepareDispatchStore, readOrder, transitionOrder } from '../src/office/dispatch-store.ts'
+import { officeStartupNote, startOffice } from '../src/office/launch.ts'
 import { parseOfficeOptions } from '../src/office/options.ts'
 import { createOfficeGitFixture, type OfficeGitFixture } from './helpers/office-git.ts'
 
@@ -1112,7 +1122,8 @@ describe('Office config and theme selection', () => {
     const anvil = makeRepo(fixture.git, join(root, 'anvil'), originFor('anvil'))
     const configHome = temp('anvil-office-command-dispatch-config-')
     writeOffice(configHome, { version: 1, slots: { anvil } })
-    const env = { ...fixture.env, ANVIL_ORDER_HOME: temp('anvil-office-command-dispatch-orders-') }
+    const orderHome = temp('anvil-office-command-dispatch-orders-')
+    const env = { ...fixture.env, ANVIL_ORDER_HOME: orderHome }
 
     // Off by default: the page is told dispatch is not offered.
     const off = await startOffice({ configHome, env, installSignalHandlers: false, invoke: fakeInvoke })
@@ -1138,6 +1149,8 @@ describe('Office config and theme selection', () => {
       }),
       /dispatch needs an interactive terminal/,
     )
+    // Refused before the store exists: a piped opt-in leaves no state behind.
+    assert.equal(existsSync(join(orderHome, 'v1')), false, 'a piped refusal creates no order store')
 
     // A terminal turns it on for this session only.
     const tty = new PassThrough() as PassThrough & { isTTY?: boolean }
@@ -1169,5 +1182,80 @@ describe('Office config and theme selection', () => {
       await on.close()
     }
     assert.equal(written, '', 'nothing is printed until an order exists')
+  })
+
+  test('the startup note names dispatch only when it is on', () => {
+    assert.match(officeStartupNote(false), /read-only/)
+    assert.doesNotMatch(officeStartupNote(false), /Dispatch is on/)
+    assert.match(officeStartupNote(true), /Dispatch is on for this session/)
+    assert.match(officeStartupNote(true), /typed approval in this terminal/)
+    assert.match(officeStartupNote(true), /nothing launches yet/)
+  })
+
+  test('dispatch startup reconciles the order store; a read-only Office never touches it', async () => {
+    const fixture = isolated()
+    const root = temp('anvil-office-maintenance-')
+    const anvil = makeRepo(fixture.git, join(root, 'anvil'), originFor('anvil'))
+    const configHome = temp('anvil-office-maintenance-config-')
+    writeOffice(configHome, { version: 1, slots: { anvil } })
+    const orderHome = temp('anvil-office-maintenance-orders-')
+    const env = { ...fixture.env, ANVIL_ORDER_HOME: orderHome }
+
+    const store = prepareDispatchStore(anvil, env)
+    const target = {
+      slotId: 'anvil',
+      repositoryRoot: anvil,
+      claimKey: 'gh-42',
+      branch: 'fixture',
+      ticket: { provider: 'github', id: '42', key: 'gh-42' },
+    }
+    const old = new Date(Date.now() - 100 * 24 * 60 * 60_000)
+    const makeOrder = (): string => createOrder({ store, target, instruction: 'Fixture only.', now: old }).orderId
+    const pending = makeOrder()
+    const cancelled = makeOrder()
+    const unknown = makeOrder()
+    transitionOrder({ store, orderId: cancelled, to: 'CANCELLED', now: old })
+    for (const to of ['LAUNCH-APPROVED', 'DISPATCHED-UNCERTAIN', 'UNKNOWN'] as const) {
+      transitionOrder({ store, orderId: unknown, to, now: old })
+    }
+    const stateOf = (id: string): string => {
+      const read = readOrder(store, id)
+      return read.state === 'present' ? read.order.state : read.state
+    }
+
+    // Read-only Office: it neither creates a store nor changes an existing order.
+    const elsewhere = join(orderHome, 'untouched')
+    const readOnly = await startOffice({
+      configHome,
+      env: { ...env, ANVIL_ORDER_HOME: elsewhere },
+      installSignalHandlers: false,
+      invoke: fakeInvoke,
+    })
+    try {
+      assert.equal(existsSync(elsewhere), false, 'no order store is created without --dispatch')
+      assert.equal(stateOf(pending), 'PENDING')
+    } finally {
+      await readOnly.close()
+    }
+
+    const tty = new PassThrough() as PassThrough & { isTTY?: boolean }
+    tty.isTTY = true
+    const launched = await startOffice({
+      configHome,
+      env,
+      installSignalHandlers: false,
+      invoke: fakeInvoke,
+      dispatch: true,
+      dispatchInput: tty,
+      dispatchOutput: new PassThrough(),
+    })
+    try {
+      assert.equal(stateOf(pending), 'EXPIRED', 'an overdue PENDING order expires at startup')
+      assert.equal(stateOf(cancelled), 'absent', 'an old resolved terminal order is pruned')
+      assert.equal(stateOf(unknown), 'UNKNOWN', 'an unresolved UNKNOWN order is kept')
+    } finally {
+      tty.end()
+      await launched.close()
+    }
   })
 })

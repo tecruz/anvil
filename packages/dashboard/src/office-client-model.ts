@@ -1562,12 +1562,16 @@ function officePresidencyItems(
   snapshot: OfficeSnapshot,
   platform: OfficeHandoffPlatform = officeHandoffPlatform(),
 ): OfficeViewItem[] {
-  const items: OfficeViewItem[] = []
+  // Slot-level facts render once per slot, and every slot card comes before any suggestion
+  // card: with 13 suggestions for one repository, per-suggestion copies of the same twelve
+  // lines buried the next slot seven screens down (ADR-0028 amendment, 2026-12-16).
+  const slotItems: OfficeViewItem[] = []
+  const suggestionItems: OfficeViewItem[] = []
   for (const slot of officeOrderedSlots(snapshot)) {
     const degradedLines = officeDegradedLines(slot)
     const degraded = degradedLines.length > 0
     if (slot.status !== 'validated' || slot.canonicalRoot === null) {
-      items.push(
+      slotItems.push(
         officeItem({
           kind: 'status',
           title: `${slot.name}: ${officeSlotStatusText(slot.status)}`,
@@ -1592,7 +1596,7 @@ function officePresidencyItems(
     const handoff = officeHandoffLines(slot.canonicalRoot, platform)
     const snapshotAt = source.snapshotAt
     if (source.status !== 'ok') {
-      items.push(
+      slotItems.push(
         officeItem({
           kind: 'status',
           title: `${slot.name}: plan unavailable`,
@@ -1616,7 +1620,7 @@ function officePresidencyItems(
 
     const plan = officePlanPayload(slot)
     if (plan === null) {
-      items.push(
+      slotItems.push(
         officeItem({
           kind: 'status',
           title: `${slot.name}: plan data invalid`,
@@ -1643,7 +1647,7 @@ function officePresidencyItems(
     const partial = warnings.length > 0
     if (suggestions.length === 0) {
       const planState = partial ? 'partial-empty' : 'complete-empty'
-      items.push(
+      slotItems.push(
         officeItem({
           kind: 'status',
           title: `${slot.name}: ${partial ? 'plan partial — no recommendations' : 'no recommendations'}`,
@@ -1666,28 +1670,40 @@ function officePresidencyItems(
       continue
     }
 
+    // One card carries every fact that is the same for all of this slot's suggestions.
+    slotItems.push(
+      officeItem({
+        kind: 'slot',
+        title: `${slot.name}: ${partial ? 'partial plan' : 'plan'} — ${suggestions.length} recommendation${suggestions.length === 1 ? '' : 's'}`,
+        lines: [
+          `Repository: ${slot.name}`,
+          `Snapshot: ${snapshotAt}`,
+          `Plan: ${partial ? 'partial' : 'complete'}`,
+          ...(partial ? [`Warnings: ${warnings.join('; ')}`] : []),
+          `Read command: ${officeArgv(source.argv)}`,
+          `Checkout root: ${officeHandoffDisplay(officeText(source.cwd))}`,
+          'Context: the office clears Git repository-selection overrides and applies its read restrictions.',
+          officeGradeLine(slot),
+          ...degradedLines,
+          ...handoff,
+        ],
+        status: partial ? 'partial' : 'recommendation',
+        sprites: ['presidencyTaskBoard'],
+        slot: slot.name,
+        degraded,
+        planState: partial ? 'partial' : 'recommendations',
+      }),
+    )
     for (const suggestion of suggestions) {
       const id = officeText(suggestion.id) || 'suggestion'
       const title = officeText(suggestion.title) || id
       const reason = officeText(suggestion.detail) || officeText(suggestion.why) || 'No reason was reported.'
-      items.push(
+      // Only what differs from the slot card: the unique reason and the id to rerun.
+      suggestionItems.push(
         officeItem({
           kind: 'recommendation',
           title: `${slot.name}: ${title}`,
-          lines: [
-            `Repository: ${slot.name}`,
-            `Reason: ${reason}`,
-            `Snapshot: ${snapshotAt}`,
-            `Suggestion: ${id}`,
-            `Plan: ${partial ? 'partial' : 'complete'}`,
-            ...(partial ? [`Warnings: ${warnings.join('; ')}`] : []),
-            `Read command: ${officeArgv(source.argv)}`,
-            `Checkout root: ${officeHandoffDisplay(officeText(source.cwd))}`,
-            'Context: the office clears Git repository-selection overrides and applies its read restrictions.',
-            officeGradeLine(slot),
-            ...degradedLines,
-            ...handoff,
-          ],
+          lines: [`Reason: ${reason}`, `Suggestion: ${id}`],
           status: 'recommendation',
           sprites: ['presidencyTaskBoard'],
           slot: slot.name,
@@ -1697,7 +1713,7 @@ function officePresidencyItems(
       )
     }
   }
-  return items
+  return slotItems.concat(suggestionItems)
 }
 
 function officeDressingItems(snapshot: OfficeSnapshot): OfficeViewItem[] {

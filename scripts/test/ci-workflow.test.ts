@@ -79,6 +79,8 @@ describe('ci.yml keeps the required checks honest', () => {
     )
     assert.match(workflow, /name: playbook registry \(rot check\)/)
     assert.match(workflow, /name: gh contract \(live\)/)
+    // Required by classic branch protection too; a rename would silently un-require it.
+    assert.match(workflow, /name: coverage ratchet \(Windows\)/)
   })
 
   test('the matrix runs exactly the check a contributor runs', () => {
@@ -103,8 +105,9 @@ describe('ci.yml keeps the required checks honest', () => {
   })
 
   test('the coverage ratchet runs the gate on the platform whose baseline is committed', () => {
-    // Advisory today (not in branch protection), so nothing else notices if this job stops
-    // running the gate. The Node major is pinned to the one the baseline was measured on.
+    // Required by branch protection, and pinned in the required-names test above; this one
+    // checks that the job still runs the gate. The Node major is pinned to the one the
+    // baseline was measured on.
     const coverage = job('coverage')
     assert.match(coverage, /runs-on: windows-latest/)
     assert.match(coverage, /node-version: '24\.x'/)

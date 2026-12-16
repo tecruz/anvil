@@ -84,21 +84,33 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
   }
   let draining: Promise<void> = Promise.resolve()
   let closed = false
+  // Shutdown has to interrupt the prompt that is waiting for a keystroke, not just the
+  // queue behind it: an operator who walks away must not keep the listener's process open.
+  const shutdown = new AbortController()
   const results: DispatchApprovalResult[] = []
 
   const enqueue = (orderId: string, binding: DispatchBinding): void => {
     if (closed) return
     // One at a time, in order: two prompts interleaved on one terminal would be unreadable.
+    // Each step observes its own failure and the chain always stays resolved, so one failed
+    // approval cannot skip every later prompt or make close() reject.
     draining = draining.then(async () => {
-      const result = await approveDispatchOrder({
-        store: options.store,
-        orderId,
-        authority,
-        binding,
-        input: options.input,
-        output: options.output,
-      })
-      results.push(result)
+      if (closed) return
+      try {
+        const result = await approveDispatchOrder({
+          store: options.store,
+          orderId,
+          authority,
+          binding,
+          input: options.input,
+          output: options.output,
+          signal: shutdown.signal,
+          ...(options.now === undefined ? {} : { now: options.now }),
+        })
+        results.push(result)
+      } catch (error) {
+        options.output.write(`\nDispatch approval failed: ${error instanceof Error ? error.message : String(error)}\n`)
+      }
     })
   }
 
@@ -119,6 +131,7 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
       return pageSelection(selection)
     },
     createPendingOrder: async (input) => {
+      if (closed) throw new Error('The Office is shutting down; no new order was created.')
       const selection = current.selections.get(input.selection.id)
       if (selection === undefined) {
         throw new Error('The selection is no longer available.')
@@ -158,6 +171,7 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
     },
     async close() {
       closed = true
+      shutdown.abort()
       await draining
     },
   }

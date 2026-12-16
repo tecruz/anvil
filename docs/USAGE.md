@@ -938,10 +938,10 @@ to another room. The floor scales at 1.5x (96px tiles and sprite frames) and scr
 its own viewport when it is taller or wider than the window; the page itself does not scroll
 sideways for up to eight claims at 1280px.
 
-Below 64rem a visible skip link jumps straight to the floor (from 64rem it appears only when
-focused), and the question and claim forms sit behind native `<details>` toggles. The page
-closes them once at load on a narrow screen; they are open in the HTML, so every control
-stays visible without JavaScript. The page also follows the system's `prefers-color-scheme` (light
+A skip link jumps straight to the floor (it is always visible below 64rem and appears only
+when focused from 64rem), and the question and claim forms sit behind native `<details>`
+toggles. The page closes both once at load at every width; they are open in the HTML, so
+every control stays visible without JavaScript, and a form you open stays open. The page also follows the system's `prefers-color-scheme` (light
 or dark) and Windows high-contrast mode, while the decorative floor keeps its bundled atlas.
 
 The listener binds to `127.0.0.1` and prints one tokenized URL; the token then stays in an
@@ -1008,8 +1008,11 @@ if there is one. It never includes the issue title or body, never writes
 manual "open OpenCode here" forms for a POSIX shell, PowerShell and cmd.exe, all built with the
 same quoting rules as the validated-root command. The cmd.exe form is omitted with a
 navigation notice when the path cannot be quoted safely. These lines are never copied with the
-prompt, and the browser runs none of them; Anvil starts no process and dispatches nothing while
-the dispatch phase is not enabled.
+prompt, and the browser runs none of them. Dispatch is a separate, session-only opt-in:
+`anvil dashboard --office --dispatch` in an interactive terminal lets the listener accept
+dispatch requests, and an order needs a typed approval in that terminal. The page has no
+controls to create an order yet, an approved order stops at `LAUNCH-APPROVED`, and nothing
+launches or starts an agent.
 
 **Copy prompt** calls the browser clipboard from that click only. On success the page says
 exactly "Copied to clipboard." If the clipboard API is missing or refuses, the page selects

@@ -237,7 +237,6 @@ ${OFFICE_SLOT_NAMES.map((name) => `            <option value="${name}">${name}</
   <section id="office-handoff" class="office-handoff" aria-labelledby="office-handoff-heading">
     <h2 id="office-handoff-heading">Hand off to OpenCode</h2>
     <p class="office-handoff-note">Preview an existing claim, then copy its prompt into OpenCode. The Office starts nothing; previewing, copying and cancelling make no request and do not refresh the snapshot.</p>
-    <p class="office-handoff-version">Anvil's launcher target is OpenCode v2.3.0. This Office does not detect or launch OpenCode. The dispatch phase is not enabled.</p>
     <details class="office-collapse" id="office-handoff-collapse" open>
       <summary class="office-collapse-summary">Claim form</summary>
       <fieldset class="office-handoff-form">
@@ -441,7 +440,7 @@ textarea:focus, textarea:focus-visible, summary:focus, summary:focus-visible {
   overflow-wrap: anywhere;
 }
 #office-handoff-heading { margin: 0 0 0.35rem; font-size: 1.2rem; }
-.office-handoff-note, .office-handoff-version, .office-handoff-clipboard-note { color: var(--office-muted); font-size: 0.875rem; margin: 0.35rem 0; }
+.office-handoff-note, .office-handoff-clipboard-note { color: var(--office-muted); font-size: 0.875rem; margin: 0.35rem 0; }
 .office-handoff-form {
   border: 1px solid var(--office-border);
   border-radius: 0.5rem;
@@ -697,7 +696,7 @@ ${spriteRules()}
   .office-questions-form, .office-handoff-form { margin: 0.4rem 0 0; padding: 0.35rem 0.5rem 0.5rem; }
   .office-question-field, .office-handoff-field { margin: 0.3rem 0; }
   .office-questions-note, .office-questions-version,
-  .office-handoff-note, .office-handoff-version, .office-handoff-clipboard-note { margin: 0.15rem 0; }
+  .office-handoff-note, .office-handoff-clipboard-note { margin: 0.15rem 0; }
   #office-questions-heading, #office-handoff-heading { margin: 0 0 0.2rem; font-size: 1.05rem; }
   .office-scene { margin: 0.35rem 0 1rem; }
   #office-scene-heading { font-size: 1.1rem; margin: 0.15rem 0 0.15rem; }

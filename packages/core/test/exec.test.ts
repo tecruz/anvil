@@ -407,18 +407,26 @@ describe('runProcess cancellation', () => {
     const parentPath = parentFixture(childPath)
     const controller = new AbortController()
 
-    let result: Promise<unknown>
+    let result: Promise<unknown> | undefined
     try {
-      result = runProcess(process.execPath, [parentPath, String(parentLoop.port), String(childLoop.port)], {
+      const run = runProcess(process.execPath, [parentPath, String(parentLoop.port), String(childLoop.port)], {
         signal: controller.signal,
       })
+      result = run
+      // The run can reject (for example on a readiness timeout) before the assertions
+      // below observe it; without a handler that rejection is reported as late unhandled
+      // async activity after the test ends. The original promise is still what is asserted.
+      run.catch(() => {})
       // Readiness is the fixture's own announcement over loopback, once for each process.
-      await within(parentLoop.ready, 15_000, 'the direct child to connect')
-      await within(childLoop.ready, 15_000, 'the descendant to connect')
+      // Generous on purpose: on Windows the job-object privacy gate may spend its bounded
+      // budget (and compile the helper) before the child exists, and a loaded runner is
+      // slower still. This is the startup budget, not the post-abort deadline below.
+      await within(parentLoop.ready, 60_000, 'the direct child to connect')
+      await within(childLoop.ready, 60_000, 'the descendant to connect')
 
       controller.abort()
 
-      await assert.rejects(() => within(result, 10_000, 'the aborted run'), assertAbort)
+      await assert.rejects(() => within(run, 10_000, 'the aborted run'), assertAbort)
       // The assertion window is shorter than the fixture watchdog (it never self-exits), so a
       // surviving peer is a failure rather than a slow machine.
       await within(
@@ -428,6 +436,18 @@ describe('runProcess cancellation', () => {
       )
     } finally {
       controller.abort()
+      // Settle the aborted run before the fixtures go away, so its kill and close work
+      // cannot surface as async activity after the test. Bounded: a stuck kill fails the
+      // test as a timeout instead of hanging the suite.
+      await Promise.race([
+        result === undefined
+          ? Promise.resolve()
+          : result.then(
+              () => undefined,
+              () => undefined,
+            ),
+        new Promise<void>((resolve) => setTimeout(resolve, 30_000).unref()),
+      ])
       parentLoop.close()
       childLoop.close()
     }

@@ -163,6 +163,49 @@ describe('the dispatch session', () => {
     }
   })
 
+  test('closing the session cancels an unanswered approval and skips the queue behind it', async () => {
+    const term = terminal()
+    const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const instruction = 'Fix the failing test.'
+      const create = async (): Promise<string> =>
+        (
+          await wiring.createPendingOrder({
+            selection,
+            instruction,
+            instructionDigest: dispatchInstructionDigest(instruction),
+            sessionId: 's',
+          })
+        ).orderId
+      const first = await create()
+      // The second order queues behind the first prompt.
+      const second = await create()
+      // Let the queue start reading the terminal, then shut down without a keystroke.
+      await new Promise((resolve) => setImmediate(resolve))
+      const settled = await Promise.race([
+        session.close().then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
+      ])
+      assert.equal(settled, true, 'close must not wait for an answer')
+      for (const orderId of [first, second]) {
+        const read = readOrder(store, orderId)
+        assert.equal(
+          read.state === 'present' ? read.order.state : null,
+          'PENDING',
+          'shutdown approves and launches nothing',
+        )
+      }
+    } finally {
+      term.input.end()
+      await session.close()
+    }
+  })
+
   test('a worktree recreated under the same path drops the selection', async () => {
     const term = terminal()
     const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })

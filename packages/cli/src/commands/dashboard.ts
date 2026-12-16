@@ -15,7 +15,7 @@ import { diffFile, inspectStaging, readRepoFile, readStaged, renderUnifiedDiff, 
 import { clearGitRepositoryOverrides } from '@anvil/git'
 import { createCliInvoker, DASHBOARD_ACTION_TIMEOUT_MS } from '../mcp.ts'
 import { dashboardViewPreference, officeConfigHomeFromEnv, readOfficeConfig } from '../office/config.ts'
-import { startOffice } from '../office/launch.ts'
+import { officeStartupNote, startOffice } from '../office/launch.ts'
 import { parseOfficeOptions } from '../office/options.ts'
 import { resolveDashboardView } from '../office/view.ts'
 import { evidenceStore, headRevision, readVerificationEvidence } from './crew.ts'
@@ -152,9 +152,11 @@ export const dashboardCommand: Command = {
     '--office            start the portfolio Office board instead of the single-repo view',
     '--office-slot <slot>=<root>  set one fixed slot root; repeat once per slot',
     '--theme <id>        local theme id from ANVIL_CONFIG_HOME/themes/<id>',
-    '--dispatch          opt in, for this session only, to dispatch orders: an order',
-    '                    needs a typed approval in this terminal and nothing launches',
-    '                    yet. Off by default; no config file can enable it.',
+    '--dispatch          opt in, for this session only, to dispatch orders when the',
+    '                    Office is the view (--office or defaultView): an order needs',
+    '                    a typed approval in this terminal and nothing launches yet.',
+    '                    Off by default; no config file can enable it. An error with',
+    '                    --single or --repo.',
   ].join('\n'),
   flags: {
     json: { type: 'boolean', short: 'j' },
@@ -229,7 +231,7 @@ export const dashboardCommand: Command = {
 
     const configuredSlots = launched.config.slots
     const startupNotices = [...launched.configNotices, ...launched.theme.notices]
-    const note = 'Local; read-only. Open the URL once, then select Work for a repository from a card; stop with Ctrl+C.'
+    const note = officeStartupNote(launched.dispatch)
     ctx.out(
       {
         schemaVersion: 1,
