@@ -282,8 +282,18 @@ export function orderStoreDir(env: NodeJS.ProcessEnv = process.env): string {
  * checkout, refused rather than repaired when unsafe); each subdirectory is a fixed ASCII
  * name checked the same way.
  */
-export function prepareDispatchStore(repositoryRoot: string, env: NodeJS.ProcessEnv = process.env): DispatchStore {
-  const root = prepareProtectedStore(orderStoreDir(env), repositoryRoot, ORDER_STORE_IDENTITY)
+export function prepareDispatchStore(
+  repositoryRoot: string | readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): DispatchStore {
+  const dir = orderStoreDir(env)
+  const roots = typeof repositoryRoot === 'string' ? [repositoryRoot] : repositoryRoot
+  // The store must live outside every checkout it serves, so each root is checked. The
+  // preparation is idempotent: the first call creates and hardens, the rest only verify.
+  let root = dir
+  for (const repository of roots.length === 0 ? [process.cwd()] : roots) {
+    root = prepareProtectedStore(dir, repository, ORDER_STORE_IDENTITY)
+  }
   return {
     root,
     orders: ensurePrivateStoreDirectory(root, ['orders']),

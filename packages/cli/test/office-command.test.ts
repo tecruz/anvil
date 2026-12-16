@@ -13,6 +13,7 @@ import { connect, createServer as createNetServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { Readable } from 'node:stream'
+import { PassThrough, Writable } from 'node:stream'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { crc32 } from 'node:zlib'
@@ -1103,5 +1104,70 @@ describe('Office config and theme selection', () => {
     } finally {
       await launched.close()
     }
+  })
+
+  test('dispatch is a session-only opt-in, and only with a terminal', async () => {
+    const fixture = isolated()
+    const root = temp('anvil-office-command-dispatch-')
+    const anvil = makeRepo(fixture.git, join(root, 'anvil'), originFor('anvil'))
+    const configHome = temp('anvil-office-command-dispatch-config-')
+    writeOffice(configHome, { version: 1, slots: { anvil } })
+    const env = { ...fixture.env, ANVIL_ORDER_HOME: temp('anvil-office-command-dispatch-orders-') }
+
+    // Off by default: the page is told dispatch is not offered.
+    const off = await startOffice({ configHome, env, installSignalHandlers: false, invoke: fakeInvoke })
+    try {
+      assert.equal(off.dispatch, false)
+      const body = (await officeSession(off.server.url)).snapshot as unknown as { dispatch: { enabled: boolean } }
+      assert.equal(body.dispatch.enabled, false)
+    } finally {
+      await off.close()
+    }
+
+    // A pipe is not a review: no TTY, no dispatch, and nothing is left running.
+    const piped = new PassThrough() as PassThrough & { isTTY?: boolean }
+    await assert.rejects(
+      startOffice({
+        configHome,
+        env,
+        installSignalHandlers: false,
+        invoke: fakeInvoke,
+        dispatch: true,
+        dispatchInput: piped,
+        dispatchOutput: new Writable({ write: (_chunk, _encoding, callback) => callback() }),
+      }),
+      /dispatch needs an interactive terminal/,
+    )
+
+    // A terminal turns it on for this session only.
+    const tty = new PassThrough() as PassThrough & { isTTY?: boolean }
+    tty.isTTY = true
+    let written = ''
+    const output = new Writable({
+      write(chunk, _encoding, callback) {
+        written += String(chunk)
+        callback()
+      },
+    })
+    const on = await startOffice({
+      configHome,
+      env,
+      installSignalHandlers: false,
+      invoke: fakeInvoke,
+      dispatch: true,
+      dispatchInput: tty,
+      dispatchOutput: output,
+    })
+    try {
+      assert.equal(on.dispatch, true)
+      const body = (await officeSession(on.server.url)).snapshot as unknown as {
+        dispatch: { enabled: boolean; approval: string }
+      }
+      assert.deepEqual(body.dispatch, { enabled: true, approval: 'terminal' })
+    } finally {
+      tty.end()
+      await on.close()
+    }
+    assert.equal(written, '', 'nothing is printed until an order exists')
   })
 })

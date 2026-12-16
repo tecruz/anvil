@@ -17,6 +17,8 @@ export interface OfficeOptions {
   slots: Partial<Record<OfficeSlotName, string>>
   /** The flag value when `--theme` was given; null means "use office.json". */
   themeId: string | null
+  /** The session-only dispatch opt-in. Off unless `--dispatch` was passed. */
+  dispatch: boolean
 }
 
 function isOfficeSlotName(value: string): value is OfficeSlotName {
@@ -78,5 +80,5 @@ export function parseOfficeOptions(args: ParsedArgs): OfficeOptions {
   }
 
   const theme = args.values.theme
-  return { slots, themeId: typeof theme === 'string' ? theme : null }
+  return { slots, themeId: typeof theme === 'string' ? theme : null, dispatch: args.values.dispatch === true }
 }
