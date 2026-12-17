@@ -15,6 +15,7 @@ import { AnvilError } from '@anvil/core'
 import {
   assertInstructionWithinLimits,
   canTransition,
+  createDispatchBlock,
   createDispatchReceipt,
   createOrder,
   DISPATCH_LIMITS,
@@ -31,8 +32,12 @@ import {
   orderStoreDir,
   prepareDispatchStore,
   pruneTerminalOrders,
+  readDispatchBlock,
   readDispatchReceipt,
+  readDispatchResolution,
   readOrder,
+  recordDispatchResolution,
+  releaseDispatchBlock,
   transitionOrder,
   withDispatchLock,
 } from '../src/office/dispatch-store.ts'
@@ -297,6 +302,68 @@ describe('orders in a real store', () => {
     assert.ok(listOrderIds(own).includes(fresh))
     assert.ok(existsSync(join(own.orders, unknown)))
     assert.ok(existsSync(join(own.receipts, `${unknown}.jsonl`)))
+  })
+
+  test('a durable block is create-only and releases only after a resolution record', () => {
+    const own = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-dispatch-block-') })
+    const order = orderId()
+    const other = orderId()
+    const claim = dispatchClaimIdentity(target())
+    assert.equal(readDispatchBlock(own, claim).state, 'absent')
+    assert.equal(createDispatchBlock({ store: own, claimIdentity: claim, orderId: order }), 'created')
+    // Create-only: a second order cannot take a held claim.
+    assert.equal(createDispatchBlock({ store: own, claimIdentity: claim, orderId: other }), 'exists')
+    const held = readDispatchBlock(own, claim)
+    assert.equal(held.state === 'present' ? held.block.orderId : null, order)
+    // No resolution record and no order outcome yet: nothing releases it.
+    assert.equal(releaseDispatchBlock({ store: own, claimIdentity: claim, orderId: order }), 'still-held')
+    assert.equal(releaseDispatchBlock({ store: own, claimIdentity: claim, orderId: other }), 'held-by-another')
+    recordDispatchResolution({ store: own, orderId: order, child: { pid: 4242, alive: false }, note: 'inspected' })
+    assert.equal(releaseDispatchBlock({ store: own, claimIdentity: claim, orderId: order }), 'released')
+    assert.equal(readDispatchBlock(own, claim).state, 'absent')
+  })
+
+  test('a resolution record is create-only, bounded and validated on read', () => {
+    const own = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-dispatch-resolution-') })
+    const order = orderId()
+    assert.equal(readDispatchResolution(own, order).state, 'absent')
+    recordDispatchResolution({
+      store: own,
+      orderId: order,
+      child: { pid: null, alive: null },
+      note: 'no PID was recorded',
+    })
+    const read = readDispatchResolution(own, order)
+    assert.equal(read.state, 'present')
+    assert.equal(read.state === 'present' ? read.resolution.child.pid : 'x', null)
+    assert.throws(
+      () => recordDispatchResolution({ store: own, orderId: order, child: { pid: 1, alive: true } }),
+      /already exists/,
+    )
+    assert.throws(
+      () =>
+        recordDispatchResolution({ store: own, orderId: orderId(), child: { pid: 1, alive: true }, note: 'bad\nnote' }),
+      /control characters/,
+    )
+  })
+
+  test('a tampered block is unknown, never trusted', () => {
+    const own = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-dispatch-block-tamper-') })
+    const claim = dispatchClaimIdentity(target())
+    createDispatchBlock({ store: own, claimIdentity: claim, orderId: orderId() })
+    writeFileSync(
+      join(own.locks, `${claim}.block`),
+      JSON.stringify({
+        schemaVersion: 1,
+        orderId: 'a'.repeat(32),
+        claimIdentity: 'b'.repeat(64),
+        createdAt: new Date().toISOString(),
+      }),
+    )
+    const read = readDispatchBlock(own, claim)
+    assert.equal(read.state, 'unknown')
+    assert.match(read.state === 'unknown' ? read.reason : '', /another claim/)
+    assert.equal(releaseDispatchBlock({ store: own, claimIdentity: claim, orderId: 'a'.repeat(32) }), 'unknown')
   })
 
   test('the store is refused when it would live inside the repository it serves', () => {

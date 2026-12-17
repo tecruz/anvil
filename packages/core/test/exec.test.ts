@@ -453,6 +453,16 @@ describe('runProcess cancellation', () => {
     }
   })
 
+  test('onSpawn reports the direct child pid once, before the result', async () => {
+    const pids: Array<number | undefined> = []
+    const result = await runProcess(process.execPath, ['-e', 'process.stdout.write("ok")'], {
+      onSpawn: (pid) => pids.push(pid),
+    })
+    assert.equal(result.stdout, 'ok')
+    assert.equal(pids.length, 1)
+    assert.ok(typeof pids[0] === 'number' && pids[0] > 0)
+  })
+
   test('abort kills descendants after the group leader has exited', async () => {
     // The tree test above keeps the leader alive. This one lets it exit while a descendant
     // that inherited stdio keeps the pipes open, so `close` has not fired and a kill that

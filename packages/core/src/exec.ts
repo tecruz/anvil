@@ -70,6 +70,14 @@ export interface RunProcessOptions {
    * Omitting the signal keeps the original implementation, byte for byte.
    */
   signal?: AbortSignal
+  /**
+   * Called once with the direct child's pid as soon as it exists, before any output is
+   * read. It must not throw.
+   *
+   * On Windows with the job-object shepherd the direct child is the shepherd, not the
+   * target, so a recorded pid means "this tree may be running", never "this is the agent".
+   */
+  onSpawn?: (pid: number | undefined) => void
   /** Overridable for tests. Defaults to the real platform. */
   platform?: NodeJS.Platform
 }
@@ -545,6 +553,17 @@ function spawnCancellable(
       }
     } catch (err) {
       reject(err)
+      return
+    }
+
+    // The observer runs before output is read, so a caller that records the pid durably
+    // has it before any result can be mistaken for a completed run. A throwing observer
+    // must not leak the child it was told about.
+    try {
+      options.onSpawn?.(child.pid)
+    } catch (observerError) {
+      child.kill()
+      reject(observerError)
       return
     }
 

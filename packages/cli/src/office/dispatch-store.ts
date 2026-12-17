@@ -902,3 +902,201 @@ export function readDispatchReceipt(store: DispatchStore, orderId: string): Disp
     return { state: 'unknown', reason: `the receipt outcome is malformed: ${(cause as Error).message}` }
   }
 }
+
+/** A durable block: one order holds its claim until a resolution record exists. */
+export interface DispatchBlock {
+  schemaVersion: 1
+  orderId: string
+  claimIdentity: string
+  createdAt: string
+}
+
+export type DispatchBlockRead =
+  | { state: 'absent' }
+  | { state: 'present'; block: DispatchBlock }
+  | { state: 'unknown'; reason: string }
+
+const MAX_BLOCK_BYTES = 8 * 1024
+
+function blockPath(store: DispatchStore, claimIdentity: string): string {
+  if (!CLAIM_IDENTITY.test(claimIdentity)) {
+    throw new AnvilError(ErrorCode.Usage, 'The claim identity must be a lowercase hex digest')
+  }
+  return join(store.locks, `${claimIdentity}.block`)
+}
+
+/**
+ * Take the claim's durable block, create-only.
+ *
+ * Unlike the scoped directory locks, this file outlives the process: an order whose child
+ * may still be running keeps its claim blocked across restarts until a resolution record
+ * exists (ADR-0030, ADR-0033). `exists` means another order already holds the claim.
+ */
+export function createDispatchBlock(options: {
+  store: DispatchStore
+  claimIdentity: string
+  orderId: string
+  now?: Date
+}): 'created' | 'exists' {
+  assertOrderId(options.orderId)
+  const block: DispatchBlock = {
+    schemaVersion: 1,
+    orderId: options.orderId,
+    claimIdentity: options.claimIdentity,
+    createdAt: (options.now ?? new Date()).toISOString(),
+  }
+  const written = writePrivateStoreFileOnce(
+    blockPath(options.store, options.claimIdentity),
+    `${JSON.stringify(block)}\n`,
+  )
+  return written === 'written' ? 'created' : 'exists'
+}
+
+/** Read one block through the protected store rules; a disagreement is unknown. */
+export function readDispatchBlock(store: DispatchStore, claimIdentity: string): DispatchBlockRead {
+  const record = readPrivateStoreRecord(store.root, blockPath(store, claimIdentity), MAX_BLOCK_BYTES)
+  if (record.state === 'absent') return { state: 'absent' }
+  if (record.state === 'unknown') return { state: 'unknown', reason: record.reason }
+  try {
+    const value = JSON.parse(record.bytes.toString('utf8')) as unknown
+    if (!isRecord(value)) throw new Error('the block is not an object')
+    if (value.schemaVersion !== 1) throw new Error('the block schema version is not 1')
+    if (typeof value.orderId !== 'string' || !ORDER_ID.test(value.orderId)) throw new Error('the block names no order')
+    if (value.claimIdentity !== claimIdentity) throw new Error('the block names another claim')
+    if (!isIsoTimestamp(value.createdAt)) throw new Error('the block timestamp is malformed')
+    return {
+      state: 'present',
+      block: { schemaVersion: 1, orderId: value.orderId, claimIdentity, createdAt: value.createdAt },
+    }
+  } catch (cause) {
+    return { state: 'unknown', reason: `the dispatch block is malformed: ${(cause as Error).message}` }
+  }
+}
+
+/** Outcomes that end a hold without a resolution record: no child may still be running. */
+const RESOLVED_WITHOUT_RESOLUTION: readonly DispatchOrderState[] = [
+  'REFUSED',
+  'COMPLETED',
+  'TIMED-OUT',
+  'CANCELLED-RUNNING',
+]
+
+/**
+ * Remove a block, but only its own order's, and only when nothing may still be running.
+ *
+ * Two things end a hold: a recorded terminal outcome for the order, or the operator's
+ * separate resolution record. `UNKNOWN` and `DISPATCHED-UNCERTAIN` are neither -- the
+ * first is terminal but unresolved, the second is not terminal -- so they keep the block.
+ * A block held by another order is never stolen.
+ */
+export function releaseDispatchBlock(options: {
+  store: DispatchStore
+  claimIdentity: string
+  orderId: string
+}): 'released' | 'absent' | 'held-by-another' | 'still-held' | 'unknown' {
+  assertOrderId(options.orderId)
+  const read = readDispatchBlock(options.store, options.claimIdentity)
+  if (read.state === 'absent') return 'absent'
+  if (read.state === 'unknown') return 'unknown'
+  if (read.block.orderId !== options.orderId) return 'held-by-another'
+  if (readDispatchResolution(options.store, options.orderId).state !== 'present') {
+    const order = readOrder(options.store, options.orderId)
+    if (order.state !== 'present' || !RESOLVED_WITHOUT_RESOLUTION.includes(order.order.state)) return 'still-held'
+  }
+  try {
+    unlinkSync(blockPath(options.store, options.claimIdentity))
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause
+  }
+  return 'released'
+}
+
+/**
+ * The operator's separate resolution record for an uncertain order.
+ *
+ * It never rewrites the order: the order keeps its state and its receipt, and this record
+ * is what releases the claim's block. `child` records what was actually observed about the
+ * recorded PID, so "no PID was recorded" and "the child is gone" stay distinct.
+ */
+export interface DispatchResolution {
+  schemaVersion: 1
+  orderId: string
+  at: string
+  child: { pid: number | null; alive: boolean | null }
+  note: string
+}
+
+export type DispatchResolutionRead =
+  | { state: 'absent' }
+  | { state: 'present'; resolution: DispatchResolution }
+  | { state: 'unknown'; reason: string }
+
+function resolutionPath(store: DispatchStore, orderId: string): string {
+  return join(store.receipts, `${orderId}.resolution.json`)
+}
+
+/** Write the one resolution record for an order, create-only. */
+export function recordDispatchResolution(options: {
+  store: DispatchStore
+  orderId: string
+  child: { pid: number | null; alive: boolean | null }
+  note?: string
+  now?: Date
+}): DispatchResolution {
+  assertOrderId(options.orderId)
+  const note = options.note ?? ''
+  if (note.length > 512 || /[\u0000-\u001f\u007f]/.test(note)) {
+    throw new AnvilError(
+      ErrorCode.Usage,
+      'The resolution note must be at most 512 characters without control characters',
+    )
+  }
+  const resolution: DispatchResolution = {
+    schemaVersion: 1,
+    orderId: options.orderId,
+    at: (options.now ?? new Date()).toISOString(),
+    child: { pid: options.child.pid, alive: options.child.alive },
+    note,
+  }
+  const written = writePrivateStoreFileOnce(
+    resolutionPath(options.store, options.orderId),
+    `${JSON.stringify(resolution)}\n`,
+  )
+  if (written !== 'written') {
+    throw new AnvilError(ErrorCode.Usage, `A resolution record for order ${options.orderId} already exists`)
+  }
+  return resolution
+}
+
+/** Read one resolution record; a second record or a malformed one is unknown. */
+export function readDispatchResolution(store: DispatchStore, orderId: string): DispatchResolutionRead {
+  assertOrderId(orderId)
+  const record = readPrivateStoreRecord(store.root, resolutionPath(store, orderId), MAX_RECEIPT_BYTES)
+  if (record.state === 'absent') return { state: 'absent' }
+  if (record.state === 'unknown') return { state: 'unknown', reason: record.reason }
+  const lines = record.bytes
+    .toString('utf8')
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+  if (lines.length !== 1) return { state: 'unknown', reason: 'the resolution record is not exactly one line' }
+  try {
+    const value = JSON.parse(lines[0] as string) as unknown
+    if (!isRecord(value)) throw new Error('the resolution is not an object')
+    if (value.schemaVersion !== 1) throw new Error('the resolution schema version is not 1')
+    if (value.orderId !== orderId) throw new Error('the resolution names another order')
+    if (!isIsoTimestamp(value.at)) throw new Error('the resolution timestamp is malformed')
+    if (!isRecord(value.child)) throw new Error('the resolution child is malformed')
+    const pid = value.child.pid
+    const alive = value.child.alive
+    if (pid !== null && (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0))
+      throw new Error('the resolution pid is malformed')
+    if (alive !== null && typeof alive !== 'boolean') throw new Error('the resolution liveness is malformed')
+    if (typeof value.note !== 'string' || value.note.length > 512) throw new Error('the resolution note is malformed')
+    return {
+      state: 'present',
+      resolution: { schemaVersion: 1, orderId, at: value.at, child: { pid, alive }, note: value.note },
+    }
+  } catch (cause) {
+    return { state: 'unknown', reason: `the resolution record is malformed: ${(cause as Error).message}` }
+  }
+}

@@ -1,0 +1,416 @@
+/**
+ * The supervised launch of one approved dispatch order.
+ *
+ * A real protected store and a real worktree, with an injected run seam: no agent, no
+ * sandbox and no process is started. Each outcome is a different way the child can end,
+ * and the order, receipt and block are asserted together, because they must agree.
+ */
+
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, before, describe, test } from 'node:test'
+import type { OfficeSnapshot } from '@anvil/dashboard'
+import type { DispatchContainment } from '../src/office/dispatch-containment.ts'
+import { type DispatchLaunchRun, launchDispatchOrder, readDispatchChild } from '../src/office/dispatch-launch.ts'
+import { buildDispatchSelections, type DispatchSelection } from '../src/office/dispatch-selections.ts'
+import {
+  createDispatchReceipt,
+  createOrder,
+  type DispatchOrder,
+  type DispatchStore,
+  dispatchClaimIdentity,
+  prepareDispatchStore,
+  readDispatchBlock,
+  readDispatchReceipt,
+  readOrder,
+  transitionOrder,
+} from '../src/office/dispatch-store.ts'
+
+const roots: string[] = []
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true })
+})
+
+function temp(prefix: string): string {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
+  roots.push(dir)
+  return dir
+}
+
+let worktree: string
+let store: DispatchStore
+let command: { file: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }
+before(() => {
+  worktree = join(temp('anvil-launch-worktree-'), 'wt')
+  mkdirSync(worktree)
+  store = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-launch-store-') })
+  command = { file: process.execPath, args: ['-e', '0'], cwd: worktree, env: { PATH: process.env.PATH ?? '' } }
+})
+
+/** Each call is a different claim, so one test's durable block cannot refuse the next. */
+let claimSequence = 0
+
+function snapshot(): OfficeSnapshot {
+  claimSequence += 1
+  const key = `gh-${claimSequence}`
+  const at = '2026-12-17T10:00:00.000Z'
+  return {
+    schemaVersion: 1,
+    snapshotAt: at,
+    slots: [
+      {
+        name: 'anvil',
+        status: 'validated',
+        configuredRoot: process.cwd(),
+        canonicalRoot: process.cwd(),
+        reason: null,
+        youthAcademy: false,
+        sources: {
+          doctor: { status: 'ok', data: {}, error: null, argv: [], cwd: '/repo', snapshotAt: at },
+          plan: { status: 'ok', data: {}, error: null, argv: [], cwd: '/repo', snapshotAt: at },
+          crewStatus: {
+            status: 'ok',
+            data: {
+              crew: [
+                {
+                  key,
+                  branch: `${key}-fix`,
+                  worktree,
+                  present: true,
+                  worktreeMembership: 'verified',
+                  ticketRef: { provider: 'github', id: String(claimSequence), key, repository: 'tecruz/anvil' },
+                },
+              ],
+            },
+            error: null,
+            argv: [],
+            cwd: '/repo',
+            snapshotAt: at,
+          },
+        },
+      },
+    ],
+    themeId: null,
+    notices: [],
+  }
+}
+
+function freshSelection(): DispatchSelection {
+  const built = buildDispatchSelections(snapshot())
+  const id = [...built.selections.keys()][0]
+  assert.ok(id !== undefined)
+  const selection = built.selections.get(id)
+  assert.ok(selection !== undefined)
+  return selection
+}
+
+function approved(selection: DispatchSelection): { orderId: string; order: DispatchOrder } {
+  const order = createOrder({ store, target: selection, instruction: 'Fix the failing test.' })
+  transitionOrder({ store, orderId: order.orderId, to: 'LAUNCH-APPROVED' })
+  return { orderId: order.orderId, order }
+}
+
+const contained: DispatchContainment = {
+  ok: true,
+  platform: 'linux',
+  sandbox: 'bubblewrap',
+  network: 'private-proxy',
+  reason: null,
+}
+const refused: DispatchContainment = {
+  ok: false,
+  platform: 'win32',
+  sandbox: null,
+  network: null,
+  reason: 'no containment',
+}
+
+function stateOf(orderId: string): string {
+  const read = readOrder(store, orderId)
+  return read.state === 'present' ? read.order.state : read.state
+}
+
+function blockOf(claimIdentity: string): string {
+  const read = readDispatchBlock(store, claimIdentity)
+  return read.state === 'present' ? `present:${read.block.orderId}` : read.state
+}
+
+function receiptOf(orderId: string): string {
+  const read = readDispatchReceipt(store, orderId)
+  if (read.state !== 'present') return read.state
+  return read.outcome === null ? 'header-only' : `${read.outcome.outcome}:${read.outcome.detail ?? ''}`
+}
+
+function failRun(): DispatchLaunchRun {
+  return async () => assert.fail('the run must not start')
+}
+
+describe('a supervised dispatch launch', () => {
+  test('a contained, approved order runs once and records the pid, receipt and outcome', async () => {
+    const selection = freshSelection()
+    const claim = dispatchClaimIdentity(selection)
+    const { orderId } = approved(selection)
+    let spawned = 0
+    const result = await launchDispatchOrder({
+      store,
+      orderId,
+      selection,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: async (request) => {
+        spawned += 1
+        request.onSpawn(4242)
+        return { exitCode: 0 }
+      },
+    })
+    assert.equal(result.outcome, 'COMPLETED')
+    assert.equal(result.detail, 'exit-code:0')
+    assert.equal(spawned, 1)
+    assert.equal(stateOf(orderId), 'COMPLETED')
+    assert.equal(receiptOf(orderId), 'COMPLETED:exit-code:0')
+    const child = readDispatchChild(store, orderId)
+    assert.equal(child.state === 'present' ? child.child.pid : null, 4242)
+    assert.equal(blockOf(claim), 'absent')
+
+    // The order is terminal: a second launch is refused, not run again.
+    await assert.rejects(
+      launchDispatchOrder({
+        store,
+        orderId,
+        selection,
+        command,
+        containment: contained,
+        agentVersion: '2.3.0',
+        run: failRun(),
+      }),
+      /Only a LAUNCH-APPROVED order can launch/,
+    )
+  })
+
+  test('a non-zero exit is a completed run recorded with its code', async () => {
+    const selection = freshSelection()
+    const { orderId } = approved(selection)
+    const result = await launchDispatchOrder({
+      store,
+      orderId,
+      selection,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: async () => ({ exitCode: 3 }),
+    })
+    assert.equal(result.outcome, 'COMPLETED')
+    assert.equal(receiptOf(orderId), 'COMPLETED:exit-code:3')
+  })
+
+  test('refused containment stops before any spawn and writes no receipt', async () => {
+    const selection = freshSelection()
+    const claim = dispatchClaimIdentity(selection)
+    const { orderId } = approved(selection)
+    const result = await launchDispatchOrder({
+      store,
+      orderId,
+      selection,
+      command,
+      containment: refused,
+      agentVersion: '2.3.0',
+      run: failRun(),
+    })
+    assert.equal(result.outcome, 'REFUSED')
+    assert.equal(result.detail, 'containment-unavailable')
+    assert.equal(stateOf(orderId), 'REFUSED')
+    assert.equal(receiptOf(orderId), 'absent')
+    assert.equal(blockOf(claim), 'absent')
+  })
+
+  test('a worktree whose instance changed is refused before any spawn', async () => {
+    const selection = freshSelection()
+    const { orderId } = approved(selection)
+    const changed: DispatchSelection = {
+      ...selection,
+      rootIdentity: { ...selection.rootIdentity, ino: selection.rootIdentity.ino + 1n },
+    }
+    const result = await launchDispatchOrder({
+      store,
+      orderId,
+      selection: changed,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: failRun(),
+    })
+    assert.equal(result.outcome, 'REFUSED')
+    assert.equal(result.detail, 'selection-changed')
+    assert.equal(stateOf(orderId), 'REFUSED')
+  })
+
+  test('an unsupported agent version is refused before any spawn', async () => {
+    const selection = freshSelection()
+    const { orderId } = approved(selection)
+    const result = await launchDispatchOrder({
+      store,
+      orderId,
+      selection,
+      command,
+      containment: contained,
+      agentVersion: '2.4.0',
+      run: failRun(),
+    })
+    assert.equal(result.outcome, 'REFUSED')
+    assert.equal(result.detail, 'agent-version')
+  })
+
+  test('a claim already blocked by another order is refused', async () => {
+    const selection = freshSelection()
+    const claim = dispatchClaimIdentity(selection)
+    const first = approved(selection)
+    // A launch that stays uncertain keeps its block.
+    await launchDispatchOrder({
+      store,
+      orderId: first.orderId,
+      selection,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: async () => {
+        throw Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+      },
+    })
+    assert.equal(blockOf(claim), `present:${first.orderId}`)
+    const second = approved(selection)
+    const result = await launchDispatchOrder({
+      store,
+      orderId: second.orderId,
+      selection,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: failRun(),
+    })
+    assert.equal(result.outcome, 'REFUSED')
+    assert.equal(result.detail, 'claim-blocked')
+  })
+
+  test('a receipt that cannot be written refuses the order and leaves no block', async () => {
+    const selection = freshSelection()
+    const claim = dispatchClaimIdentity(selection)
+    const { orderId, order } = approved(selection)
+    createDispatchReceipt({ store, order, approval: { typed: orderId, at: new Date().toISOString() } })
+    const result = await launchDispatchOrder({
+      store,
+      orderId,
+      selection,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: failRun(),
+    })
+    assert.equal(result.outcome, 'REFUSED')
+    assert.equal(result.detail, 'receipt-write-failed')
+    assert.equal(stateOf(orderId), 'REFUSED')
+    assert.equal(blockOf(claim), 'absent', 'nothing can run, so nothing stays blocked')
+  })
+
+  test('the runtime cap records TIMED-OUT', async () => {
+    const selection = freshSelection()
+    const { orderId } = approved(selection)
+    const result = await launchDispatchOrder({
+      store,
+      orderId,
+      selection,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: async () => {
+        throw Object.assign(new Error('Command timed out after 5ms: x'), { killed: true, signal: 'SIGKILL' })
+      },
+    })
+    assert.equal(result.outcome, 'TIMED-OUT')
+    assert.equal(receiptOf(orderId), 'TIMED-OUT:runtime-cap')
+    assert.equal(stateOf(orderId), 'TIMED-OUT')
+  })
+
+  test('the output cap records CANCELLED-RUNNING, not success', async () => {
+    const selection = freshSelection()
+    const { orderId } = approved(selection)
+    const result = await launchDispatchOrder({
+      store,
+      orderId,
+      selection,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: async () => {
+        throw Object.assign(new Error('stdout maxBuffer length exceeded'), {
+          code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+        })
+      },
+    })
+    assert.equal(result.outcome, 'CANCELLED-RUNNING')
+    assert.equal(receiptOf(orderId), 'CANCELLED-RUNNING:output-cap')
+  })
+
+  test('a shutdown cancellation records CANCELLED-RUNNING after the teardown', async () => {
+    const selection = freshSelection()
+    const { orderId } = approved(selection)
+    const result = await launchDispatchOrder({
+      store,
+      orderId,
+      selection,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: async () => {
+        throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
+      },
+    })
+    assert.equal(result.outcome, 'CANCELLED-RUNNING')
+    assert.equal(receiptOf(orderId), 'CANCELLED-RUNNING:cancelled-after-teardown')
+  })
+
+  test('an ambiguous failure stays uncertain, keeps the block and records no outcome', async () => {
+    const selection = freshSelection()
+    const claim = dispatchClaimIdentity(selection)
+    const { orderId } = approved(selection)
+    const result = await launchDispatchOrder({
+      store,
+      orderId,
+      selection,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: async (request) => {
+        request.onSpawn(777)
+        throw Object.assign(new Error('unknown transport failure'), { code: 'ESPIPE' })
+      },
+    })
+    assert.equal(result.outcome, 'UNCERTAIN')
+    assert.equal(stateOf(orderId), 'DISPATCHED-UNCERTAIN')
+    assert.equal(receiptOf(orderId), 'header-only', 'no guessed outcome is written')
+    assert.equal(blockOf(claim), `present:${orderId}`, 'the claim stays blocked for resolution')
+    const child = readDispatchChild(store, orderId)
+    assert.equal(child.state === 'present' ? child.child.pid : null, 777)
+  })
+
+  test('a child that never started is a refused order with a finalized receipt', async () => {
+    const selection = freshSelection()
+    const { orderId } = approved(selection)
+    const result = await launchDispatchOrder({
+      store,
+      orderId,
+      selection,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: async () => {
+        throw Object.assign(new Error('spawn nope ENOENT'), { code: 'ENOENT' })
+      },
+    })
+    assert.equal(result.outcome, 'REFUSED')
+    assert.equal(receiptOf(orderId), 'REFUSED:spawn-failed')
+    assert.equal(stateOf(orderId), 'REFUSED')
+  })
+})
