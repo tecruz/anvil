@@ -14,6 +14,8 @@ import type { OfficeSlotName, OfficeSnapshot } from '@anvil/dashboard'
 import { createOfficeServer, type DashboardInvoke, type OfficeServerHandle } from '@anvil/dashboard'
 import { bundledOfficeAtlas } from './atlas.ts'
 import { type OfficeConfig, type OfficeConfigRead, officeConfigHomeFromEnv, readOfficeConfig } from './config.ts'
+import { DISPATCH_MODEL_HOST } from './dispatch-agent.ts'
+import { createDispatchRuntime, type DispatchRuntime } from './dispatch-runtime.ts'
 import { createDispatchSession, type DispatchSession } from './dispatch-session.ts'
 import { expirePendingOrders, prepareDispatchStore, pruneTerminalOrders } from './dispatch-store.ts'
 import { createOfficePortfolio, type OfficePortfolioLoad } from './portfolio-snapshot.ts'
@@ -151,6 +153,7 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
   // ADR-0030/ADR-0033: dispatch is a session-only opt-in, needs an interactive terminal for
   // the typed approval, and is never enabled by office.json or a repository value.
   let dispatchSession: DispatchSession | null = null
+  let dispatchRuntime: DispatchRuntime | null = null
   if (options.dispatch === true) {
     const roots = Object.values(effectiveConfig.slots).filter((root): root is string => typeof root === 'string')
     const store = prepareDispatchStore(roots.length === 0 ? [process.cwd()] : roots, options.env)
@@ -160,11 +163,21 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
     const maintenance = options.now === undefined ? {} : { now: options.now() }
     expirePendingOrders({ store, ...maintenance })
     pruneTerminalOrders({ store, ...maintenance })
+    // The bridge and proxy live for the listener; a platform without containment still
+    // gets a working Office, and the launch refuses each order with the reason.
+    dispatchRuntime = await createDispatchRuntime({
+      store,
+      modelHost: DISPATCH_MODEL_HOST,
+      ...(options.env === undefined ? {} : { env: options.env }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+    })
+    const runtime = dispatchRuntime
     dispatchSession = createDispatchSession({
       store,
       sessionId: token,
       input: dispatchInput,
       output: options.dispatchOutput ?? process.stderr,
+      launch: (input) => runtime.launch(input),
       ...(options.now === undefined ? {} : { now: options.now }),
     })
     if (dispatchSession.wiring === null) {
@@ -232,7 +245,11 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
         try {
           await dispatchSession?.close()
         } finally {
-          await server.close()
+          try {
+            await dispatchRuntime?.close()
+          } finally {
+            await server.close()
+          }
         }
       })().finally(removeSignalHandlers)
       await closing

@@ -15,6 +15,7 @@
  * builds the argv it would use.
  */
 
+import { isAbsolute } from 'node:path'
 import { runProcess } from '@anvil/core'
 
 /** The file the forwarder is written as, inside the CLI-owned bridge directory. */
@@ -108,18 +109,26 @@ export async function probeDispatchContainment(
   }
   const run: DispatchProbeRun =
     options.run ?? ((file, args) => runProcess(file, [...args]).then((result) => ({ exitCode: result.exitCode })))
+  // A missing tool rejects rather than returning an exit code; absence is a refusal, not a
+  // startup crash.
+  const attempt = async (file: string, args: readonly string[]): Promise<boolean> => {
+    try {
+      return (await run(file, args)).exitCode === 0
+    } catch {
+      return false
+    }
+  }
   let bubblewrap = false
   let userNamespaces = false
   let sandboxExec = false
   if (platform === 'linux') {
-    bubblewrap = (await run('bwrap', ['--version'])).exitCode === 0
+    bubblewrap = await attempt('bwrap', ['--version'])
     if (bubblewrap) {
       // A real sandboxed no-op: creating the namespace is the capability, not the version.
-      const probe = await run('bwrap', ['--unshare-user', '--ro-bind', '/', '/', '--', 'true'])
-      userNamespaces = probe.exitCode === 0
+      userNamespaces = await attempt('bwrap', ['--unshare-user', '--ro-bind', '/', '/', '--', 'true'])
     }
   } else if (platform === 'darwin') {
-    sandboxExec = (await run('/usr/bin/sandbox-exec', ['-p', '(version 1)(deny default)', 'true'])).exitCode === 0
+    sandboxExec = await attempt('/usr/bin/sandbox-exec', ['-p', '(version 1)(deny default)', 'true'])
   }
   return dispatchContainment({
     platform,
@@ -146,10 +155,21 @@ export interface LinuxSandboxOptions {
   env: Readonly<Record<string, string>>
   /** Directories hidden behind an empty tmpfs (the order and approval stores, config). */
   maskPaths?: readonly string[]
+  /**
+   * Extra host directories mounted read-only at the same path. The OpenCode binary and
+   * the Node binary may live under a masked directory (the home), so the launch binds
+   * their directories explicitly.
+   */
+  extraReadOnlyBinds?: readonly string[]
+  /** A writable directory created inside the sandbox, for the child's HOME. */
+  sandboxHome?: string
 }
 
 function requireAbsolute(value: string, label: string): void {
-  if (typeof value !== 'string' || !value.startsWith('/')) {
+  // Absolute for the host that assembles the command. On Linux that is a POSIX path; the
+  // Windows tests assemble the same argv from real Windows paths, and nothing runs it
+  // there because containment refuses first.
+  if (typeof value !== 'string' || !isAbsolute(value)) {
     throw new Error(`${label} must be an absolute path: ${String(value)}`)
   }
 }
@@ -171,6 +191,8 @@ export function linuxSandboxArgs(options: LinuxSandboxOptions): string[] {
   }
   if (options.command === '') throw new Error('The command is empty')
   for (const path of options.maskPaths ?? []) requireAbsolute(path, 'A masked path')
+  for (const path of options.extraReadOnlyBinds ?? []) requireAbsolute(path, 'A read-only bind')
+  if (options.sandboxHome !== undefined) requireAbsolute(options.sandboxHome, 'The sandbox home')
 
   const forwarder = `${options.bridgeDir}/${DISPATCH_FORWARDER_FILE}`
   const upstream = `unix:${options.bridgeDir}/${DISPATCH_PROXY_SOCKET_FILE}`
@@ -199,6 +221,13 @@ export function linuxSandboxArgs(options: LinuxSandboxOptions): string[] {
     // A fresh, empty tmpfs over the path hides whatever was there; it is never the store.
     args.push('--tmpfs', path)
   }
+  if (options.sandboxHome !== undefined) {
+    // The child's HOME: a writable directory inside the private /tmp tmpfs.
+    args.push('--dir', options.sandboxHome)
+  }
+  // Read-only support directories (the agent and Node binaries). They are bound after the
+  // masks so a binary under a masked home is still reachable, exactly like the worktree.
+  for (const path of options.extraReadOnlyBinds ?? []) args.push('--ro-bind', path, path)
   args.push(
     '--bind',
     options.worktree,

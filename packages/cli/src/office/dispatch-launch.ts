@@ -117,7 +117,13 @@ export interface LaunchDispatchOptions {
   store: DispatchStore
   orderId: string
   selection: DispatchSelection
-  command: DispatchLaunchCommand
+  /** The sandboxed command. Required unless a preflight refusal stops the launch first. */
+  command?: DispatchLaunchCommand
+  /**
+   * A refusal decided before the receipt is written, such as a missing agent binary or
+   * model credential. It ends the order `REFUSED` with this detail and no receipt.
+   */
+  preflight?: { ok: true } | { ok: false; detail: string }
   /** The containment answer for this host; a refusal stops before any spawn. */
   containment: DispatchContainment
   /** The detected OpenCode version. Anything but {@link DISPATCH_SUPPORTED_AGENT_VERSION} refuses. */
@@ -172,7 +178,12 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
     const verified = verifyDispatchSelection(options.selection)
     if (!verified.ok) return refuse('selection-changed')
     if (!options.containment.ok) return refuse('containment-unavailable')
+    // The caller's own preflight first: "no agent binary" is more precise than the
+    // "unknown version" it would imply, and a bad credential is not a version problem.
+    if (options.preflight !== undefined && !options.preflight.ok) return refuse(options.preflight.detail)
     if (options.agentVersion !== DISPATCH_SUPPORTED_AGENT_VERSION) return refuse('agent-version')
+    const command = options.command
+    if (command === undefined) return refuse('command-unavailable')
 
     if (createDispatchBlock({ store, claimIdentity, orderId, now: now() }) === 'exists') {
       return refuse('claim-blocked')
@@ -201,10 +212,10 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
     let detail = 'ambiguous-outcome'
     try {
       const result = await run({
-        file: options.command.file,
-        args: options.command.args,
-        cwd: options.command.cwd,
-        env: options.command.env,
+        file: command.file,
+        args: command.args,
+        cwd: command.cwd,
+        env: command.env,
         timeoutMs: options.runtimeMs ?? DISPATCH_LIMITS.runtimeMs,
         maxBuffer: options.outputBytes ?? DISPATCH_LIMITS.outputBytes,
         signal: options.signal ?? new AbortController().signal,

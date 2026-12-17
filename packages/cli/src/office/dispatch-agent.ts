@@ -17,6 +17,8 @@ import { pathWithin } from '@anvil/core'
 export const DISPATCH_AGENT_ID = 'anvil-dispatch'
 /** The fixed model. Changing it is a reviewed change to ADR-0033. */
 export const DISPATCH_MODEL = 'openrouter/anthropic/claude-sonnet-5.5'
+/** The model provider's host, the only host the dispatch proxy may reach. */
+export const DISPATCH_MODEL_HOST = 'openrouter.ai'
 /** The credential's name. Only its value is passed, never any other provider credential. */
 export const DISPATCH_MODEL_CREDENTIAL = 'OPENROUTER_API_KEY'
 
