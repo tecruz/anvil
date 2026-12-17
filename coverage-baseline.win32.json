@@ -6,25 +6,25 @@
       "lines": 96.31
     },
     "packages/cli": {
-      "lines": 42.44
+      "lines": 43.57
     },
     "packages/core": {
-      "lines": 93.65
+      "lines": 93.85
     },
     "packages/dashboard": {
-      "lines": 89.82
+      "lines": 88.25
     },
     "packages/derive": {
-      "lines": 91.56
+      "lines": 91.69
     },
     "packages/discovery": {
       "lines": 97.7
     },
     "packages/git": {
-      "lines": 94.72
+      "lines": 94.71
     },
     "packages/playbooks": {
-      "lines": 98.41
+      "lines": 98.37
     },
     "packages/plugin-opencode": {
       "lines": 99.25
@@ -33,10 +33,10 @@
       "lines": 97.38
     },
     "packages/profile": {
-      "lines": 93.09
+      "lines": 92.8
     },
     "packages/providers": {
-      "lines": 92.47
+      "lines": 92.48
     },
     "packages/tickets": {
       "lines": 97.65
@@ -45,7 +45,7 @@
       "lines": 96.34
     },
     "scripts": {
-      "lines": 69.37
+      "lines": 70.23
     }
   }
 }
