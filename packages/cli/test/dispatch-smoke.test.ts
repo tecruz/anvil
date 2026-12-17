@@ -6,6 +6,9 @@
  * money), so it is never part of the routine suite.
  *
  *   ANVIL_DISPATCH_SMOKE=1 OPENROUTER_API_KEY=... npm test -- packages/cli/test/dispatch-smoke.test.ts
+ *
+ * Set ANVIL_DISPATCH_SMOKE_MODEL (e.g. `openrouter/z-ai/glm-5.3:free`) to run on a free
+ * model instead of the fixed paid one.
  */
 
 import assert from 'node:assert/strict'
@@ -116,6 +119,11 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
       env: process.env,
       runtimeMs: 300_000,
       outputBytes: 1024 * 1024,
+      // A free model keeps the opt-in smoke test from spending credits; without it the
+      // fixed (paid) model is used, as in production.
+      ...(process.env.ANVIL_DISPATCH_SMOKE_MODEL === undefined
+        ? {}
+        : { model: process.env.ANVIL_DISPATCH_SMOKE_MODEL }),
     })
     try {
       assert.equal(runtime.containment.ok, true, `containment: ${runtime.containment.reason ?? ''}`)

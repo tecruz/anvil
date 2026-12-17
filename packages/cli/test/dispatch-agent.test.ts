@@ -56,6 +56,19 @@ describe('the dispatch agent config', () => {
     assert.equal(config.plugin, undefined)
     assert.equal(config.mcp, undefined)
   })
+
+  test('a smoke model is declared under its provider, and the default declares nothing extra', () => {
+    const smoke = JSON.parse(dispatchAgentConfig('openrouter/z-ai/glm-5.3:free')) as {
+      model: string
+      agent: Record<string, { model: string }>
+      provider: Record<string, { models: Record<string, unknown> }>
+    }
+    assert.equal(smoke.model, 'openrouter/z-ai/glm-5.3:free')
+    assert.equal(smoke.agent[DISPATCH_AGENT_ID]?.model, 'openrouter/z-ai/glm-5.3:free')
+    assert.ok(smoke.provider.openrouter?.models['z-ai/glm-5.3:free'])
+    const baseline = JSON.parse(dispatchAgentConfig()) as { provider?: unknown }
+    assert.equal(baseline.provider, undefined, 'the fixed model needs no declaration')
+  })
 })
 
 describe('the dispatch agent command', () => {

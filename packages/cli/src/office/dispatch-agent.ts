@@ -29,13 +29,13 @@ export const DISPATCH_MODEL_CREDENTIAL = 'OPENROUTER_API_KEY'
  * verify commands; fetching the web or driving a browser is denied. No plugin, MCP server
  * or project instruction file is named here.
  */
-export function dispatchAgentConfig(): string {
-  return JSON.stringify({
+export function dispatchAgentConfig(model: string = DISPATCH_MODEL): string {
+  const config: Record<string, unknown> = {
     $schema: 'https://opencode.ai/config.json',
-    model: DISPATCH_MODEL,
+    model,
     agent: {
       [DISPATCH_AGENT_ID]: {
-        model: DISPATCH_MODEL,
+        model,
         permission: {
           '*': 'deny',
           read: 'allow',
@@ -46,7 +46,19 @@ export function dispatchAgentConfig(): string {
         },
       },
     },
-  })
+  }
+  if (model !== DISPATCH_MODEL) {
+    // The smoke test's free model is not in OpenCode's model registry, so the CLI-owned
+    // config declares it under the provider it is reached through. The provider is the
+    // first segment of `provider/model`; the registry key is the rest.
+    const separator = model.indexOf('/')
+    if (separator > 0) {
+      const providerID = model.slice(0, separator)
+      const modelID = model.slice(separator + 1)
+      config.provider = { [providerID]: { models: { [modelID]: { name: `smoke ${modelID}` } } } }
+    }
+  }
+  return JSON.stringify(config)
 }
 
 export interface DispatchAgentCommandOptions {
@@ -66,6 +78,11 @@ export interface DispatchAgentCommandOptions {
   modelCredential: string
   /** Host values the child still needs, such as PATH and SystemRoot. */
   base: Readonly<Record<string, string>>
+  /**
+   * Test seam only: the opt-in smoke test names a free model. Production never passes
+   * this, so the fixed {@link DISPATCH_MODEL} is what a real launch runs.
+   */
+  model?: string
 }
 
 export interface DispatchAgentCommand {
@@ -97,6 +114,7 @@ export function dispatchAgentCommand(options: DispatchAgentCommandOptions): Disp
     throw new Error(`The model credential (${DISPATCH_MODEL_CREDENTIAL}) is empty`)
   }
 
+  const model = options.model ?? DISPATCH_MODEL
   const env: Record<string, string> = {
     ...options.base,
     HOME: options.homeDir,
@@ -107,7 +125,7 @@ export function dispatchAgentCommand(options: DispatchAgentCommandOptions): Disp
     XDG_CACHE_HOME: join(options.homeDir, '.cache'),
     XDG_STATE_HOME: join(options.homeDir, '.local', 'state'),
     // The config is the inline content; no project file, plugin or MCP server is read.
-    OPENCODE_CONFIG_CONTENT: dispatchAgentConfig(),
+    OPENCODE_CONFIG_CONTENT: dispatchAgentConfig(model),
     OPENCODE_CONFIG_DIR: options.configDir,
     OPENCODE_DISABLE_PROJECT_CONFIG: '1',
     // No self-update or model-list fetch: the network route is the proxy, and the run
@@ -126,7 +144,7 @@ export function dispatchAgentCommand(options: DispatchAgentCommandOptions): Disp
       '--agent',
       DISPATCH_AGENT_ID,
       '--model',
-      DISPATCH_MODEL,
+      model,
       '--format',
       'json',
       `Read ${options.promptPath} for the task, acceptance criteria and verify commands.`,

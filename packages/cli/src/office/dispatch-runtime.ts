@@ -51,6 +51,8 @@ export interface DispatchRuntimeOptions {
   /** Per-run caps; the store's table values when omitted. */
   runtimeMs?: number
   outputBytes?: number
+  /** Test seam only: the opt-in smoke test names a free model. Defaults to the fixed one. */
+  model?: string
   /** Test seams. None of them starts a process when provided. */
   containment?: DispatchContainment
   startProxy?: (options: { socketPath: string; allowedHost: string }) => Promise<DispatchProxy>
@@ -199,6 +201,7 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
                 homeDir: DISPATCH_SANDBOX_HOME,
                 configDir: DISPATCH_SANDBOX_HOME,
                 modelCredential: credential,
+                ...(options.model === undefined ? {} : { model: options.model }),
                 base: {
                   PATH: env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
                   TEMP: '/tmp',
