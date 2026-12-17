@@ -5,6 +5,7 @@
 - Accepted: 2026-12-04
 - Amended: 2026-12-04 (office hand-off, [ADR-0030](0030-office-handoff-to-opencode.md))
 - Amended: 2026-12-07 (opt-in default view and single card rendering, [ADR-0032](0032-office-optin-main-view.md))
+- Amended: 2026-12-16 (Presidency card grouping)
 - Companion to [ADR-0025](0025-local-dashboard.md)
 - Amends [ADR-0025](0025-local-dashboard.md) for the portfolio listener's routes and its
   three-source snapshot, separate from the single-repo refresh and staging view
@@ -170,6 +171,26 @@ reader](../../packages/worktrees/src/index.ts); it must distinguish failures fro
   transitions and PR auto-close directives. The CLI must pin effective push and PR
   destinations to the slot's repo and refuse on mismatch or uncertainty. The ticket rule
   blocks portfolio shipping, not the view-only MVP.
+
+## Amendment 2026-12-16: Presidency cards group slot-level facts
+
+Measured on the maintainer's `anvil` slot (13 plan suggestions), each Presidency
+recommendation card repeated the same eleven or twelve slot-level lines, the room list was
+6,367 px tall, and the other two slots' status cards started about seven screens down.
+
+- Each slot renders **one slot card** carrying the facts that are the same for all of its
+  suggestions: repository, snapshot timestamp, plan complete/partial and warnings, the exact
+  read command argv, checkout root, the Git-context note, doctor grade, audit-incomplete
+  lines, and the validated-root hand-off commands (with the "Open the printed startup URL"
+  instruction).
+- A recommendation card carries only what is unique to it: its title (prefixed with the
+  slot), the reason, and the suggestion id to rerun. The suggestion id is still the handle
+  that the slot card's read command returns.
+- All slot cards render before any recommendation card, in fixed slot order, so one
+  repository's suggestions cannot bury another slot's status. Recommendation cards stay in
+  CLI order within their slot.
+- Nothing is dropped: every fact above remains in the semantic list (ADR-0032's exactly-once
+  rule still holds), still without images, and still reachable by keyboard.
 
 ## Consequences
 

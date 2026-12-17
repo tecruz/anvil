@@ -943,10 +943,14 @@ describe('Office hand-off: browser client', () => {
 describe('Office hand-off: static boundaries', () => {
   test('the hand-off panel is semantic, before the scene, and has native labelled controls', () => {
     const handoffStart = OFFICE_HTML.indexOf('<section id="office-handoff"')
+    const dispatchStart = OFFICE_HTML.indexOf('<section id="office-dispatch"')
     const sceneStart = OFFICE_HTML.indexOf('<section id="office-scene"')
     assert.ok(handoffStart > 0)
-    assert.ok(handoffStart < sceneStart)
-    const panel = OFFICE_HTML.slice(handoffStart, sceneStart)
+    // Dispatch (opt-in, hidden by default) is the next section; slicing to the scene
+    // would count its controls as the hand-off's.
+    assert.ok(handoffStart < dispatchStart)
+    assert.ok(dispatchStart < sceneStart)
+    const panel = OFFICE_HTML.slice(handoffStart, dispatchStart)
     assert.equal((panel.match(/<select\b/g) ?? []).length, 2)
     assert.equal((panel.match(/<button\b/g) ?? []).length, 3)
     assert.doesNotMatch(panel, /<input\b|<textarea\b|contenteditable/i)
@@ -960,8 +964,8 @@ describe('Office hand-off: static boundaries', () => {
     assert.match(panel, /id="office-handoff-cancel"[^>]*>Cancel</)
     assert.match(panel, /id="office-handoff-reason"[^>]*role="status"[^>]*aria-live="polite"/)
     assert.match(panel, /id="office-handoff-status"[^>]*role="status"[^>]*aria-live="polite"/)
-    assert.match(panel, /Anvil's launcher target is OpenCode v2\.3\.0\./)
-    assert.match(panel, /The dispatch phase is not enabled\./)
+    // The launcher-target note lives once, in the questions panel; it is not repeated here.
+    assert.doesNotMatch(panel, /launcher target is OpenCode/)
     assert.match(panel, /Anvil cannot tell whether the prompt was pasted or used\./)
   })
 

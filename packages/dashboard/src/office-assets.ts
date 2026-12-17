@@ -237,7 +237,6 @@ ${OFFICE_SLOT_NAMES.map((name) => `            <option value="${name}">${name}</
   <section id="office-handoff" class="office-handoff" aria-labelledby="office-handoff-heading">
     <h2 id="office-handoff-heading">Hand off to OpenCode</h2>
     <p class="office-handoff-note">Preview an existing claim, then copy its prompt into OpenCode. The Office starts nothing; previewing, copying and cancelling make no request and do not refresh the snapshot.</p>
-    <p class="office-handoff-version">Anvil's launcher target is OpenCode v2.3.0. This Office does not detect or launch OpenCode. The dispatch phase is not enabled.</p>
     <details class="office-collapse" id="office-handoff-collapse" open>
       <summary class="office-collapse-summary">Claim form</summary>
       <fieldset class="office-handoff-form">
@@ -264,6 +263,27 @@ ${OFFICE_SLOT_NAMES.map((name) => `            <option value="${name}">${name}</
       <p id="office-handoff-status" class="office-handoff-status" role="status" aria-live="polite"></p>
     </div>
     <p class="office-handoff-clipboard-note">Anvil cannot tell whether the prompt was pasted or used. Your clipboard history is outside Anvil.</p>
+  </section>
+  <section id="office-dispatch" class="office-dispatch" aria-labelledby="office-dispatch-heading" hidden>
+    <h2 id="office-dispatch-heading">Dispatch a claim</h2>
+    <p class="office-dispatch-note">Creates one pending order for an existing claim. The order must then be approved by typing its id in the terminal that started this Office. Nothing launches, and this panel exists only when the Office was started with --dispatch.</p>
+    <p class="office-dispatch-field">
+      <label for="office-dispatch-selection">Claim to dispatch</label>
+      <select id="office-dispatch-selection"></select>
+    </p>
+    <p id="office-dispatch-refused" class="office-dispatch-refused" hidden></p>
+    <p class="office-dispatch-field">
+      <label for="office-dispatch-instruction">Instruction</label>
+      <textarea id="office-dispatch-instruction" rows="4"></textarea>
+    </p>
+    <div class="office-dispatch-actions">
+      <button id="office-dispatch-preview" type="button">Preview</button>
+      <button id="office-dispatch-accept" type="button" disabled>Confirm preview</button>
+      <button id="office-dispatch-order" type="button" disabled>Create order</button>
+      <button id="office-dispatch-cancel" type="button" disabled>Cancel</button>
+    </div>
+    <div id="office-dispatch-preview-area" class="office-dispatch-preview" hidden></div>
+    <p id="office-dispatch-status" class="office-dispatch-status" role="status" aria-live="polite"></p>
   </section>
   <section id="office-scene" class="office-scene" aria-labelledby="office-scene-heading" tabindex="-1" hidden>
     <h2 id="office-scene-heading">Office</h2>
@@ -441,7 +461,7 @@ textarea:focus, textarea:focus-visible, summary:focus, summary:focus-visible {
   overflow-wrap: anywhere;
 }
 #office-handoff-heading { margin: 0 0 0.35rem; font-size: 1.2rem; }
-.office-handoff-note, .office-handoff-version, .office-handoff-clipboard-note { color: var(--office-muted); font-size: 0.875rem; margin: 0.35rem 0; }
+.office-handoff-note, .office-handoff-clipboard-note { color: var(--office-muted); font-size: 0.875rem; margin: 0.35rem 0; }
 .office-handoff-form {
   border: 1px solid var(--office-border);
   border-radius: 0.5rem;
@@ -519,6 +539,57 @@ textarea:focus, textarea:focus-visible, summary:focus, summary:focus-visible {
 }
 .office-handoff-status { margin: 0.5rem 0 0; font-weight: 600; min-width: 0; }
 .office-handoff-status:empty { display: none; }
+.office-dispatch {
+  background: var(--office-panel);
+  border: 1px solid var(--office-border);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+  margin: 0 0 1.5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#office-dispatch-heading { margin: 0 0 0.35rem; font-size: 1.2rem; }
+.office-dispatch-note, .office-dispatch-refused { color: var(--office-muted); font-size: 0.875rem; margin: 0.35rem 0; }
+.office-dispatch-refused {
+  border-left: 4px solid var(--office-warning);
+  color: var(--office-warning);
+  padding: 0.35rem 0.5rem;
+  font-weight: 600;
+}
+.office-dispatch-field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.5rem 0;
+  min-width: 0;
+}
+.office-dispatch-field label { font-weight: 600; }
+.office-dispatch-field select, .office-dispatch-field textarea {
+  font: inherit;
+  color: var(--office-text);
+  background: var(--office-panel);
+  border: 1px solid var(--office-border);
+  border-radius: 0.3rem;
+  padding: 0.3rem 0.4rem;
+  max-width: 100%;
+  min-width: 0;
+}
+.office-dispatch-field select { width: auto; }
+.office-dispatch-field textarea { flex: 1 1 100%; resize: vertical; }
+.office-dispatch-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.office-dispatch-preview {
+  border: 1px solid var(--office-border);
+  border-radius: 0.5rem;
+  background: var(--office-panel);
+  padding: 0.5rem 0.75rem;
+  margin: 0.75rem 0 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.office-dispatch-preview-line { margin: 0.2rem 0; }
+.office-dispatch-status { margin: 0.5rem 0 0; font-weight: 600; min-width: 0; }
+.office-dispatch-status:empty { display: none; }
 main { max-width: none; width: 100%; margin: 0 auto; min-width: 0; }
 .office-scene { margin: 1rem 0 1.5rem; min-width: 0; }
 /* The skip link moves focus to the section itself. Plain :focus covers browsers whose
@@ -694,10 +765,12 @@ ${spriteRules()}
   .office-header { padding: 0.35rem 0; }
   .office-room-nav { padding: 0.25rem 0; gap: 0.4rem; }
   .office-questions, .office-handoff { padding: 0.4rem; margin: 0.35rem 0 0.25rem; }
+  /* The two forms share the first row; the dispatch panel (only with --dispatch) spans. */
+  .office-dispatch { grid-column: 1 / -1; }
   .office-questions-form, .office-handoff-form { margin: 0.4rem 0 0; padding: 0.35rem 0.5rem 0.5rem; }
   .office-question-field, .office-handoff-field { margin: 0.3rem 0; }
   .office-questions-note, .office-questions-version,
-  .office-handoff-note, .office-handoff-version, .office-handoff-clipboard-note { margin: 0.15rem 0; }
+  .office-handoff-note, .office-handoff-clipboard-note { margin: 0.15rem 0; }
   #office-questions-heading, #office-handoff-heading { margin: 0 0 0.2rem; font-size: 1.05rem; }
   .office-scene { margin: 0.35rem 0 1rem; }
   #office-scene-heading { font-size: 1.1rem; margin: 0.15rem 0 0.15rem; }

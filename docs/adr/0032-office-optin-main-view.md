@@ -11,6 +11,7 @@
 - Names [ADR-0029](0029-presentation-only-png-themes.md): theme labels still never reach the
   semantic list
 - Restates [ADR-0030](0030-office-handoff-to-opencode.md): Phase C (dispatch) stays OFF
+- Amended: 2026-12-16 (both tool forms start collapsed at every width)
 
 ## Context
 
@@ -118,6 +119,24 @@ and the first list section, one native
 anchor away, working without JavaScript. After dedupe, the Presidency cards are the first
 cards in the list directly below the floor. The floor remains reachable through the skip
 link, which is visible below 64rem and shown on focus from 64rem.
+
+## Amendment 2026-12-16: the tool forms start collapsed at every width
+
+Measured at 1440x900, the two tool forms occupied the whole first viewport (the scene began
+at y = 480, the first Presidency card at y = 1,113), although the board is meant to answer
+"what do I need to do next?" first. ADR-0028's opening position and this ADR's
+`Opening position` section are unchanged: nothing is auto-focused or reordered.
+
+- The HTML keeps both `<details>` elements **open**, so without JavaScript every control is
+  still visible. The script closes both once at load, at every width, and then leaves them
+  alone: a user toggle wins, a snapshot refresh never re-collapses, and there is no
+  viewport-driven reopening. The earlier narrow-only collapse and its media listener are
+  removed.
+- DOM order stays `questions < hand-off < scene < list`. The compact jump to the board is
+  the always-visible room navigation: Presidency is its first link and the first list
+  section, one native anchor away, working without JavaScript.
+- The OpenCode launcher-target note appears once, in the questions panel, instead of
+  verbatim in both panels.
 
 ## Consequences
 

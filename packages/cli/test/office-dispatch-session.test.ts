@@ -127,6 +127,26 @@ describe('the dispatch session', () => {
     }
   })
 
+  test('the page is offered only labeled selections, never the worktree identity', async () => {
+    const term = terminal()
+    const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const listed = wiring.listSelections?.()
+      assert.ok(listed !== undefined, 'the session offers its selections to the page')
+      assert.equal(listed.selections.length, 1)
+      assert.equal(listed.selections[0]?.claimKey, 'gh-42')
+      assert.equal(listed.selections[0]?.ticket?.key, 'gh-42')
+      assert.equal('rootIdentity' in (listed.selections[0] ?? {}), false, 'the instance identity stays in the CLI')
+      // Nothing was refused in this snapshot.
+      assert.deepEqual(listed.refused, [])
+    } finally {
+      await session.close()
+    }
+  })
+
   test('creating an order takes the lock, stores a PENDING order and queues its approval', async () => {
     const term = terminal()
     const session = createDispatchSession({
@@ -159,6 +179,165 @@ describe('the dispatch session', () => {
       const after = readOrder(store, created.orderId)
       assert.equal(after.state === 'present' ? after.order.state : null, 'LAUNCH-APPROVED')
     } finally {
+      await session.close()
+    }
+  })
+
+  test('an approved order is launched once, with the selection it was approved for', async () => {
+    const term = terminal()
+    const launches: Array<{ orderId: string; selection: string }> = []
+    let reachedLaunch: () => void = () => {}
+    const launched = new Promise<void>((resolve) => {
+      reachedLaunch = resolve
+    })
+    const session = createDispatchSession({
+      store,
+      sessionId: 's',
+      input: term.input,
+      output: term.output,
+      launch: async (input) => {
+        launches.push({ orderId: input.orderId, selection: input.selection.id })
+        reachedLaunch()
+        return { outcome: 'COMPLETED', detail: 'exit-code:0' }
+      },
+    })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const { orderId } = await wiring.createPendingOrder({
+        selection,
+        instruction: INSTRUCTION,
+        instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+        sessionId: 's',
+      })
+      term.input.write(`${orderId}\n`)
+      await launched
+      await session.close()
+      assert.deepEqual(launches, [{ orderId, selection: selection.id }])
+      assert.match(term.text(), new RegExp(`Dispatch ${orderId}: COMPLETED \\(exit-code:0\\)`))
+    } finally {
+      await session.close()
+    }
+  })
+
+  test('a refused approval launches nothing', async () => {
+    const term = terminal()
+    let launched = 0
+    const session = createDispatchSession({
+      store,
+      sessionId: 's',
+      input: term.input,
+      output: term.output,
+      launch: async () => {
+        launched += 1
+        return { outcome: 'COMPLETED', detail: 'exit-code:0' }
+      },
+    })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      await wiring.createPendingOrder({
+        selection,
+        instruction: INSTRUCTION,
+        instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+        sessionId: 's',
+      })
+      term.input.write('not-the-order-id\n')
+      await session.close()
+      assert.equal(launched, 0)
+    } finally {
+      await session.close()
+    }
+  })
+
+  test('closing the session aborts a launch that is still running', async () => {
+    const term = terminal()
+    let aborted = false
+    let reachedLaunch: () => void = () => {}
+    const launched = new Promise<void>((resolve) => {
+      reachedLaunch = resolve
+    })
+    const session = createDispatchSession({
+      store,
+      sessionId: 's',
+      input: term.input,
+      output: term.output,
+      launch: (input) =>
+        new Promise((resolve) => {
+          reachedLaunch()
+          input.signal.addEventListener('abort', () => {
+            aborted = true
+            resolve({ outcome: 'CANCELLED-RUNNING', detail: 'cancelled-after-teardown' })
+          })
+        }),
+    })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const { orderId } = await wiring.createPendingOrder({
+        selection,
+        instruction: INSTRUCTION,
+        instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+        sessionId: 's',
+      })
+      term.input.write(`${orderId}\n`)
+      // Wait until the launch is actually running, then shut down.
+      await launched
+      await session.close()
+      assert.equal(aborted, true)
+    } finally {
+      await session.close()
+    }
+  })
+
+  test('closing the session cancels an unanswered approval and skips the queue behind it', async () => {
+    const term = terminal()
+    const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const instruction = 'Fix the failing test.'
+      const create = async (): Promise<string> =>
+        (
+          await wiring.createPendingOrder({
+            selection,
+            instruction,
+            instructionDigest: dispatchInstructionDigest(instruction),
+            sessionId: 's',
+          })
+        ).orderId
+      const first = await create()
+      // The second order queues behind the first prompt.
+      const second = await create()
+      // Let the queue start reading the terminal, then shut down without a keystroke.
+      await new Promise((resolve) => setImmediate(resolve))
+      const settled = await Promise.race([
+        session.close().then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
+      ])
+      assert.equal(settled, true, 'close must not wait for an answer')
+      for (const orderId of [first, second]) {
+        const read = readOrder(store, orderId)
+        assert.equal(
+          read.state === 'present' ? read.order.state : null,
+          'PENDING',
+          'shutdown approves and launches nothing',
+        )
+      }
+    } finally {
+      term.input.end()
       await session.close()
     }
   })

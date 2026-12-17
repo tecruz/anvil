@@ -57,27 +57,60 @@ export function renderDispatchApproval(order: DispatchOrder): string {
 }
 
 /**
- * Read one line from the terminal.
+ * Read one line from the terminal, or give up when the listener shuts down.
  *
  * A stream that is not a TTY is refused before anything is asked: a pipe is not a review,
- * and ADR-0030 says no interactive TTY means no dispatch.
+ * and ADR-0030 says no interactive TTY means no dispatch. `null` means the read was
+ * cancelled by the shutdown signal, which is not the operator refusing.
  */
-function readLine(input: NodeJS.ReadableStream & { isTTY?: boolean }, output: NodeJS.WritableStream): Promise<string> {
+function readLine(
+  input: NodeJS.ReadableStream & { isTTY?: boolean },
+  output: NodeJS.WritableStream,
+  signal?: AbortSignal,
+): Promise<string | null> {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(null)
+      return
+    }
     const iface = createInterface({ input, output, terminal: false })
     let answered = false
-    iface.once('line', (line) => {
+    const finish = (line: string | null): void => {
+      if (answered) return
       answered = true
+      signal?.removeEventListener('abort', onAbort)
       iface.close()
       resolve(line)
-    })
-    iface.once('close', () => {
-      if (!answered) resolve('')
-    })
+    }
+    const onAbort = (): void => finish(null)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    iface.once('line', (line) => finish(line))
+    iface.once('close', () => finish(''))
   })
 }
 
-export type DispatchApprovalResult = 'approved' | 'refused' | 'no-terminal'
+/**
+ * At or past the persisted pending deadline, the order is over.
+ *
+ * The exact boundary expires, matching expirePendingOrders: a deadline belongs to the
+ * order, not to when its approval prompt happens to be shown, so a prompt that waited in the
+ * queue cannot reset it.
+ */
+function expireIfPastDeadline(store: DispatchStore, order: DispatchOrder, now: Date): boolean {
+  if (Date.parse(order.pendingExpiresAt) > now.getTime()) return false
+  const latest = readOrder(store, order.orderId)
+  if (latest.state === 'present' && latest.order.state === 'PENDING') {
+    try {
+      transitionOrder({ store, orderId: order.orderId, to: 'EXPIRED', now, detail: 'pending-order-expired' })
+    } catch {
+      // Another process moved it between the read and the transition. It is no longer a
+      // pending order either way, so the refusal below is still the honest answer.
+    }
+  }
+  return true
+}
+
+export type DispatchApprovalResult = 'approved' | 'refused' | 'no-terminal' | 'cancelled'
 
 /**
  * Ask for, and consume, the typed approval of one `PENDING` order.
@@ -93,6 +126,10 @@ export async function approveDispatchOrder(options: {
   binding: DispatchBinding
   input?: NodeJS.ReadableStream & { isTTY?: boolean }
   output?: NodeJS.WritableStream
+  /** Aborted when the Office shuts down; the prompt then resolves without an answer. */
+  signal?: AbortSignal
+  /** Injected by tests, so the pending deadline can be pinned. */
+  now?: () => Date
 }): Promise<DispatchApprovalResult> {
   const input = options.input ?? (process.stdin as NodeJS.ReadableStream & { isTTY?: boolean })
   const output = options.output ?? process.stderr
@@ -115,9 +152,19 @@ export async function approveDispatchOrder(options: {
 
   if (input.isTTY !== true) return 'no-terminal'
 
+  const now = options.now?.() ?? new Date()
+  if (expireIfPastDeadline(options.store, before.order, now)) {
+    output.write('\nDispatch not approved: the order expired before it was reviewed.\n')
+    return 'refused'
+  }
+
   const approval = options.authority.issueApproval(options.binding, before.order.orderId)
   output.write(renderDispatchApproval(before.order))
-  const typed = await readLine(input, output)
+  const typed = await readLine(input, output, options.signal)
+  if (typed === null) {
+    output.write('\nDispatch cancelled: the Office is shutting down.\n')
+    return 'cancelled'
+  }
 
   const verdict = options.authority.typeApproval(approval.id, typed.trim())
   if (verdict !== 'approved') {
@@ -129,14 +176,16 @@ export async function approveDispatchOrder(options: {
     return 'refused'
   }
 
-  // Revalidate after the approval, before acting on it: the same binding and still pending.
+  // Revalidate after the approval, before acting on it: the same binding, still pending,
+  // and not past its deadline while the operator was typing.
   const after = readOrder(options.store, options.orderId)
   if (
     after.state !== 'present' ||
     after.order.state !== 'PENDING' ||
-    after.order.instructionDigest !== options.binding.instructionDigest
+    after.order.instructionDigest !== options.binding.instructionDigest ||
+    expireIfPastDeadline(options.store, after.order, options.now?.() ?? new Date())
   ) {
-    output.write('\nDispatch not approved: the order changed while you were typing.\n')
+    output.write('\nDispatch not approved: the order changed or expired while you were typing.\n')
     return 'refused'
   }
 

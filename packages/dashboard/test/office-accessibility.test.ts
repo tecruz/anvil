@@ -442,7 +442,13 @@ describe('Office keyboard semantics', () => {
     assert.match(OFFICE_HTML, /id="office-question-result"[^>]*role="status"/)
     assert.match(OFFICE_HTML, /id="office-question-result"[^>]*aria-live="polite"/)
     assert.doesNotMatch(OFFICE_HTML, /id="office-questions"[\s\S]*?<input\b/)
-    assert.doesNotMatch(OFFICE_HTML, /<textarea\b/)
+    // The questions panel stays select-only. The one free-text field on the page is the
+    // dispatch instruction, in its own opt-in panel, and only with --dispatch.
+    const questionsStart = OFFICE_HTML.indexOf('<section id="office-questions"')
+    const handoffStart = OFFICE_HTML.indexOf('<section id="office-handoff"')
+    assert.doesNotMatch(OFFICE_HTML.slice(questionsStart, handoffStart), /<textarea\b/)
+    assert.equal((OFFICE_HTML.match(/<textarea\b/g) ?? []).length, 1)
+    assert.match(OFFICE_HTML, /<textarea id="office-dispatch-instruction"/)
     assert.match(OFFICE_CSS, /select:focus[^}]*{[^}]*outline:\s*3px solid var\(--office-focus\)/s)
     assert.match(OFFICE_CSS, /\.office-question-field\s*{[^}]*flex-wrap:\s*wrap;/s)
     assert.match(OFFICE_CSS, /\.office-question-field select\s*{[^}]*max-width:\s*100%;/s)
@@ -454,10 +460,14 @@ describe('Office keyboard semantics', () => {
 
   test('the hand-off panel has labelled selects, a live region, described buttons and reflow-safe CSS', () => {
     const handoffStart = OFFICE_HTML.indexOf('<section id="office-handoff"')
+    const dispatchStart = OFFICE_HTML.indexOf('<section id="office-dispatch"')
     const sceneStart = OFFICE_HTML.indexOf('<section id="office-scene"')
     assert.ok(handoffStart > 0)
-    assert.ok(handoffStart < sceneStart)
-    const panel = OFFICE_HTML.slice(handoffStart, sceneStart)
+    // The dispatch panel (opt-in, hidden by default) sits between them, so the slice ends
+    // at the next section rather than swallowing its controls.
+    assert.ok(handoffStart < dispatchStart)
+    assert.ok(dispatchStart < sceneStart)
+    const panel = OFFICE_HTML.slice(handoffStart, dispatchStart)
     assert.match(panel, /<label for="office-handoff-slot">Slot<\/label>/)
     assert.match(panel, /<label for="office-handoff-claim">Claim<\/label>/)
     assert.match(panel, /<select id="office-handoff-slot">/)
@@ -477,6 +487,23 @@ describe('Office keyboard semantics', () => {
     assert.match(OFFICE_CLIENT_SCRIPT, /office-handoff-reason/)
     assert.match(OFFICE_CLIENT_SCRIPT, /office-handoff-status/)
     assert.match(OFFICE_CLIENT_SCRIPT, /Preview ready\. Review it, then choose Copy prompt\./)
+  })
+
+  test('the dispatch panel is labelled, hidden by default and uses the shared focus treatment', () => {
+    const dispatchStart = OFFICE_HTML.indexOf('<section id="office-dispatch"')
+    const sceneStart = OFFICE_HTML.indexOf('<section id="office-scene"')
+    assert.ok(dispatchStart > 0)
+    assert.ok(dispatchStart < sceneStart)
+    const panel = OFFICE_HTML.slice(dispatchStart, sceneStart)
+    assert.match(panel, /aria-labelledby="office-dispatch-heading"/)
+    assert.match(panel, /hidden>/)
+    assert.match(panel, /<label for="office-dispatch-selection">Claim to dispatch<\/label>/)
+    assert.match(panel, /<label for="office-dispatch-instruction">Instruction<\/label>/)
+    assert.match(panel, /id="office-dispatch-status"[^>]*role="status"[^>]*aria-live="polite"/)
+    assert.match(
+      OFFICE_CSS,
+      /\.office-dispatch-field select, \.office-dispatch-field textarea\s*{[^}]*max-width:\s*100%;/s,
+    )
   })
 
   test('every card is a named tab stop and every sprite is hidden from assistive technology', () => {
@@ -545,10 +572,7 @@ describe('Office layout', () => {
     // The status line lives inside the preview popover, so "Preview ready" or "Copied" never
     // grows the panel. The clipboard note stays in normal flow after the preview area.
     assert.doesNotMatch(cssRule('.office-handoff-status'), /position:/)
-    assert.doesNotMatch(
-      cssRule('.office-handoff-note, .office-handoff-version, .office-handoff-clipboard-note'),
-      /position:/,
-    )
+    assert.doesNotMatch(cssRule('.office-handoff-note, .office-handoff-clipboard-note'), /position:/)
     const handoffStart = OFFICE_HTML.indexOf('<section id="office-handoff"')
     const sceneStart = OFFICE_HTML.indexOf('<section id="office-scene"')
     assert.ok(handoffStart > 0 && sceneStart > handoffStart)
@@ -596,7 +620,7 @@ describe('Office layout', () => {
     assert.doesNotMatch(outside, /\.office-question-field,\s*\.office-handoff-field\s*{[^}]*margin:\s*0\.3rem/)
     assert.doesNotMatch(
       outside,
-      /\.office-questions-note,\s*\.office-questions-version,\s*\.office-handoff-note,\s*\.office-handoff-version,\s*\.office-handoff-clipboard-note\s*{[^}]*margin:\s*0\.15rem 0/,
+      /\.office-questions-note,\s*\.office-questions-version,\s*\.office-handoff-note,\s*\.office-handoff-clipboard-note\s*{[^}]*margin:\s*0\.15rem 0/,
     )
     assert.doesNotMatch(outside, /\.office-scene\s*{[^}]*margin:\s*0\.35rem 0 1rem/)
     assert.doesNotMatch(outside, /#office-scene-heading\s*{[^}]*font-size:\s*1\.1rem/)
@@ -736,7 +760,8 @@ describe('Office small-screen and system-theme support', () => {
 
     assert.match(OFFICE_CLIENT_SCRIPT, /office-questions-collapse/)
     assert.match(OFFICE_CLIENT_SCRIPT, /office-handoff-collapse/)
-    assert.match(OFFICE_CLIENT_SCRIPT, /matchMedia/)
+    // One collapse at load at every width; no width-driven reopening (ADR-0032 amendment).
+    assert.doesNotMatch(OFFICE_CLIENT_SCRIPT, /matchMedia/)
   })
 
   test('room links, the skip link and the summary meet the 24px target outside the compact block', () => {

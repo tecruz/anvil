@@ -14,8 +14,10 @@ import type { OfficeSlotName, OfficeSnapshot } from '@anvil/dashboard'
 import { createOfficeServer, type DashboardInvoke, type OfficeServerHandle } from '@anvil/dashboard'
 import { bundledOfficeAtlas } from './atlas.ts'
 import { type OfficeConfig, type OfficeConfigRead, officeConfigHomeFromEnv, readOfficeConfig } from './config.ts'
+import { DISPATCH_MODEL_HOST } from './dispatch-agent.ts'
+import { createDispatchRuntime, type DispatchRuntime } from './dispatch-runtime.ts'
 import { createDispatchSession, type DispatchSession } from './dispatch-session.ts'
-import { prepareDispatchStore } from './dispatch-store.ts'
+import { expirePendingOrders, prepareDispatchStore, pruneTerminalOrders } from './dispatch-store.ts'
 import { createOfficePortfolio, type OfficePortfolioLoad } from './portfolio-snapshot.ts'
 import { loadOfficeTheme, type OfficeThemeSelection } from './theme.ts'
 
@@ -65,6 +67,16 @@ export interface OfficeLaunch {
 
 const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 } as const
 
+/**
+ * The startup line, in text and JSON alike. It says what the listener can do: the default
+ * Office is read-only, and a dispatch session accepts orders but launches nothing.
+ */
+export function officeStartupNote(dispatch: boolean): string {
+  return dispatch
+    ? 'Local. Dispatch is on for this session: an order needs a typed approval in this terminal, and nothing launches yet. Open the URL once, then select Work for a repository from a card; stop with Ctrl+C.'
+    : 'Local; read-only. Open the URL once, then select Work for a repository from a card; stop with Ctrl+C.'
+}
+
 function bindFailure(error: unknown, port: number): AnvilError {
   if (error instanceof AnvilError) return error
   const detail = error instanceof Error ? error.message : String(error)
@@ -85,6 +97,16 @@ function bindFailure(error: unknown, port: number): AnvilError {
  * with exit status 1 and no open listener.
  */
 export async function startOffice(options: OfficeLaunchOptions = {}): Promise<OfficeLaunch> {
+  // ADR-0030/ADR-0033: dispatch needs the terminal for the typed approval. Refuse before
+  // reading config, probing slots or creating the order store, so a refused opt-in leaves
+  // no state behind and cannot make a piped invocation look like a started session.
+  const dispatchInput = options.dispatchInput ?? (process.stdin as NodeJS.ReadableStream & { isTTY?: boolean })
+  if (options.dispatch === true && dispatchInput.isTTY !== true) {
+    throw new AnvilError(ErrorCode.Usage, '--dispatch is unavailable: dispatch needs an interactive terminal', {
+      hint: 'Dispatch needs an interactive terminal that can show the typed approval.',
+    })
+  }
+
   const configHome = options.configHome ?? officeConfigHomeFromEnv(options.env)
   const read = (options.readConfig ?? readOfficeConfig)({ configHome })
 
@@ -131,14 +153,31 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
   // ADR-0030/ADR-0033: dispatch is a session-only opt-in, needs an interactive terminal for
   // the typed approval, and is never enabled by office.json or a repository value.
   let dispatchSession: DispatchSession | null = null
+  let dispatchRuntime: DispatchRuntime | null = null
   if (options.dispatch === true) {
     const roots = Object.values(effectiveConfig.slots).filter((root): root is string => typeof root === 'string')
     const store = prepareDispatchStore(roots.length === 0 ? [process.cwd()] : roots, options.env)
+    // ADR-0033: a listener start reconciles the store it is about to serve. Pending orders
+    // past their persisted deadline expire (including across a restart), and old terminal
+    // records are pruned -- except an unresolved UNKNOWN, which prune keeps.
+    const maintenance = options.now === undefined ? {} : { now: options.now() }
+    expirePendingOrders({ store, ...maintenance })
+    pruneTerminalOrders({ store, ...maintenance })
+    // The bridge and proxy live for the listener; a platform without containment still
+    // gets a working Office, and the launch refuses each order with the reason.
+    dispatchRuntime = await createDispatchRuntime({
+      store,
+      modelHost: DISPATCH_MODEL_HOST,
+      ...(options.env === undefined ? {} : { env: options.env }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+    })
+    const runtime = dispatchRuntime
     dispatchSession = createDispatchSession({
       store,
       sessionId: token,
-      input: options.dispatchInput ?? (process.stdin as NodeJS.ReadableStream & { isTTY?: boolean }),
+      input: dispatchInput,
       output: options.dispatchOutput ?? process.stderr,
+      launch: (input) => runtime.launch(input),
       ...(options.now === undefined ? {} : { now: options.now }),
     })
     if (dispatchSession.wiring === null) {
@@ -201,8 +240,17 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
     try {
       closing ??= (async () => {
         // The approval queue reads the terminal; stop it before the listener goes away.
-        await dispatchSession?.close()
-        await server.close()
+        // The listener still closes if that cleanup fails: a stuck prompt must not leave
+        // the server accepting requests.
+        try {
+          await dispatchSession?.close()
+        } finally {
+          try {
+            await dispatchRuntime?.close()
+          } finally {
+            await server.close()
+          }
+        }
       })().finally(removeSignalHandlers)
       await closing
     } catch {

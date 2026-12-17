@@ -1018,6 +1018,17 @@ describe('the dashboard page', () => {
     }
   }
 
+  /** Every element under a node, in document order: the fake DOM has no selector engine. */
+  function allElements(root: FakeElement): FakeElement[] {
+    const all: FakeElement[] = []
+    const visit = (node: FakeElement): void => {
+      all.push(node)
+      for (const child of node.children) visit(child)
+    }
+    visit(root)
+    return all
+  }
+
   function keyEvent(key: string, modifiers: KeyModifiers = {}): KeyEvent {
     return {
       key,
@@ -1753,7 +1764,7 @@ describe('the dashboard page', () => {
     assert.equal(wrapper.getAttribute('tabindex'), '0')
     assert.equal(tables.length, 1, 'exactly one table is rendered')
     assert.equal(wrapper.children[0], tables[0], 'the table lives inside the wrapper')
-    assert.equal(tables[0]?.children[0]?.children.length, 4, 'the four columns are unchanged')
+    assert.equal(tables[0]?.children[0]?.children.length, 5, 'the four columns plus the selection control')
 
     // The default map view renders no table, so nothing there is wrapped.
     const mapTarget = new FakeElement('div')
@@ -2292,6 +2303,26 @@ describe('the dashboard page', () => {
     assert.match(text, /\.github\/workflows\/ci\.yml:45/)
     assert.match(text, /Read-only citations/)
     assert.doesNotMatch(text, /not an exhaustive CI inventory and not a pass claim/)
+
+    const disclosures = allElements(nodes.get('#task-brief') as FakeElement).filter((node) => node.tag === 'details')
+    assert.equal(disclosures.length, 1, 'one file is one disclosure')
+    assert.equal(disclosures[0]?.children[0]?.tag, 'summary', 'the compact line is the keyboard-reachable summary')
+    assert.match(disclosures[0]?.children[0]?.textContent ?? '', /\.github\/workflows\/ci\.yml — 1 citation/)
+
+    // More citations in the same file stay grouped; another file is its own disclosure.
+    ;(context as Record<string, unknown>).__brief = {
+      ...brief,
+      workflowReferences: [
+        { file: '.github/workflows/ci.yml', line: 45 },
+        { file: '.github/workflows/ci.yml', line: 46 },
+        { file: '.github/workflows/eval.yml', line: 9 },
+      ],
+    }
+    runInContext('state.brief = __brief; renderTask(document, __snapshot);', context)
+    const grouped = allElements(nodes.get('#task-brief') as FakeElement)
+      .filter((node) => node.tag === 'details')
+      .map((node) => node.children[0]?.textContent)
+    assert.deepEqual(grouped, ['.github/workflows/ci.yml — 2 citations', '.github/workflows/eval.yml — 1 citation'])
   })
 
   test('an action result stays visible across a re-render', () => {
@@ -2628,6 +2659,227 @@ describe('the dashboard page', () => {
     assert.match(area?.value ?? '', /java \(missing\): not on PATH/)
     copy?.listeners.click?.[0]?.()
     assert.equal(copy?.textContent, 'Selected — press Ctrl+C')
+  })
+
+  test('a snapshot load is announced and exposed as busy state', async () => {
+    const nodes = new Map<string, FakeElement>(
+      [
+        'task',
+        'task-text',
+        'task-submit',
+        'task-error',
+        'task-suggestions',
+        'task-brief',
+        'task-map',
+        'snapshot-error',
+        'refresh-error',
+        'repository',
+        'context',
+        'work',
+        'refresh',
+        'scope',
+        'stamp',
+        'notes',
+        'load-status',
+      ].map((id) => [`#${id}`, new FakeElement('section')]),
+    )
+    nodes.set('main', new FakeElement('main'))
+    const document = {
+      createElement: (tag: string) => new FakeElement(tag),
+      querySelector: (id: string) => nodes.get(id),
+      querySelectorAll: () => [],
+    }
+    const source = <T>(data: T) => ({ ok: true, data, error: null, fetchedAt: 'now', command: 'anvil fake' })
+    const snapshot = {
+      schemaVersion: 1 as const,
+      fetchedAt: 'now',
+      repository: { doctor: source({}), ready: source({}), plan: source({ suggestions: [] }), profile: source({}) },
+      context: { brief: source({}), staged: source({}) },
+      work: { crew: source({ crew: [] }) },
+      verification: {
+        status: 'unavailable' as const,
+        reason: 'unavailable',
+        currentRevision: null,
+        incompleteCount: 0,
+        evidence: [],
+      },
+      notes: [],
+    }
+    let release: (() => void) | null = null
+    const fetchStub = async (url: string) => {
+      if (url.startsWith('/api/snapshot')) {
+        return await new Promise((resolve) => {
+          release = () => resolve({ ok: true, json: async () => snapshot })
+        })
+      }
+      return { ok: false, status: 404, json: async () => ({}) }
+    }
+    const context = createContext({ document, console, fetch: fetchStub })
+    runInContext(JS.replace('load(false);', ''), context)
+    const settle = (): void => {
+      const done = release
+      release = null
+      done?.()
+    }
+
+    const loading = runInContext('load(false)', context) as Promise<void>
+    assert.equal(nodes.get('#load-status')?.textContent, 'Loading snapshot...')
+    assert.equal(nodes.get('main')?.getAttribute('aria-busy'), 'true')
+    assert.equal(nodes.get('#refresh')?.disabled, true)
+    assert.equal(nodes.get('#refresh')?.textContent, 'Loading...')
+    settle()
+    await loading
+    assert.equal(nodes.get('#load-status')?.textContent, '')
+    assert.equal(nodes.get('main')?.getAttribute('aria-busy'), 'false')
+    assert.equal(nodes.get('#refresh')?.disabled, false)
+    assert.equal(nodes.get('#refresh')?.textContent, 'Refresh')
+
+    const refreshing = runInContext('load(true)', context) as Promise<void>
+    assert.equal(nodes.get('#load-status')?.textContent, 'Refreshing snapshot...')
+    assert.equal(nodes.get('#refresh')?.textContent, 'Refreshing...')
+    settle()
+    await refreshing
+    assert.equal(nodes.get('#load-status')?.textContent, '')
+  })
+
+  test('the suggestion empty state names the filter instead of claiming plan found nothing', () => {
+    const parent = new FakeElement('div')
+    const context = createContext({
+      document: {
+        createElement: (tag: string) => new FakeElement(tag),
+        querySelector: () => ({ addEventListener() {} }),
+        querySelectorAll: () => [],
+      },
+      __parent: parent,
+    })
+    runInContext(JS.replace('load(false);', ''), context)
+    ;(context as Record<string, unknown>).__snap = {
+      repository: {
+        plan: {
+          ok: true,
+          data: {
+            suggestions: [
+              { id: 'a', tier: 'official' },
+              { id: 'b', tier: 'community' },
+              { id: 'c', tier: 'derived', external: true },
+            ],
+          },
+        },
+      },
+    }
+    runInContext('renderSuggestions(__parent, __snap)', context)
+    assert.match(parent.text(), /anvil plan returned 3 suggestions/)
+    assert.match(parent.text(), /none is a derived repository fix/)
+    assert.match(parent.text(), /Repository tab lists all of them/)
+
+    runInContext(
+      'renderSuggestions(__parent, { repository: { plan: { ok: true, data: { suggestions: [{ id: "only", tier: "official" }] } } } })',
+      context,
+    )
+    assert.match(parent.text(), /returned 1 suggestion,/, 'one suggestion is singular')
+
+    runInContext(
+      'renderSuggestions(__parent, { repository: { plan: { ok: true, data: { suggestions: [] } } } })',
+      context,
+    )
+    assert.match(parent.text(), /returned no suggestion/)
+  })
+
+  test('the claim and ship controls have persistent labels, not only a placeholder', () => {
+    const parent = new FakeElement('div')
+    const context = createContext({
+      document: {
+        createElement: (tag: string) => new FakeElement(tag),
+        querySelector: () => ({ addEventListener() {} }),
+        querySelectorAll: () => [],
+      },
+      __parent: parent,
+    })
+    runInContext(JS.replace('load(false);', ''), context)
+    ;(context as Record<string, unknown>).__snapshot = {
+      work: { crew: { ok: true, data: { crew: [{ key: 'claim-1' }] } } },
+    }
+    runInContext('state.snapshot = __snapshot; renderActions(__parent)', context)
+
+    const all = allElements(parent)
+    const labels = all.filter((node) => node.tag === 'label')
+    const input = all.find((node) => node.tag === 'input')
+    const select = all.find((node) => node.tag === 'select')
+    assert.ok(input)
+    assert.ok(select)
+    assert.equal((input as unknown as { placeholder: string }).placeholder, 'ticket reference')
+    assert.equal((input as unknown as { id: string }).id, 'claim-ticket')
+    assert.equal((select as unknown as { id: string }).id, 'ship-claim')
+    assert.ok(
+      labels.some(
+        (label) =>
+          (label as unknown as { htmlFor: string }).htmlFor === 'claim-ticket' &&
+          /Ticket reference/.test(label.textContent),
+      ),
+      'the ticket input has a label bound to it',
+    )
+    assert.ok(
+      labels.some(
+        (label) =>
+          (label as unknown as { htmlFor: string }).htmlFor === 'ship-claim' && /Claim to ship/.test(label.textContent),
+      ),
+      'the ship select has a label bound to it',
+    )
+  })
+
+  test('map nodes and edges are keyboard controls in both views, and focus survives the re-render', () => {
+    const target = new FakeElement('div')
+    const brief = {
+      title: 'Task',
+      map: {
+        schemaVersion: 1,
+        focus: 'Task',
+        nodes: [
+          { id: 'file:a', label: 'a.ts', kind: 'file', reason: 'matched', evidence: 'a-evidence' },
+          { id: 'module:x', label: 'x', kind: 'module', reason: 'dependency', evidence: 'x-evidence' },
+        ],
+        edges: [{ from: 'file:a', to: 'module:x', label: 'located in', evidence: 'edge-evidence' }],
+        hasUnknown: false,
+      },
+    }
+    const fakeDocument = {
+      createElement: (tag: string) => new FakeElement(tag),
+      querySelector: () => new FakeElement('button'),
+      querySelectorAll: () => [],
+    }
+    const context = createContext({ document: fakeDocument })
+    ;(context as Record<string, unknown>).__target = target
+    ;(context as Record<string, unknown>).__brief = brief
+    runInContext(JS.replace('load(false);', ''), context)
+    runInContext('renderTaskMap(__target, __brief)', context)
+    const byFocus = (key: string): FakeElement | undefined =>
+      allElements(target).find((node) => node.dataset.focus === key)
+
+    // In the map view an edge is a real button, so Enter and Space work natively.
+    const edge = byFocus('edge:file:a::module:x')
+    assert.ok(edge)
+    assert.equal(edge.tag, 'button')
+    assert.equal(edge.getAttribute('aria-pressed'), 'false')
+    edge.listeners.click?.[0]?.()
+    const selectedEdge = byFocus('edge:file:a::module:x')
+    assert.notEqual(selectedEdge, edge, 'the card is re-rendered')
+    assert.equal(selectedEdge?.getAttribute('aria-pressed'), 'true')
+    assert.equal(selectedEdge?.focused, true, 'focus follows the selection instead of dropping to the body')
+    assert.match(target.text(), /edge-evidence/)
+
+    // The active mode is exposed, and switching mode keeps focus too.
+    assert.equal(byFocus('mode:map')?.getAttribute('aria-pressed'), 'true')
+    byFocus('mode:list')?.listeners.click?.[0]?.()
+    assert.equal(byFocus('mode:list')?.getAttribute('aria-pressed'), 'true')
+    assert.equal(byFocus('mode:list')?.focused, true)
+
+    // The list view keeps every edge selectable from the keyboard, with the same key.
+    const listEdge = byFocus('edge:file:a::module:x')
+    assert.ok(listEdge)
+    assert.equal(listEdge.textContent, 'Select')
+    assert.equal(listEdge.getAttribute('aria-pressed'), 'true', 'the list reflects the map selection')
+    listEdge.listeners.click?.[0]?.()
+    assert.equal(byFocus('edge:file:a::module:x')?.focused, true)
   })
 })
 

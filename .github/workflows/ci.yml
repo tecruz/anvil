@@ -95,6 +95,13 @@ jobs:
           console.log(`node ${process.versions.node} matches the engines floor ${range}`);
           NODE
 
+      # The Linux containment test runs the real bubblewrap argv this repository
+      # generates. It skips itself where bubblewrap is absent, so installing it here is
+      # what turns that test into evidence instead of a skip.
+      - name: install bubblewrap (Linux containment test)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+
       - run: npm ci
 
       # The full check runs on both lanes, not a smoke test on the floor: CI_PARITY says CI
@@ -195,8 +202,9 @@ jobs:
   # silently compare different measurements. Moving majors is a deliberate re-arm
   # (`npm run check:coverage -- --write-baseline`), reviewed like any other file.
   #
-  # Advisory for now: it is not a required check until it has run once and is added to
-  # branch protection by a maintainer.
+  # Required by classic branch protection (the ninth context, after the eight the main
+  # ruleset also lists); keep the job name stable, because a rename silently un-requires it.
+  # Only win32 has a committed baseline, so this runs on Windows only.
   coverage:
     name: coverage ratchet (Windows)
     runs-on: windows-latest

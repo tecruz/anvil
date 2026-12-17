@@ -180,6 +180,43 @@ describe('approving a pending order', () => {
     )
   })
 
+  test('an order past its pending deadline is expired before anything is shown', async () => {
+    const order = pendingOrder()
+    const deadline = Date.parse(order.pendingExpiresAt)
+    const term = terminal(order.orderId)
+    const result = await approveDispatchOrder({
+      store,
+      orderId: order.orderId,
+      authority: authority(),
+      binding: bindingFor(order),
+      input: term.input,
+      output: term.output,
+      now: () => new Date(deadline),
+    })
+    assert.equal(result, 'refused')
+    assert.match(term.text(), /expired before it was reviewed/)
+    assert.doesNotMatch(term.text(), /Type the order id/, 'an expired order is never reviewed')
+    const read = readOrder(store, order.orderId)
+    assert.equal(read.state === 'present' ? read.order.state : null, 'EXPIRED')
+  })
+
+  test('one millisecond before the deadline the order is still reviewed', async () => {
+    const order = pendingOrder()
+    const deadline = Date.parse(order.pendingExpiresAt)
+    const result = await approveDispatchOrder({
+      store,
+      orderId: order.orderId,
+      authority: authority(),
+      binding: bindingFor(order),
+      input: terminal('not-the-id').input,
+      output: terminal('').output,
+      now: () => new Date(deadline - 1),
+    })
+    assert.equal(result, 'refused')
+    const read = readOrder(store, order.orderId)
+    assert.equal(read.state === 'present' ? read.order.state : null, 'PENDING', 'a wrong answer leaves it pending')
+  })
+
   test('a terminal approval cannot be replayed: the order is no longer pending', async () => {
     const order = pendingOrder()
     const first = terminal(order.orderId)

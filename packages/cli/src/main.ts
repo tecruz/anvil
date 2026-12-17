@@ -31,6 +31,7 @@ import { clearGitRepositoryOverrides, discoverRepo, type GitRepoInfo } from '@an
 import { configCommand } from './commands/config.ts'
 import { crewCommand } from './commands/crew.ts'
 import { dashboardCommand } from './commands/dashboard.ts'
+import { dispatchCommand } from './commands/dispatch.ts'
 import { doctorCommand, profileCommand } from './commands/doctor.ts'
 import { briefCommand, initCommand } from './commands/init.ts'
 import { mcpCommand } from './commands/mcp.ts'
@@ -62,6 +63,7 @@ export const COMMANDS: Command[] = [
   configCommand,
   crewCommand,
   dashboardCommand,
+  dispatchCommand,
   doctorCommand,
   initCommand,
   issueCommand,

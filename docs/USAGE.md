@@ -742,27 +742,28 @@ anvil ready --fail-on-blocked
 Every command takes `--json` and `--no-color`, and `--help` prints the flags it
 accepts. This table is the summary; the help text is the contract.
 
-| Command           | What it does                                                                                                                                                                                                                                                                                                         |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `anvil doctor`    | Audit AI-readiness and score the repository. `--layer`, `--fail-on <severity>`, `--strict`, `--max-files <n>`.                                                                                                                                                                                                       |
-| `anvil init`      | Derive AGENTS.md, a verify skill and a review command. `--with-mirrors` also stages thin Claude/Cursor/Copilot instruction mirrors. `--apply` writes them.                                                                                                                                                           |
-| `anvil plan`      | Rank fixes as derived / official / community. `--tier`, `--limit`, `--offline`, `--refresh`, `--include-satisfied`.                                                                                                                                                                                                  |
-| `anvil profile`   | Detect the stack and emit a ProjectProfile. Reads files, never runs a build. `--max-files <n>`.                                                                                                                                                                                                                      |
-| `anvil ready`     | Report what an AI needs here and whether it is available: `verified`, `blocked` or `unknown`. `--check` probes the environment, `--fail-on-blocked` gates CI.                                                                                                                                                        |
-| `anvil setup`     | `plan`, `fetch`, `validate`, `approve`, `approval`, `revoke`, `apply` - inspect-only owner-command proposals, one create-only execution plan from the closed adapter registry (`local-skill`, and `pinned-skill` after an explicit `fetch`), its single-use approval grant, and one journaled application.           |
-| `anvil brief`     | Emit verified facts for an LLM step, with the `gaps`, evidence-use rules and open context questions kept explicit. `--for agents\|commands\|skills\|all`.                                                                                                                                                            |
-| `anvil issue`     | `show`, `list`, `create`, `comment`, `set-state`, `pull`, `refresh`, `sync`. `--provider local\|github\|jira`.                                                                                                                                                                                                       |
-| `anvil claim`     | Branch, worktree and context bundle for one ticket. `--provider local\|github\|jira`.                                                                                                                                                                                                                                |
-| `anvil crew`      | `up`, `status`, `verify` — several tickets at once. `up` takes `--provider local\|github\|jira`.                                                                                                                                                                                                                     |
-| `anvil status`    | Every claim, and what would be lost if it were released.                                                                                                                                                                                                                                                             |
-| `anvil ship`      | Verify, push, open the pull request, update the ticket.                                                                                                                                                                                                                                                              |
-| `anvil release`   | Tear down a claim's worktree, and optionally its branch.                                                                                                                                                                                                                                                             |
-| `anvil auth`      | Check ticket-provider access and print the command that fixes it.                                                                                                                                                                                                                                                    |
-| `anvil config`    | `show`, `path`, `init` — inspect or scaffold configuration.                                                                                                                                                                                                                                                          |
-| `anvil playbook`  | `list`, `show`, `check`, `add`, `discover` — the guidance registry.                                                                                                                                                                                                                                                  |
-| `anvil mcp`       | Serve `doctor`, `plan` and `crew status` to MCP clients over stdio. Read-only.                                                                                                                                                                                                                                       |
-| `anvil dashboard` | Loopback-only overview of a task brief, readiness, context and work. `--repo <dir>`, `--single`, `--port <n>`. Add `--office` for the three-slot portfolio board with `--office-slot <slot>=<root>` and `--theme <id>`; a bare `anvil dashboard` opens the Office when `office.json` sets `"defaultView": "office"`. |
-| `anvil version`   | The anvil version and the JSON schema version.                                                                                                                                                                                                                                                                       |
+| Command           | What it does                                                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `anvil doctor`    | Audit AI-readiness and score the repository. `--layer`, `--fail-on <severity>`, `--strict`, `--max-files <n>`.                                                                                                                                                                                                                                                                                    |
+| `anvil init`      | Derive AGENTS.md, a verify skill and a review command. `--with-mirrors` also stages thin Claude/Cursor/Copilot instruction mirrors. `--apply` writes them.                                                                                                                                                                                                                                        |
+| `anvil plan`      | Rank fixes as derived / official / community. `--tier`, `--limit`, `--offline`, `--refresh`, `--include-satisfied`.                                                                                                                                                                                                                                                                               |
+| `anvil profile`   | Detect the stack and emit a ProjectProfile. Reads files, never runs a build. `--max-files <n>`.                                                                                                                                                                                                                                                                                                   |
+| `anvil ready`     | Report what an AI needs here and whether it is available: `verified`, `blocked` or `unknown`. `--check` probes the environment, `--fail-on-blocked` gates CI.                                                                                                                                                                                                                                     |
+| `anvil setup`     | `plan`, `fetch`, `validate`, `approve`, `approval`, `revoke`, `apply` - inspect-only owner-command proposals, one create-only execution plan from the closed adapter registry (`local-skill`, and `pinned-skill` after an explicit `fetch`), its single-use approval grant, and one journaled application.                                                                                        |
+| `anvil brief`     | Emit verified facts for an LLM step, with the `gaps`, evidence-use rules and open context questions kept explicit. `--for agents\|commands\|skills\|all`.                                                                                                                                                                                                                                         |
+| `anvil issue`     | `show`, `list`, `create`, `comment`, `set-state`, `pull`, `refresh`, `sync`. `--provider local\|github\|jira`.                                                                                                                                                                                                                                                                                    |
+| `anvil claim`     | Branch, worktree and context bundle for one ticket. `--provider local\|github\|jira`.                                                                                                                                                                                                                                                                                                             |
+| `anvil crew`      | `up`, `status`, `verify` — several tickets at once. `up` takes `--provider local\|github\|jira`.                                                                                                                                                                                                                                                                                                  |
+| `anvil status`    | Every claim, and what would be lost if it were released.                                                                                                                                                                                                                                                                                                                                          |
+| `anvil ship`      | Verify, push, open the pull request, update the ticket.                                                                                                                                                                                                                                                                                                                                           |
+| `anvil release`   | Tear down a claim's worktree, and optionally its branch.                                                                                                                                                                                                                                                                                                                                          |
+| `anvil auth`      | Check ticket-provider access and print the command that fixes it.                                                                                                                                                                                                                                                                                                                                 |
+| `anvil config`    | `show`, `path`, `init` — inspect or scaffold configuration.                                                                                                                                                                                                                                                                                                                                       |
+| `anvil playbook`  | `list`, `show`, `check`, `add`, `discover` — the guidance registry.                                                                                                                                                                                                                                                                                                                               |
+| `anvil mcp`       | Serve `doctor`, `plan` and `crew status` to MCP clients over stdio. Read-only.                                                                                                                                                                                                                                                                                                                    |
+| `anvil dashboard` | Loopback-only overview of a task brief, readiness, context and work. `--repo <dir>`, `--single`, `--port <n>`. Add `--office` for the three-slot portfolio board with `--office-slot <slot>=<root>` and `--theme <id>`; a bare `anvil dashboard` opens the Office when `office.json` sets `"defaultView": "office"`. `--dispatch` (interactive terminal only) opts in to the dispatch order flow. |
+| `anvil dispatch`  | `resolve <order-id>` - record the operator resolution for an uncertain Office dispatch order and release its claim block. `--note <text>`, `--accept-uncertainty`.                                                                                                                                                                                                                                |
+| `anvil version`   | The anvil version and the JSON schema version.                                                                                                                                                                                                                                                                                                                                                    |
 
 ### The local dashboard
 
@@ -938,10 +939,10 @@ to another room. The floor scales at 1.5x (96px tiles and sprite frames) and scr
 its own viewport when it is taller or wider than the window; the page itself does not scroll
 sideways for up to eight claims at 1280px.
 
-Below 64rem a visible skip link jumps straight to the floor (from 64rem it appears only when
-focused), and the question and claim forms sit behind native `<details>` toggles. The page
-closes them once at load on a narrow screen; they are open in the HTML, so every control
-stays visible without JavaScript. The page also follows the system's `prefers-color-scheme` (light
+A skip link jumps straight to the floor (it is always visible below 64rem and appears only
+when focused from 64rem), and the question and claim forms sit behind native `<details>`
+toggles. The page closes both once at load at every width; they are open in the HTML, so
+every control stays visible without JavaScript, and a form you open stays open. The page also follows the system's `prefers-color-scheme` (light
 or dark) and Windows high-contrast mode, while the decorative floor keeps its bundled atlas.
 
 The listener binds to `127.0.0.1` and prints one tokenized URL; the token then stays in an
@@ -1008,8 +1009,11 @@ if there is one. It never includes the issue title or body, never writes
 manual "open OpenCode here" forms for a POSIX shell, PowerShell and cmd.exe, all built with the
 same quoting rules as the validated-root command. The cmd.exe form is omitted with a
 navigation notice when the path cannot be quoted safely. These lines are never copied with the
-prompt, and the browser runs none of them; Anvil starts no process and dispatches nothing while
-the dispatch phase is not enabled.
+prompt, and the browser runs none of them. Dispatch is a separate, session-only opt-in:
+`anvil dashboard --office --dispatch` in an interactive terminal lets the listener accept
+dispatch requests, and an order needs a typed approval in that terminal. The page has no
+controls to create an order yet, an approved order stops at `LAUNCH-APPROVED`, and nothing
+launches or starts an agent.
 
 **Copy prompt** calls the browser clipboard from that click only. On success the page says
 exactly "Copied to clipboard." If the clipboard API is missing or refuses, the page selects
@@ -1024,6 +1028,37 @@ The manual visual check for this panel is a 320 CSS-pixel viewport and 200% zoom
 the pickers, preview lines, prompt and manual shell lines must wrap without page-level
 horizontal scrolling, with only the existing floor viewport scrolling locally, and the
 selected-prompt fallback must stay visible and keyboard reachable.
+
+#### Dispatch a claim
+
+Only when the Office was started with `anvil dashboard --office --dispatch` (which needs an
+interactive terminal), a **Dispatch a claim** panel appears after the hand-off. It offers the
+claims the snapshot could validate, each as a slot, claim key, branch and ticket, and lists
+the claims it could not offer with a reason. Choose one, write an instruction, then select
+**Preview**: the page shows the exact repository root, issue, claim, branch and instruction
+the server resolved, and nothing is created. **Confirm preview** issues a single-order token
+(the page never displays it), and **Create order** stores one `PENDING` order. The order must
+then be approved by typing its id in the terminal that started the Office; nothing launches,
+and the page has no control that can approve it. Editing the selection or instruction,
+refreshing the snapshot, or cancelling discards the preview and both tokens. The page sends
+only the opaque selection id and the instruction; the repository, branch and issue are
+resolved and revalidated server-side.
+
+#### Resolving an uncertain order: `anvil dispatch resolve`
+
+An order whose child may have run and whose outcome could not be recorded stays
+`DISPATCHED-UNCERTAIN` (or `UNKNOWN`) and keeps its claim blocked across restarts. After
+inspecting the claim worktree, run:
+
+```bash
+anvil dispatch resolve <order-id> --note "what you saw"   # --accept-uncertainty if needed
+```
+
+The command reads the recorded child PID and refuses while that child is alive. When no PID
+was recorded, or its liveness cannot be determined, it refuses unless `--accept-uncertainty`
+records that you inspected the worktree anyway. It appends one create-only resolution record
+next to the order's receipt and releases the claim's block; the order keeps its state and is
+never rewritten as success, and a second resolution is refused.
 
 Each validated card shows its canonical root separately, labelled **validated at snapshot
 time**, and the official `anvil dashboard --repo <root>` command with the root kept as one

@@ -7,7 +7,13 @@
 
 export * from './atlas.ts'
 export * from './config.ts'
+export * from './dispatch-agent.ts'
 export * from './dispatch-approval.ts'
+export * from './dispatch-containment.ts'
+export * from './dispatch-forwarder.ts'
+export * from './dispatch-launch.ts'
+export * from './dispatch-proxy.ts'
+export * from './dispatch-runtime.ts'
 export * from './dispatch-selections.ts'
 export * from './dispatch-session.ts'
 export * from './dispatch-store.ts'

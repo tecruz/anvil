@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import {
   copyFileSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -84,32 +83,56 @@ function commit(root: string) {
   )
 }
 /**
- * A committed fixture repository, reused as the starting point for every `repo()` call.
+ * A committed fixture repository, read once and reused as the starting point for every
+ * `repo()` call.
  *
  * Every test used to run `git init` and commit the same files. Copying a finished
  * repository produces the same bytes without the process spawns, and every caller still
  * gets its own directory, so no test can see another's writes.
+ *
+ * The template is snapshotted into memory rather than copied from disk each time: the
+ * recursive copy of its live `.git` failed intermittently on macOS CI with ENOENT under
+ * `.git/objects` (#211), because the copy walks the tree while it exists. Writing from an
+ * immutable snapshot removes that window (and is faster than copying the tree), and a
+ * fixture can no longer be affected by anything that touches the template.
  */
-let fixtureTemplate: string | null = null
+interface TemplateSnapshot {
+  files: Map<string, Buffer>
+  dirs: string[]
+}
+let fixtureTemplate: TemplateSnapshot | null = null
 
-function templateRepo(): string {
+function templateRepo(): TemplateSnapshot {
   if (fixtureTemplate !== null) return fixtureTemplate
   const root = scratch()
   git(root, 'init', '--initial-branch=main')
   writeFileSync(join(root, 'AGENTS.md'), '# Fixture\n')
   writeFileSync(join(root, '.gitignore'), '.config-home/\n')
   commit(root)
-  fixtureTemplate = root
-  return root
+  const files = new Map<string, Buffer>()
+  const dirs: string[] = []
+  const walk = (dir: string, prefix: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const relative = prefix + entry.name
+      if (entry.isDirectory()) {
+        dirs.push(relative)
+        walk(join(dir, entry.name), `${relative}/`)
+      } else {
+        files.set(relative, readFileSync(join(dir, entry.name)))
+      }
+    }
+  }
+  walk(root, '')
+  fixtureTemplate = { files, dirs }
+  return fixtureTemplate
 }
 
 function repo(project: Record<string, unknown> = {}): string {
   const template = templateRepo()
   const root = scratch()
-  // Copy the contents, including .git: the template is a real repository, not a file set.
-  for (const entry of readdirSync(template)) {
-    cpSync(join(template, entry), join(root, entry), { recursive: true })
-  }
+  // Directories come in walk order, so every parent exists before its children.
+  for (const relative of template.dirs) mkdirSync(join(root, ...relative.split('/')), { recursive: true })
+  for (const [relative, bytes] of template.files) writeFileSync(join(root, ...relative.split('/')), bytes)
   writeFileSync(join(root, 'anvil.config.json'), JSON.stringify({ project }))
   commit(root)
   return root

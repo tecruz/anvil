@@ -42,7 +42,9 @@ files. The interesting cases are the ones where untrusted input crosses a bounda
   the startup URL, valid for the listener's lifetime) and an Origin-bound POST, but can
   trigger Claim, Verify and Ship actions from a browser page
 - the Office portfolio listener, a separate token-gated loopback server that reads three
-  configured checkouts and loads local PNG theme files
+  configured checkouts and loads local PNG theme files; only with `--dispatch` it also serves
+  three dispatch POSTs that can create a pending order (never launch one), each behind an
+  exact Host/Origin check, a one-use token sequence and a typed terminal approval
 - `anvil mcp`, which accepts a client-supplied working directory and runs the same CLI
   commands; `plan` can fetch from the network and write the discovery cache
 - the opencode plugin, which reads `.anvil/ticket.md` and `.anvil/AGENTS.md`, writes
