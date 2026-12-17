@@ -67,6 +67,14 @@ export interface OfficeDispatchWiring {
   instructionBytes: number
   bodyBytes: number
   resolveSelection(selectionId: string): OfficeDispatchSelection | null
+  /**
+   * The page-safe selections of the current snapshot and the claims refused with a reason.
+   * Optional: a caller can wire dispatch without offering anything on the page.
+   */
+  listSelections?(): {
+    selections: OfficeDispatchSelection[]
+    refused: { slotId: string; claimKey: string | null; reason: string }[]
+  }
   createPendingOrder(input: {
     selection: OfficeDispatchSelection
     instruction: string
@@ -401,11 +409,28 @@ export async function createOfficeServer(options: OfficeServerOptions): Promise<
       if (url.pathname === '/api/snapshot') {
         try {
           const value = await snapshot(url.searchParams.get('refresh') === '1')
+          // The page may name a selection, never a target or a command: each entry is the
+          // server-resolved, page-safe view of one claim, and submit re-proves it.
+          const dispatchList = options.dispatch?.listSelections?.()
           sendJson(req, res, 200, {
             ...value,
             // Whether the page may offer dispatch controls at all. Approval still happens
             // in the terminal that started the listener, never in the browser.
-            dispatch: { enabled: options.dispatch !== undefined, approval: 'terminal' },
+            dispatch:
+              options.dispatch === undefined
+                ? { enabled: false, approval: 'terminal' }
+                : {
+                    enabled: true,
+                    approval: 'terminal',
+                    instructionChars: options.dispatch.instructionChars,
+                    // The page gets a label to show and the opaque id to submit: never a
+                    // target, path or command it could send back.
+                    selections: (dispatchList?.selections ?? []).map((selection) => ({
+                      id: selection.id,
+                      label: `${selection.slotId} · ${selection.claimKey} (${selection.branch})${selection.ticket === null ? '' : ` · ${selection.ticket.key}`}`,
+                    })),
+                    refused: dispatchList?.refused ?? [],
+                  },
             presentation: {
               themeId,
               name: themeName,

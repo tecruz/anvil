@@ -214,6 +214,7 @@ class OfficeDomElement {
   className = ''
   hidden = false
   disabled = false
+  value = ''
   scrollTop = 0
   scrollLeft = 0
   clientWidth = 0
@@ -255,6 +256,10 @@ class OfficeDomElement {
 
   setAttribute(name: string, value: string): void {
     this.attributes.set(name, value)
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null
   }
 
   addEventListener(type: string, listener: () => void): void {
@@ -320,10 +325,13 @@ interface OfficeDom {
   document: { createElement(tag: string): OfficeDomElement; getElementById(id: string): OfficeDomElement | null }
   registry: Map<string, OfficeDomElement>
   links: Array<{ href: string; text: string }>
+  /** Every non-asset, non-snapshot fetch the client made, with its init. */
+  requests: Array<{ path: string; init?: { headers?: Record<string, string>; body?: string } }>
 }
 
 function createOfficeDom(): OfficeDom {
   const registry = new Map<string, OfficeDomElement>()
+  const requests: OfficeDom['requests'] = []
   const register = (id: string, element: OfficeDomElement): void => {
     registry.set(id, element)
   }
@@ -347,6 +355,16 @@ function createOfficeDom(): OfficeDom {
     'office-skip',
     'office-questions-collapse',
     'office-handoff-collapse',
+    'office-dispatch',
+    'office-dispatch-selection',
+    'office-dispatch-instruction',
+    'office-dispatch-refused',
+    'office-dispatch-preview',
+    'office-dispatch-accept',
+    'office-dispatch-order',
+    'office-dispatch-cancel',
+    'office-dispatch-preview-area',
+    'office-dispatch-status',
   ]) {
     const element = create(id === 'office-refresh' ? 'button' : 'div')
     element.id = id
@@ -366,7 +384,7 @@ function createOfficeDom(): OfficeDom {
     return { href, text }
   })
 
-  return { document, registry, links }
+  return { document, registry, links, requests }
 }
 
 function collect(element: OfficeDomElement): OfficeDomElement[] {
@@ -422,7 +440,9 @@ async function waitFor(condition: () => boolean, message: string): Promise<void>
 async function renderOfficeClient(options: {
   imageOk: boolean
   imageBehavior?: OfficeImageBehavior
-  snapshot?: OfficeSnapshot & { presentation?: OfficePresentation }
+  snapshot?: OfficeSnapshot & { presentation?: OfficePresentation; dispatch?: unknown }
+  /** One queued reply per dispatch POST path; an unqueued path answers 404. */
+  dispatchReplies?: Record<string, Array<{ ok: boolean; status: number; payload: unknown }>>
 }): Promise<OfficeDom> {
   const behavior = options.imageBehavior ?? 'load'
   const dom = createOfficeDom()
@@ -430,14 +450,20 @@ async function renderOfficeClient(options: {
     console,
     document: dom.document,
     Image: officeDomImageFor(behavior),
-    fetch: async (input: string): Promise<{ ok: boolean; status: number; json(): Promise<unknown> }> => {
+    fetch: async (
+      input: string,
+      init?: { headers?: Record<string, string>; body?: string },
+    ): Promise<{ ok: boolean; status: number; json(): Promise<unknown> }> => {
       if (input === '/assets/office.png') {
         return { ok: options.imageOk, status: options.imageOk ? 200 : 403, json: async () => null }
       }
       if (input.startsWith('/api/snapshot')) {
         return { ok: true, status: 200, json: async () => options.snapshot ?? fixture() }
       }
-      return { ok: false, status: 404, json: async () => null }
+      dom.requests.push({ path: input, ...(init === undefined ? {} : { init }) })
+      const reply = options.dispatchReplies?.[input]?.shift()
+      if (reply === undefined) return { ok: false, status: 404, json: async () => ({ error: 'no reply queued' }) }
+      return { ok: reply.ok, status: reply.status, json: async () => reply.payload }
     },
   })
   runInContext(OFFICE_CLIENT_SCRIPT, context)
@@ -1739,6 +1765,154 @@ describe('Office form collapse and skip link', () => {
   })
 })
 
+describe('Office dispatch page', () => {
+  const withDispatch = (overrides: Record<string, unknown> = {}): OfficeSnapshot & { dispatch: unknown } => ({
+    ...fixture(),
+    dispatch: {
+      enabled: true,
+      approval: 'terminal',
+      instructionChars: 1500,
+      selections: [{ id: 'sel-1', label: 'anvil · gh-42 (fix) · gh-42' }],
+      refused: [{ slotId: 'CountryTracker', claimKey: 'gh-7', reason: 'the worktree is absent' }],
+      ...overrides,
+    },
+  })
+
+  test('the panel is hidden unless the session offers dispatch, then lists what the server sent', async () => {
+    const plain = await renderOfficeClient({ imageOk: true })
+    assert.equal(plain.registry.get('office-dispatch')?.hidden, true, 'no dispatch without the session opt-in')
+
+    const dom = await renderOfficeClient({ imageOk: true, snapshot: withDispatch() })
+    assert.equal(dom.registry.get('office-dispatch')?.hidden, false)
+    const select = dom.registry.get('office-dispatch-selection')
+    assert.ok(select)
+    assert.equal(select.children.length, 1)
+    assert.equal(select.children[0]?.value, 'sel-1')
+    assert.equal(select.children[0]?.textContent, 'anvil · gh-42 (fix) · gh-42')
+    assert.equal(dom.registry.get('office-dispatch-instruction')?.getAttribute('maxlength'), '1500')
+    const refused = dom.registry.get('office-dispatch-refused')
+    assert.ok(refused)
+    assert.equal(refused.hidden, false)
+    assert.match(refused.textContent, /CountryTracker gh-7: the worktree is absent/)
+  })
+
+  test('preview, confirm and order send only the selection and instruction, and keep tokens out of the page', async () => {
+    const previewToken = 'preview-secret-token'
+    const writeToken = 'write-secret-token'
+    const dom = await renderOfficeClient({
+      imageOk: true,
+      snapshot: withDispatch(),
+      dispatchReplies: {
+        '/api/dispatch/preview': [
+          {
+            ok: true,
+            status: 200,
+            payload: {
+              previewToken,
+              expiresAt: '2026-12-16T11:00:00.000Z',
+              preview: {
+                selection: {
+                  slotId: 'anvil',
+                  repositoryRoot: '/repo',
+                  claimKey: 'gh-42',
+                  branch: 'fix',
+                  ticket: { key: 'gh-42' },
+                },
+                instruction: 'Fix it.',
+              },
+            },
+          },
+        ],
+        '/api/dispatch/accept': [
+          { ok: true, status: 200, payload: { writeToken, expiresAt: '2026-12-16T11:01:00.000Z' } },
+        ],
+        '/api/dispatch/order': [{ ok: true, status: 201, payload: { orderId: 'a'.repeat(32), state: 'PENDING' } }],
+      },
+    })
+    const instruction = dom.registry.get('office-dispatch-instruction')
+    assert.ok(instruction)
+    instruction.value = 'Fix it.'
+
+    dom.registry.get('office-dispatch-preview')?.listeners.click?.[0]?.()
+    await waitFor(
+      () => (dom.registry.get('office-dispatch-status')?.textContent ?? '').includes('Preview ready'),
+      'the preview status',
+    )
+    const previewRequest = dom.requests[0]
+    assert.equal(previewRequest?.path, '/api/dispatch/preview')
+    assert.deepEqual(JSON.parse(previewRequest?.init?.body ?? ''), { selectionId: 'sel-1', instruction: 'Fix it.' })
+    assert.equal(previewRequest?.init?.headers?.['x-anvil-preview-token'], undefined)
+    assert.match(dom.registry.get('office-dispatch-preview-area')?.text() ?? '', /\/repo/)
+    assert.match(dom.registry.get('office-dispatch-preview-area')?.text() ?? '', /Instruction: Fix it\./)
+
+    dom.registry.get('office-dispatch-accept')?.listeners.click?.[0]?.()
+    await waitFor(
+      () => (dom.registry.get('office-dispatch-status')?.textContent ?? '').includes('Preview confirmed'),
+      'the confirmation status',
+    )
+    assert.equal(dom.requests[1]?.init?.headers?.['x-anvil-preview-token'], previewToken)
+
+    dom.registry.get('office-dispatch-order')?.listeners.click?.[0]?.()
+    await waitFor(
+      () => (dom.registry.get('office-dispatch-status')?.textContent ?? '').includes('is pending'),
+      'the order status',
+    )
+    assert.equal(dom.requests[2]?.init?.headers?.['x-anvil-write-token'], writeToken)
+    assert.match(
+      dom.registry.get('office-dispatch-status')?.textContent ?? '',
+      /Approve it by typing its id in the terminal/,
+    )
+    assert.match(dom.registry.get('office-dispatch-status')?.textContent ?? '', /nothing launches/)
+
+    const panel = dom.registry.get('office-dispatch')
+    assert.ok(panel)
+    assert.doesNotMatch(panel.text(), new RegExp(`${previewToken}|${writeToken}`), 'tokens never reach the page')
+    assert.equal(dom.registry.get('office-dispatch-accept')?.disabled, true, 'the preview token is spent')
+    assert.equal(dom.registry.get('office-dispatch-order')?.disabled, true, 'the write token is spent')
+  })
+
+  test('editing the instruction drops the preview and both tokens', async () => {
+    const dom = await renderOfficeClient({
+      imageOk: true,
+      snapshot: withDispatch(),
+      dispatchReplies: {
+        '/api/dispatch/preview': [
+          {
+            ok: true,
+            status: 200,
+            payload: {
+              previewToken: 'preview-token',
+              expiresAt: '2026-12-16T11:00:00.000Z',
+              preview: { selection: { slotId: 'anvil' }, instruction: 'Fix it.' },
+            },
+          },
+        ],
+        '/api/dispatch/accept': [{ ok: true, status: 200, payload: { writeToken: 'write-token', expiresAt: 'x' } }],
+      },
+    })
+    const instruction = dom.registry.get('office-dispatch-instruction')
+    assert.ok(instruction)
+    instruction.value = 'Fix it.'
+    dom.registry.get('office-dispatch-preview')?.listeners.click?.[0]?.()
+    await waitFor(
+      () => (dom.registry.get('office-dispatch-status')?.textContent ?? '').includes('Preview ready'),
+      'the preview status',
+    )
+    dom.registry.get('office-dispatch-accept')?.listeners.click?.[0]?.()
+    await waitFor(
+      () => (dom.registry.get('office-dispatch-status')?.textContent ?? '').includes('Preview confirmed'),
+      'the confirmation status',
+    )
+    assert.equal(dom.registry.get('office-dispatch-order')?.disabled, false)
+
+    instruction.value = 'Changed after confirming.'
+    instruction.listeners.input?.[0]?.()
+    assert.equal(dom.registry.get('office-dispatch-accept')?.disabled, true)
+    assert.equal(dom.registry.get('office-dispatch-order')?.disabled, true)
+    assert.equal(dom.registry.get('office-dispatch-preview-area')?.hidden, true)
+  })
+})
+
 describe('Office image failure fallback', () => {
   for (const mode of [
     { name: 'the image element fires onerror', imageBehavior: 'error' as const },
@@ -1760,7 +1934,7 @@ describe('the generated browser script is pinned', () => {
     // change to the page's source a deliberate, reviewed update.
     assert.equal(
       createHash('sha256').update(OFFICE_CLIENT_SCRIPT).digest('hex'),
-      'd35a626cdd7c10c70458aae1d53b7810d1896b9cdac4c755e0f2c365bab40917',
+      '7db04c44e8570bcc13e28e57485a1c932ffb9f2abdf5faf2be9db95708efebc9',
     )
   })
 })

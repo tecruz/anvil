@@ -127,6 +127,26 @@ describe('the dispatch session', () => {
     }
   })
 
+  test('the page is offered only labeled selections, never the worktree identity', async () => {
+    const term = terminal()
+    const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const listed = wiring.listSelections?.()
+      assert.ok(listed !== undefined, 'the session offers its selections to the page')
+      assert.equal(listed.selections.length, 1)
+      assert.equal(listed.selections[0]?.claimKey, 'gh-42')
+      assert.equal(listed.selections[0]?.ticket?.key, 'gh-42')
+      assert.equal('rootIdentity' in (listed.selections[0] ?? {}), false, 'the instance identity stays in the CLI')
+      // Nothing was refused in this snapshot.
+      assert.deepEqual(listed.refused, [])
+    } finally {
+      await session.close()
+    }
+  })
+
   test('creating an order takes the lock, stores a PENDING order and queues its approval', async () => {
     const term = terminal()
     const session = createDispatchSession({

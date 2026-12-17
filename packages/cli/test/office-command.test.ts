@@ -1174,9 +1174,13 @@ describe('Office config and theme selection', () => {
     try {
       assert.equal(on.dispatch, true)
       const body = (await officeSession(on.server.url)).snapshot as unknown as {
-        dispatch: { enabled: boolean; approval: string }
+        dispatch: { enabled: boolean; approval: string; instructionChars: number; selections: unknown[] }
       }
-      assert.deepEqual(body.dispatch, { enabled: true, approval: 'terminal' })
+      assert.equal(body.dispatch.enabled, true)
+      assert.equal(body.dispatch.approval, 'terminal')
+      assert.equal(body.dispatch.instructionChars, 2_000)
+      // The fixture has no registered claims, so there is nothing to offer.
+      assert.deepEqual(body.dispatch.selections, [])
     } finally {
       tty.end()
       await on.close()

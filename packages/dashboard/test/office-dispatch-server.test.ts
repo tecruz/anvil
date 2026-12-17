@@ -70,6 +70,10 @@ async function withServer<T>(fn: (harness: Harness) => Promise<T>, withDispatch 
     instructionBytes: 4_096,
     bodyBytes: 8 * 1024,
     resolveSelection: (id) => (id === SELECTION.id ? SELECTION : null),
+    listSelections: () => ({
+      selections: [SELECTION],
+      refused: [{ slotId: 'CountryTracker', claimKey: 'gh-7', reason: 'the worktree is absent' }],
+    }),
     createPendingOrder: async (input) => {
       created.push({ instruction: input.instruction, sessionId: input.sessionId })
       return { orderId: 'a'.repeat(32) }
@@ -128,15 +132,30 @@ describe('dispatch on the Office listener', () => {
       const response = await fetch(new URL('/api/snapshot', server.url), {
         headers: { cookie: `${server.cookieName}=${server.token}` },
       })
-      const value = (await response.json()) as { dispatch: { enabled: boolean; approval: string } }
-      assert.deepEqual(value.dispatch, { enabled: true, approval: 'terminal' })
+      const value = (await response.json()) as {
+        dispatch: {
+          enabled: boolean
+          approval: string
+          instructionChars: number
+          selections: Array<{ id: string; label: string }>
+          refused: Array<{ slotId: string; claimKey: string | null; reason: string }>
+        }
+      }
+      assert.equal(value.dispatch.enabled, true)
+      assert.equal(value.dispatch.approval, 'terminal')
+      assert.equal(value.dispatch.instructionChars, 2_000)
+      // The page gets a label and the opaque id, never the target it could send back.
+      assert.deepEqual(value.dispatch.selections, [{ id: 'sel-1', label: 'anvil · gh-42 (gh-42-fix) · gh-42' }])
+      assert.deepEqual(value.dispatch.refused, [
+        { slotId: 'CountryTracker', claimKey: 'gh-7', reason: 'the worktree is absent' },
+      ])
     })
     await withServer(async ({ server }) => {
       const response = await fetch(new URL('/api/snapshot', server.url), {
         headers: { cookie: `${server.cookieName}=${server.token}` },
       })
-      const value = (await response.json()) as { dispatch: { enabled: boolean } }
-      assert.equal(value.dispatch.enabled, false)
+      const value = (await response.json()) as { dispatch: unknown }
+      assert.deepEqual(value.dispatch, { enabled: false, approval: 'terminal' })
     }, false)
   })
 

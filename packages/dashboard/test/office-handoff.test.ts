@@ -943,10 +943,14 @@ describe('Office hand-off: browser client', () => {
 describe('Office hand-off: static boundaries', () => {
   test('the hand-off panel is semantic, before the scene, and has native labelled controls', () => {
     const handoffStart = OFFICE_HTML.indexOf('<section id="office-handoff"')
+    const dispatchStart = OFFICE_HTML.indexOf('<section id="office-dispatch"')
     const sceneStart = OFFICE_HTML.indexOf('<section id="office-scene"')
     assert.ok(handoffStart > 0)
-    assert.ok(handoffStart < sceneStart)
-    const panel = OFFICE_HTML.slice(handoffStart, sceneStart)
+    // Dispatch (opt-in, hidden by default) is the next section; slicing to the scene
+    // would count its controls as the hand-off's.
+    assert.ok(handoffStart < dispatchStart)
+    assert.ok(dispatchStart < sceneStart)
+    const panel = OFFICE_HTML.slice(handoffStart, dispatchStart)
     assert.equal((panel.match(/<select\b/g) ?? []).length, 2)
     assert.equal((panel.match(/<button\b/g) ?? []).length, 3)
     assert.doesNotMatch(panel, /<input\b|<textarea\b|contenteditable/i)

@@ -1028,6 +1028,21 @@ the pickers, preview lines, prompt and manual shell lines must wrap without page
 horizontal scrolling, with only the existing floor viewport scrolling locally, and the
 selected-prompt fallback must stay visible and keyboard reachable.
 
+#### Dispatch a claim
+
+Only when the Office was started with `anvil dashboard --office --dispatch` (which needs an
+interactive terminal), a **Dispatch a claim** panel appears after the hand-off. It offers the
+claims the snapshot could validate, each as a slot, claim key, branch and ticket, and lists
+the claims it could not offer with a reason. Choose one, write an instruction, then select
+**Preview**: the page shows the exact repository root, issue, claim, branch and instruction
+the server resolved, and nothing is created. **Confirm preview** issues a single-order token
+(the page never displays it), and **Create order** stores one `PENDING` order. The order must
+then be approved by typing its id in the terminal that started the Office; nothing launches,
+and the page has no control that can approve it. Editing the selection or instruction,
+refreshing the snapshot, or cancelling discards the preview and both tokens. The page sends
+only the opaque selection id and the instruction; the repository, branch and issue are
+resolved and revalidated server-side.
+
 Each validated card shows its canonical root separately, labelled **validated at snapshot
 time**, and the official `anvil dashboard --repo <root>` command with the root kept as one
 argument. Windows shows both a PowerShell and a cmd.exe form because the operator's shell is

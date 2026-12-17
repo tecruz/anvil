@@ -96,7 +96,12 @@ declare const navigator: {
 }
 declare const fetch: (
   input: string,
-  init?: { credentials?: string; method?: string },
+  init?: {
+    credentials?: string
+    method?: string
+    headers?: Record<string, string>
+    body?: string
+  },
 ) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>
 /**
  * The DOM glue, kept in one function so the browser script can reuse the tested pure
@@ -626,6 +631,277 @@ function startOfficeClient(): void {
     )
   }
 
+  // ---- dispatch -------------------------------------------------------------------
+  // Two one-use tokens live only in these closure variables: never in the DOM, a URL, a log
+  // or storage. Any edit, refresh or cancellation drops them, and the server refuses a
+  // token whose selection or instruction changed anyway.
+  let dispatchPreviewToken: string | null = null
+  let dispatchWriteToken: string | null = null
+  let dispatchGeneration: string | null = null
+
+  function dispatchStatus(message: string): void {
+    const status = document.getElementById('office-dispatch-status')
+    if (status !== null) status.textContent = message
+  }
+
+  function dispatchReason(payload: unknown, fallback: string): string {
+    if (payload !== null && typeof payload === 'object' && typeof (payload as { error?: unknown }).error === 'string') {
+      return (payload as { error: string }).error
+    }
+    return fallback
+  }
+
+  /** The page's dispatch payload, or null when dispatch is not enabled for this session. */
+  function dispatchPayload(): {
+    instructionChars: number
+    selections: Array<{ id: string; label: string }>
+    refused: Array<{ slotId: string; claimKey: string | null; reason: string }>
+  } | null {
+    if (state.snapshot === null) return null
+    const value = (state.snapshot as unknown as { dispatch?: unknown }).dispatch
+    if (value === null || typeof value !== 'object') return null
+    const raw = value as { enabled?: unknown; instructionChars?: unknown; selections?: unknown; refused?: unknown }
+    if (raw.enabled !== true) return null
+    const selections: Array<{ id: string; label: string }> = []
+    if (Array.isArray(raw.selections)) {
+      for (const entry of raw.selections) {
+        if (entry === null || typeof entry !== 'object') continue
+        const item = entry as { id?: unknown; label?: unknown }
+        if (typeof item.id === 'string' && typeof item.label === 'string')
+          selections.push({ id: item.id, label: item.label })
+      }
+    }
+    const refused: Array<{ slotId: string; claimKey: string | null; reason: string }> = []
+    if (Array.isArray(raw.refused)) {
+      for (const entry of raw.refused) {
+        if (entry === null || typeof entry !== 'object') continue
+        const item = entry as { slotId?: unknown; claimKey?: unknown; reason?: unknown }
+        if (typeof item.slotId !== 'string' || typeof item.reason !== 'string') continue
+        refused.push({
+          slotId: item.slotId,
+          claimKey: typeof item.claimKey === 'string' ? item.claimKey : null,
+          reason: item.reason,
+        })
+      }
+    }
+    const instructionChars =
+      typeof raw.instructionChars === 'number' && raw.instructionChars > 0 ? raw.instructionChars : 2000
+    return { instructionChars, selections, refused }
+  }
+
+  function resetDispatchFlow(message = ''): void {
+    dispatchPreviewToken = null
+    dispatchWriteToken = null
+    const area = document.getElementById('office-dispatch-preview-area')
+    if (area !== null) {
+      area.replaceChildren()
+      area.hidden = true
+    }
+    const accept = document.getElementById('office-dispatch-accept')
+    if (accept !== null) accept.disabled = true
+    const order = document.getElementById('office-dispatch-order')
+    if (order !== null) order.disabled = true
+    const cancel = document.getElementById('office-dispatch-cancel')
+    if (cancel !== null) cancel.disabled = true
+    dispatchStatus(message)
+  }
+
+  function renderDispatch(): void {
+    const panel = document.getElementById('office-dispatch')
+    if (panel === null) return
+    const payload = dispatchPayload()
+    if (payload === null) {
+      panel.hidden = true
+      dispatchGeneration = null
+      resetDispatchFlow()
+      return
+    }
+    panel.hidden = false
+    const generation = state.snapshot === null ? null : state.snapshot.snapshotAt
+    if (generation !== dispatchGeneration) {
+      // A new snapshot is a new selection generation: old tokens and previews are void.
+      dispatchGeneration = generation
+      resetDispatchFlow()
+    }
+    const select = document.getElementById('office-dispatch-selection')
+    if (select !== null) {
+      const previous = select.value
+      const nodes: OfficeClientElement[] = []
+      for (const option of payload.selections) {
+        const node = make('option', null, option.label)
+        node.value = option.id
+        nodes.push(node)
+      }
+      if (nodes.length === 0) {
+        const placeholder = make('option', null, 'No dispatchable claim in this snapshot.')
+        placeholder.value = ''
+        nodes.push(placeholder)
+      }
+      select.replaceChildren(...nodes)
+      select.value = payload.selections.some((option) => option.id === previous)
+        ? previous
+        : (payload.selections[0]?.id ?? '')
+    }
+    const field = document.getElementById('office-dispatch-instruction')
+    if (field !== null) field.setAttribute('maxlength', String(payload.instructionChars))
+    const refused = document.getElementById('office-dispatch-refused')
+    if (refused !== null) {
+      refused.textContent =
+        payload.refused.length === 0
+          ? ''
+          : 'Not offered: ' +
+            payload.refused
+              .map((entry) => `${entry.slotId}${entry.claimKey === null ? '' : ` ${entry.claimKey}`}: ${entry.reason}`)
+              .join('; ')
+      refused.hidden = payload.refused.length === 0
+    }
+  }
+
+  async function dispatchRequest(
+    path: string,
+    tokenHeader: string | null,
+    token: string | null,
+  ): Promise<{ ok: boolean; status: number; payload: unknown }> {
+    const select = document.getElementById('office-dispatch-selection')
+    const field = document.getElementById('office-dispatch-instruction')
+    const selectionId = select === null ? '' : select.value
+    const instruction = field === null ? '' : field.value
+    if (selectionId === '') return { ok: false, status: 0, payload: { error: 'Choose a claim first.' } }
+    if (instruction.trim() === '') return { ok: false, status: 0, payload: { error: 'Write an instruction first.' } }
+    const headers: Record<string, string> = { 'content-type': 'application/json' }
+    if (tokenHeader !== null && token !== null) headers[tokenHeader] = token
+    // Only the opaque selection id and the instruction: the server owns the target.
+    const response = await fetch(path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({ selectionId, instruction }),
+    })
+    let payload: unknown = null
+    try {
+      payload = await response.json()
+    } catch {
+      payload = null
+    }
+    return { ok: response.ok, status: response.status, payload }
+  }
+
+  async function previewDispatch(): Promise<void> {
+    resetDispatchFlow()
+    const result = await dispatchRequest('/api/dispatch/preview', null, null)
+    if (!result.ok) {
+      dispatchStatus(`Preview refused: ${dispatchReason(result.payload, `request failed (${result.status})`)}`)
+      return
+    }
+    const payload = result.payload as {
+      previewToken?: unknown
+      expiresAt?: unknown
+      preview?: { selection?: Record<string, unknown>; instruction?: unknown }
+    } | null
+    const token = payload !== null && typeof payload.previewToken === 'string' ? payload.previewToken : null
+    if (payload === null || token === null) {
+      dispatchStatus('Preview refused: the response carried no token.')
+      return
+    }
+    dispatchPreviewToken = token
+    const area = document.getElementById('office-dispatch-preview-area')
+    if (area !== null) {
+      area.replaceChildren()
+      area.hidden = false
+      const preview = payload.preview ?? {}
+      const selection =
+        preview.selection !== null && typeof preview.selection === 'object'
+          ? preview.selection
+          : ({} as Record<string, unknown>)
+      const ticket =
+        selection.ticket !== null && typeof selection.ticket === 'object'
+          ? (selection.ticket as { key?: unknown })
+          : null
+      area.appendChild(make('h3', null, 'Preview'))
+      area.appendChild(
+        make(
+          'p',
+          'office-dispatch-preview-line',
+          `Repository: ${String(selection.slotId ?? 'unknown')} (${String(selection.repositoryRoot ?? 'unknown root')})`,
+        ),
+      )
+      area.appendChild(
+        make(
+          'p',
+          'office-dispatch-preview-line',
+          `Claim: ${String(selection.claimKey ?? 'unknown')} on ${String(selection.branch ?? 'unknown')}`,
+        ),
+      )
+      area.appendChild(
+        make(
+          'p',
+          'office-dispatch-preview-line',
+          `Issue: ${ticket === null ? 'none' : String(ticket.key ?? 'unknown')}`,
+        ),
+      )
+      area.appendChild(make('p', 'office-dispatch-preview-line', `Instruction: ${String(preview.instruction ?? '')}`))
+    }
+    const accept = document.getElementById('office-dispatch-accept')
+    if (accept !== null) accept.disabled = false
+    const cancel = document.getElementById('office-dispatch-cancel')
+    if (cancel !== null) cancel.disabled = false
+    dispatchStatus(`Preview ready until ${String(payload.expiresAt ?? 'expiry')}. Review it, then confirm.`)
+  }
+
+  async function acceptDispatch(): Promise<void> {
+    if (dispatchPreviewToken === null) {
+      dispatchStatus('Preview the order first.')
+      return
+    }
+    const token = dispatchPreviewToken
+    // Single use whatever the outcome: the server consumes it, and so does the page.
+    dispatchPreviewToken = null
+    const accept = document.getElementById('office-dispatch-accept')
+    if (accept !== null) accept.disabled = true
+    const result = await dispatchRequest('/api/dispatch/accept', 'x-anvil-preview-token', token)
+    if (!result.ok) {
+      resetDispatchFlow(`Confirmation refused: ${dispatchReason(result.payload, `request failed (${result.status})`)}`)
+      return
+    }
+    const payload = result.payload as { writeToken?: unknown; expiresAt?: unknown } | null
+    const write = payload !== null && typeof payload.writeToken === 'string' ? payload.writeToken : null
+    if (write === null) {
+      resetDispatchFlow('Confirmation refused: the response carried no token.')
+      return
+    }
+    dispatchWriteToken = write
+    const order = document.getElementById('office-dispatch-order')
+    if (order !== null) order.disabled = false
+    const cancel = document.getElementById('office-dispatch-cancel')
+    if (cancel !== null) cancel.disabled = false
+    dispatchStatus(`Preview confirmed until ${String(payload?.expiresAt ?? 'expiry')}. Create the order when ready.`)
+  }
+
+  async function createDispatchOrder(): Promise<void> {
+    if (dispatchWriteToken === null) {
+      dispatchStatus('Confirm the preview first.')
+      return
+    }
+    const token = dispatchWriteToken
+    dispatchWriteToken = null
+    const order = document.getElementById('office-dispatch-order')
+    if (order !== null) order.disabled = true
+    const result = await dispatchRequest('/api/dispatch/order', 'x-anvil-write-token', token)
+    if (!result.ok) {
+      resetDispatchFlow(`Order refused: ${dispatchReason(result.payload, `request failed (${result.status})`)}`)
+      return
+    }
+    const payload = result.payload as { orderId?: unknown } | null
+    const orderId = payload !== null && typeof payload.orderId === 'string' ? payload.orderId : 'unknown'
+    resetDispatchFlow(
+      `Order ${orderId} is pending. Approve it by typing its id in the terminal that started this Office; nothing launches.`,
+    )
+  }
+
+  function cancelDispatch(): void {
+    resetDispatchFlow('Dispatch cancelled; nothing was created.')
+  }
+
   function paint(): void {
     const scene = document.getElementById('office-scene')
     const skip = document.getElementById('office-skip')
@@ -656,6 +932,7 @@ function startOfficeClient(): void {
     floorFocus = null
     if (scene !== null && state.image.status === 'loaded') renderScene(view)
     renderList(view)
+    renderDispatch()
   }
 
   async function load(refresh: boolean): Promise<void> {
@@ -750,6 +1027,28 @@ function startOfficeClient(): void {
   }
   const handoffCancel = document.getElementById('office-handoff-cancel')
   if (handoffCancel !== null) handoffCancel.addEventListener('click', clearHandoffPreview)
+
+  const dispatchSelect = document.getElementById('office-dispatch-selection')
+  if (dispatchSelect !== null) dispatchSelect.addEventListener('change', () => resetDispatchFlow())
+  const dispatchInstruction = document.getElementById('office-dispatch-instruction')
+  if (dispatchInstruction !== null) dispatchInstruction.addEventListener('input', () => resetDispatchFlow())
+  const dispatchPreview = document.getElementById('office-dispatch-preview')
+  if (dispatchPreview !== null)
+    dispatchPreview.addEventListener('click', () => {
+      void previewDispatch()
+    })
+  const dispatchAccept = document.getElementById('office-dispatch-accept')
+  if (dispatchAccept !== null)
+    dispatchAccept.addEventListener('click', () => {
+      void acceptDispatch()
+    })
+  const dispatchOrderButton = document.getElementById('office-dispatch-order')
+  if (dispatchOrderButton !== null)
+    dispatchOrderButton.addEventListener('click', () => {
+      void createDispatchOrder()
+    })
+  const dispatchCancel = document.getElementById('office-dispatch-cancel')
+  if (dispatchCancel !== null) dispatchCancel.addEventListener('click', cancelDispatch)
 
   clearHandoffPreview()
   populateHandoffClaims()

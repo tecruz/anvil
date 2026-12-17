@@ -12,7 +12,12 @@
 import type { DispatchBinding, OfficeDispatchSelection, OfficeDispatchWiring, OfficeSnapshot } from '@anvil/dashboard'
 import { DispatchTokenAuthority } from '@anvil/dashboard'
 import { approveDispatchOrder, type DispatchApprovalResult } from './dispatch-approval.ts'
-import { buildDispatchSelections, type DispatchSelection, verifyDispatchSelection } from './dispatch-selections.ts'
+import {
+  buildDispatchSelections,
+  type DispatchSelection,
+  type RefusedClaim,
+  verifyDispatchSelection,
+} from './dispatch-selections.ts'
 import {
   createOrder,
   DISPATCH_LIMITS,
@@ -78,9 +83,10 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
     // An approval may live as long as the pending order it approves.
     approvalMs: DISPATCH_LIMITS.pendingOrderMs,
   })
-  let current: { generation: string; selections: Map<string, DispatchSelection> } = {
+  let current: { generation: string; selections: Map<string, DispatchSelection>; refused: RefusedClaim[] } = {
     generation: '',
     selections: new Map(),
+    refused: [],
   }
   let draining: Promise<void> = Promise.resolve()
   let closed = false
@@ -130,6 +136,16 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
       }
       return pageSelection(selection)
     },
+    // What the page may offer: the same page-safe projection resolveSelection returns, plus
+    // the claims that were refused and why. The worktree identity never leaves the CLI.
+    listSelections: () => ({
+      selections: [...current.selections.values()].map(pageSelection),
+      refused: current.refused.map((entry) => ({
+        slotId: entry.slotId,
+        claimKey: entry.claimKey,
+        reason: entry.reason,
+      })),
+    }),
     createPendingOrder: async (input) => {
       if (closed) throw new Error('The Office is shutting down; no new order was created.')
       const selection = current.selections.get(input.selection.id)
@@ -167,7 +183,7 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
     reason: null,
     update(snapshot) {
       const built = buildDispatchSelections(snapshot)
-      current = { generation: built.generation, selections: new Map(built.selections) }
+      current = { generation: built.generation, selections: new Map(built.selections), refused: [...built.refused] }
     },
     async close() {
       closed = true
