@@ -48,6 +48,9 @@ export interface DispatchRuntimeOptions {
   /** Defaults to a per-listener directory inside the order store. */
   bridgeDir?: string
   now?: () => Date
+  /** Per-run caps; the store's table values when omitted. */
+  runtimeMs?: number
+  outputBytes?: number
   /** Test seams. None of them starts a process when provided. */
   containment?: DispatchContainment
   startProxy?: (options: { socketPath: string; allowedHost: string }) => Promise<DispatchProxy>
@@ -238,6 +241,8 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
         signal: input.signal,
         ...(options.run === undefined ? {} : { run: options.run }),
         ...(options.now === undefined ? {} : { now: options.now }),
+        ...(options.runtimeMs === undefined ? {} : { runtimeMs: options.runtimeMs }),
+        ...(options.outputBytes === undefined ? {} : { outputBytes: options.outputBytes }),
       })
       return { outcome: result.outcome, detail: result.detail }
     },
