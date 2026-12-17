@@ -8,10 +8,10 @@
 
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { promisify } from 'node:util'
 import {
@@ -222,6 +222,61 @@ describe('the bubblewrap argv', () => {
     assert.throws(() => linuxSandboxArgs({ ...options, proxyPort: 0 }), /port/)
     assert.throws(() => linuxSandboxArgs({ ...options, command: '' }), /empty/)
     assert.throws(() => linuxSandboxArgs({ ...options, maskPaths: ['relative'] }), /absolute/)
+  })
+})
+
+describe('real bubblewrap confinement', { skip: process.platform !== 'linux' }, () => {
+  test('the generated argv hides the store and the network and keeps the worktree writable', async (context) => {
+    let bubblewrap = false
+    try {
+      await run('bwrap', ['--version'])
+      bubblewrap = true
+    } catch {
+      bubblewrap = false
+    }
+    if (!bubblewrap) {
+      context.skip('bubblewrap is not installed on this host')
+      return
+    }
+    const root = temp('anvil-bwrap-real-')
+    const worktree = join(root, 'worktree')
+    mkdirSync(worktree)
+    const bridge = join(root, 'bridge')
+    mkdirSync(bridge)
+    writeFileSync(join(bridge, DISPATCH_FORWARDER_FILE), DISPATCH_FORWARDER_SOURCE)
+    const store = join(root, 'store')
+    mkdirSync(store)
+    writeFileSync(join(store, 'sentinel'), 'x')
+    const script = [
+      `test -e '${store}/sentinel' && echo store-visible || echo store-hidden`,
+      `touch '${worktree}/write-ok' && echo worktree-writable || echo worktree-readonly`,
+      'touch /etc/forbidden 2>/dev/null && echo root-writable || echo root-readonly',
+      'getent hosts example.com >/dev/null 2>&1 && echo dns-open || echo dns-blocked',
+      'test -d /tmp/anvil-home && echo home-exists || echo home-missing',
+    ].join('; ')
+    const { stdout } = await run(
+      'bwrap',
+      linuxSandboxArgs({
+        worktree,
+        bridgeDir: bridge,
+        proxyPort: 39_481,
+        nodeBinary: process.execPath,
+        command: '/bin/bash',
+        args: ['-c', script],
+        env: { PATH: '/usr/bin:/bin' },
+        maskPaths: [store],
+        // The Node binary is under the masked home here, exactly as in production: the
+        // launch binds its directory back read-only.
+        extraReadOnlyBinds: [dirname(process.execPath)],
+        sandboxHome: '/tmp/anvil-home',
+      }),
+      { timeout: 60_000 },
+    )
+    assert.match(stdout, /store-hidden/)
+    assert.match(stdout, /worktree-writable/)
+    assert.match(stdout, /root-readonly/)
+    assert.match(stdout, /dns-blocked/)
+    assert.match(stdout, /home-exists/)
   })
 })
 
