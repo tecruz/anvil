@@ -1,0 +1,134 @@
+/**
+ * The CLI-owned OpenCode invocation for a dispatched agent (ADR-0030, ADR-0033 slice 3).
+ *
+ * The browser and the repository choose nothing here: the agent, the model and the
+ * permissions are fixed in this module, and the configuration is passed inline so no
+ * project file, plugin or MCP server is read. The environment is an allowlist, not the
+ * inherited one, and the only network route is the in-sandbox forwarder port.
+ *
+ * The permission set is a second layer, never the containment: the OS sandbox is what
+ * restricts what a tool can reach.
+ */
+
+import { isAbsolute, join } from 'node:path'
+import { pathWithin } from '@anvil/core'
+
+/** The one agent the launch runs, defined only by the CLI-owned config. */
+export const DISPATCH_AGENT_ID = 'anvil-dispatch'
+/** The fixed model. Changing it is a reviewed change to ADR-0033. */
+export const DISPATCH_MODEL = 'openrouter/anthropic/claude-sonnet-5.5'
+/** The credential's name. Only its value is passed, never any other provider credential. */
+export const DISPATCH_MODEL_CREDENTIAL = 'OPENROUTER_API_KEY'
+
+/**
+ * The CLI-owned OpenCode config, as inline JSON (`OPENCODE_CONFIG_CONTENT`).
+ *
+ * Deny by default, then allow only reading and editing the claim worktree and running its
+ * verify commands; fetching the web or driving a browser is denied. No plugin, MCP server
+ * or project instruction file is named here.
+ */
+export function dispatchAgentConfig(): string {
+  return JSON.stringify({
+    $schema: 'https://opencode.ai/config.json',
+    model: DISPATCH_MODEL,
+    agent: {
+      [DISPATCH_AGENT_ID]: {
+        model: DISPATCH_MODEL,
+        permission: {
+          '*': 'deny',
+          read: 'allow',
+          edit: 'allow',
+          bash: 'allow',
+          webfetch: 'deny',
+          browser: 'deny',
+        },
+      },
+    },
+  })
+}
+
+export interface DispatchAgentCommandOptions {
+  /** The resolved absolute OpenCode executable. */
+  opencodeBinary: string
+  /** The loopback port the in-sandbox forwarder listens on. */
+  proxyPort: number
+  /** The claim worktree. The prompt artifact must live inside it. */
+  worktree: string
+  /** The order-specific prompt artifact, absolute and inside the worktree. */
+  promptPath: string
+  /** The private HOME the child gets; inside the sandbox it is an empty tmpfs path. */
+  homeDir: string
+  /** The OpenCode config directory the child gets. */
+  configDir: string
+  /** The model credential's value. It is passed under its fixed name only. */
+  modelCredential: string
+  /** Host values the child still needs, such as PATH and SystemRoot. */
+  base: Readonly<Record<string, string>>
+}
+
+export interface DispatchAgentCommand {
+  file: string
+  args: string[]
+  env: Record<string, string>
+}
+
+/**
+ * Build the exact invocation. It is `opencode run` with no `--auto`, `--dir` or
+ * `--worktree`, and the message only points at the prompt artifact.
+ */
+export function dispatchAgentCommand(options: DispatchAgentCommandOptions): DispatchAgentCommand {
+  if (!isAbsolute(options.opencodeBinary)) {
+    throw new Error(`The OpenCode binary must be an absolute path: ${options.opencodeBinary}`)
+  }
+  if (!isAbsolute(options.worktree) || !isAbsolute(options.promptPath)) {
+    throw new Error('The worktree and the prompt artifact must be absolute paths')
+  }
+  // The shared containment check: a string prefix would accept a sibling named
+  // `claim-worktree-evil`, and case rules differ per platform.
+  if (options.promptPath === options.worktree || !pathWithin(options.worktree, options.promptPath)) {
+    throw new Error('The prompt artifact must live inside the claim worktree')
+  }
+  if (!Number.isInteger(options.proxyPort) || options.proxyPort < 1 || options.proxyPort > 65_535) {
+    throw new Error(`The proxy port must be an integer from 1 to 65535: ${String(options.proxyPort)}`)
+  }
+  if (options.modelCredential === '') {
+    throw new Error(`The model credential (${DISPATCH_MODEL_CREDENTIAL}) is empty`)
+  }
+
+  const env: Record<string, string> = {
+    ...options.base,
+    HOME: options.homeDir,
+    // The private dirs are inside the sandbox's empty tmpfs HOME, so nothing written here
+    // reaches the host.
+    XDG_CONFIG_HOME: join(options.homeDir, '.config'),
+    XDG_DATA_HOME: join(options.homeDir, '.local', 'share'),
+    XDG_CACHE_HOME: join(options.homeDir, '.cache'),
+    XDG_STATE_HOME: join(options.homeDir, '.local', 'state'),
+    // The config is the inline content; no project file, plugin or MCP server is read.
+    OPENCODE_CONFIG_CONTENT: dispatchAgentConfig(),
+    OPENCODE_CONFIG_DIR: options.configDir,
+    OPENCODE_DISABLE_PROJECT_CONFIG: '1',
+    // No self-update or model-list fetch: the network route is the proxy, and the run
+    // is not allowed to widen what it does.
+    OPENCODE_DISABLE_AUTOUPDATE: '1',
+    OPENCODE_DISABLE_MODELS_FETCH: '1',
+    // The only route out of the sandbox is the forwarder on loopback.
+    HTTPS_PROXY: `http://127.0.0.1:${String(options.proxyPort)}`,
+    [DISPATCH_MODEL_CREDENTIAL]: options.modelCredential,
+  }
+
+  return {
+    file: options.opencodeBinary,
+    args: [
+      'run',
+      '--agent',
+      DISPATCH_AGENT_ID,
+      '--model',
+      DISPATCH_MODEL,
+      '--format',
+      'json',
+      `Read ${options.promptPath} for the task, acceptance criteria and verify commands.`,
+    ],
+    env,
+  }
+}

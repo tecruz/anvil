@@ -183,6 +183,122 @@ describe('the dispatch session', () => {
     }
   })
 
+  test('an approved order is launched once, with the selection it was approved for', async () => {
+    const term = terminal()
+    const launches: Array<{ orderId: string; selection: string }> = []
+    let reachedLaunch: () => void = () => {}
+    const launched = new Promise<void>((resolve) => {
+      reachedLaunch = resolve
+    })
+    const session = createDispatchSession({
+      store,
+      sessionId: 's',
+      input: term.input,
+      output: term.output,
+      launch: async (input) => {
+        launches.push({ orderId: input.orderId, selection: input.selection.id })
+        reachedLaunch()
+        return { outcome: 'COMPLETED', detail: 'exit-code:0' }
+      },
+    })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const { orderId } = await wiring.createPendingOrder({
+        selection,
+        instruction: INSTRUCTION,
+        instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+        sessionId: 's',
+      })
+      term.input.write(`${orderId}\n`)
+      await launched
+      await session.close()
+      assert.deepEqual(launches, [{ orderId, selection: selection.id }])
+      assert.match(term.text(), new RegExp(`Dispatch ${orderId}: COMPLETED \\(exit-code:0\\)`))
+    } finally {
+      await session.close()
+    }
+  })
+
+  test('a refused approval launches nothing', async () => {
+    const term = terminal()
+    let launched = 0
+    const session = createDispatchSession({
+      store,
+      sessionId: 's',
+      input: term.input,
+      output: term.output,
+      launch: async () => {
+        launched += 1
+        return { outcome: 'COMPLETED', detail: 'exit-code:0' }
+      },
+    })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      await wiring.createPendingOrder({
+        selection,
+        instruction: INSTRUCTION,
+        instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+        sessionId: 's',
+      })
+      term.input.write('not-the-order-id\n')
+      await session.close()
+      assert.equal(launched, 0)
+    } finally {
+      await session.close()
+    }
+  })
+
+  test('closing the session aborts a launch that is still running', async () => {
+    const term = terminal()
+    let aborted = false
+    let reachedLaunch: () => void = () => {}
+    const launched = new Promise<void>((resolve) => {
+      reachedLaunch = resolve
+    })
+    const session = createDispatchSession({
+      store,
+      sessionId: 's',
+      input: term.input,
+      output: term.output,
+      launch: (input) =>
+        new Promise((resolve) => {
+          reachedLaunch()
+          input.signal.addEventListener('abort', () => {
+            aborted = true
+            resolve({ outcome: 'CANCELLED-RUNNING', detail: 'cancelled-after-teardown' })
+          })
+        }),
+    })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const { orderId } = await wiring.createPendingOrder({
+        selection,
+        instruction: INSTRUCTION,
+        instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+        sessionId: 's',
+      })
+      term.input.write(`${orderId}\n`)
+      // Wait until the launch is actually running, then shut down.
+      await launched
+      await session.close()
+      assert.equal(aborted, true)
+    } finally {
+      await session.close()
+    }
+  })
+
   test('closing the session cancels an unanswered approval and skips the queue behind it', async () => {
     const term = terminal()
     const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })

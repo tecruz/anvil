@@ -35,6 +35,17 @@ export interface DispatchSessionOptions {
   output: NodeJS.WritableStream
   /** Injected by tests. */
   now?: () => Date
+  /**
+   * The launch step, run once after a typed approval moved the order to
+   * `LAUNCH-APPROVED`. The Office command wires the real launch; omitted means approval
+   * only (the order stops at `LAUNCH-APPROVED`). The signal aborts when the Office shuts
+   * down, so a running launch is cancelled rather than waited for forever.
+   */
+  launch?: (input: {
+    orderId: string
+    selection: DispatchSelection
+    signal: AbortSignal
+  }) => Promise<{ outcome: string; detail: string }>
 }
 
 export interface DispatchSession {
@@ -114,6 +125,16 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
           ...(options.now === undefined ? {} : { now: options.now }),
         })
         results.push(result)
+        if (result !== 'approved' || options.launch === undefined || closed) return
+        // The approval belongs to the selection it was shown for. A snapshot that replaced
+        // the set since then has no entry, and the launch is never retargeted.
+        const selection = current.selections.get(binding.selectionId)
+        if (selection === undefined) {
+          options.output.write('\nDispatch not launched: the selection changed after it was approved.\n')
+          return
+        }
+        const launched = await options.launch({ orderId, selection, signal: shutdown.signal })
+        options.output.write(`\nDispatch ${orderId}: ${launched.outcome} (${launched.detail}).\n`)
       } catch (error) {
         options.output.write(`\nDispatch approval failed: ${error instanceof Error ? error.message : String(error)}\n`)
       }
