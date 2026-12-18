@@ -15,13 +15,13 @@ Two channels are supported. Both install the same `anvil` binary, with no runtim
 ### Prebuilt from npm
 
 ```bash
-npm install -g @anvil-workflows/cli@0.2.1
+npm install -g @anvil-workflows/cli@0.3.0
 ```
 
 or without installing, for one run:
 
 ```bash
-npx @anvil-workflows/cli@0.2.1 doctor
+npx @anvil-workflows/cli@0.3.0 doctor
 ```
 
 The registry package is the prebuilt
@@ -47,7 +47,7 @@ so a breaking change reaches you on someone else's schedule — the same reason 
 exists:
 
 ```bash
-npm install -g github:tecruz/anvil#v0.2.1
+npm install -g github:tecruz/anvil#v0.3.0
 ```
 
 Three things worth knowing:
@@ -61,11 +61,11 @@ Three things worth knowing:
 - **The binary is one file with zero runtime dependencies**, so once installed it runs in a
   locked-down network with no further installs.
 
-**Both channels above install 0.2.1, and the Office is newer than that.** The Office board
-(`anvil dashboard --office` and the flags around it) exists on `main` but not in the published
-`0.2.1` package or the `v0.2.1` tag, so a pinned install opens the classic single-repo
-dashboard only. Run `anvil dashboard --help` to see what your install supports; the published
-manual for `0.2.1` is [docs/USAGE.md at v0.2.1](https://github.com/tecruz/anvil/blob/v0.2.1/docs/USAGE.md).
+**Both channels above install 0.3.0, which includes the Office.** The Office board
+(`anvil dashboard --office` and the flags around it) is part of this release, so a pinned
+install opens it too. Run `anvil dashboard --help` to see what your install supports; the
+manual is [docs/USAGE.md](docs/USAGE.md). `0.3.0` is a prepared candidate, not yet
+published: until the release is approved, the npm registry still serves `0.2.1`.
 
 ## What a finding looks like
 
@@ -101,11 +101,12 @@ Working a ticket is four commands: `anvil issue create`, `anvil claim` (branch, 
 the context an agent needs), `anvil crew verify`, `anvil ship`. Run `anvil --help` for the
 rest, and add `--json` to anything for the versioned envelope the opencode plugin consumes.
 
-`anvil dashboard --office` (on `main`, not in 0.2.1) opens the opt-in Presidency board for up
+`anvil dashboard --office` opens the opt-in Presidency board for up
 to three explicitly named checkouts (`anvil`, `CountryTracker`, `cannon-clash`). `--dispatch`
-is a further session-only opt-in: the listener accepts dispatch requests, an order needs a
-typed approval in the terminal that started it, and an approved order stops before anything
-launches. The page itself has no dispatch controls yet. It is maintainer-oriented for now: the
+is a further session-only opt-in: the page can create a pending order, and the terminal that
+started it must type the order id before the fixed OpenCode agent may launch in that claim's
+worktree. Launch is contained and available on Linux today; macOS and Windows refuse with
+the reason. It is maintainer-oriented for now: the
 three slot identities are fixed to the maintainer's repositories, though the roots are
 configurable. Configure them with repeatable
 `--office-slot <slot>=<absolute-root>` flags or the user-global `office.json`, choose a local

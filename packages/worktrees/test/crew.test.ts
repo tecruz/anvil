@@ -719,6 +719,21 @@ describe('crew verify', () => {
     })
   }
 
+  test('an explicit key matching no active claim is reported, never dropped', async () => {
+    const dir = makeRepo({ go: true })
+    const wtRoot = mkdtempSync(join(tmpdir(), 'anvil-m5v-miss-'))
+    temps.push(wtRoot)
+    await crew(dir, 1, wtRoot)
+    const result = await crewVerify({
+      repoRoot: dir,
+      keys: ['local-1', 'local-missing'],
+      run: async () => ({ ok: true, code: 0, stdout: '', stderr: '' }),
+    })
+    assert.deepEqual(result.unmatchedKeys, ['local-missing'])
+    assert.equal(result.results.length, 1, 'the matching key still runs')
+    assert.equal(result.skipped.length, 0, 'an unmatched key is not a skipped worktree')
+  })
+
   test('verifies every worktree and aggregates pass', async () => {
     const dir = makeRepo({ go: true })
     const wtRoot = mkdtempSync(join(tmpdir(), 'anvil-m5v1-'))

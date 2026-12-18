@@ -183,6 +183,47 @@ describe('the dispatch session', () => {
     }
   })
 
+  test('a refresh during review cancels the order and launches nothing', async () => {
+    const term = terminal()
+    let launches = 0
+    const session = createDispatchSession({
+      store,
+      sessionId: 's',
+      input: term.input,
+      output: term.output,
+      launch: async () => {
+        launches += 1
+        return { outcome: 'COMPLETED', detail: 'exit-code:0' }
+      },
+    })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const { orderId } = await wiring.createPendingOrder({
+        selection,
+        instruction: INSTRUCTION,
+        instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+        sessionId: 's',
+      })
+      // The prompt is waiting; a fresh snapshot replaces every selection id.
+      await new Promise((resolve) => setImmediate(resolve))
+      const refreshed = snapshot()
+      refreshed.snapshotAt = '2026-12-16T10:00:01.000Z'
+      session.update(refreshed)
+      term.input.write(`${orderId}\n`)
+      await session.close()
+      assert.equal(launches, 0)
+      assert.match(term.text(), /snapshot changed while you were reviewing/)
+      const read = readOrder(store, orderId)
+      assert.equal(read.state === 'present' ? read.order.state : null, 'CANCELLED')
+    } finally {
+      await session.close()
+    }
+  })
+
   test('an approved order is launched once, with the selection it was approved for', async () => {
     const term = terminal()
     const launches: Array<{ orderId: string; selection: string }> = []

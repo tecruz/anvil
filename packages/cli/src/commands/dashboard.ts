@@ -153,9 +153,12 @@ export const dashboardCommand: Command = {
     '--office-slot <slot>=<root>  set one fixed slot root; repeat once per slot',
     '--theme <id>        local theme id from ANVIL_CONFIG_HOME/themes/<id>',
     '--dispatch          opt in, for this session only, to dispatch orders when the',
-    '                    Office is the view (--office or defaultView): an order needs',
-    '                    a typed approval in this terminal and nothing launches yet.',
-    '                    Off by default; no config file can enable it. An error with',
+    '                    Office is the view (--office or defaultView): the page can',
+    '                    create a pending order, and this terminal must type its id',
+    '                    before the fixed OpenCode agent may launch in the claim',
+    '                    worktree. A launch needs demonstrated OS containment: Linux',
+    '                    today; macOS and Windows refuse with the reason. Off by',
+    '                    default; no config file can enable it. An error with',
     '                    --single or --repo.',
   ].join('\n'),
   flags: {
@@ -283,8 +286,9 @@ async function runSingleRepoDashboard(
     })
   }
 
-  // Resolve the bounded evidence store and sample the HEAD commit once with read-only Git
-  // flags. A page load or refresh never launches Git: a brief only reads the cached snapshot.
+  // Resolve the bounded evidence store and sample the HEAD commit with read-only Git flags.
+  // A page load never launches Git, and a cached brief only reads the snapshot; an explicit
+  // refresh re-samples the revision so a moved branch cannot keep an old check "current".
   const store = evidenceStore(repoRoot)
   // The revision is provenance, not a gate. A missing or broken Git (ToolMissing, a failed
   // probe, a non-repository worktree) must not stop the read-only dashboard from listening:
@@ -303,6 +307,10 @@ async function runSingleRepoDashboard(
     invokeAction,
     readStaged: () => stagedView(repoRoot),
     currentRevision,
+    // An explicit refresh re-samples HEAD with the same read-only flags as startup. A
+    // failure stays "unknown", never the previous commit: the page must not keep calling
+    // an old check current after the branch moved.
+    readCurrentRevision: () => headRevision(repoRoot, clearGitRepositoryOverrides()).catch(() => null),
     ...(store === null ? {} : { readVerification: () => readVerificationEvidence(store) }),
   })
 

@@ -6,8 +6,8 @@
  * values and the store. This module is the offline half of that design: it creates and
  * transitions orders, journals every transition before it changes the state file,
  * serializes dispatch across processes, and prunes terminal records. It serves no HTTP
- * route, starts no process and enables nothing: dispatch stays off until the later slices,
- * and the Office listener is unchanged.
+ * route and starts no process: the Office listener, the approval, and the supervised
+ * launch are its callers.
  *
  * Everything here is untrusted-input shaped. A record is read only through the protected
  * store helpers (a link, a multiply-linked file or a file another user could rewrite is
@@ -24,6 +24,7 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   unlinkSync,
@@ -1009,6 +1010,79 @@ export function releaseDispatchBlock(options: {
     if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause
   }
   return 'released'
+}
+
+/** The claim facts both a dispatch order and a release name. */
+export interface DispatchClaimMatch {
+  repositoryRoot: string
+  claimKey: string
+  branch: string
+  ticket: { provider: string; id: string; key: string } | null
+}
+
+/**
+ * A dispatch record that forbids releasing a claim.
+ *
+ * `unreadable` is a refusal too: a block that cannot be parsed may name any claim, and
+ * removing a worktree under it could pull the tree from a running child.
+ */
+export type DispatchHold =
+  | { kind: 'held'; orderId: string; state: DispatchOrderState }
+  | { kind: 'unreadable'; claimIdentity: string; reason: string }
+
+function canonicalRoot(path: string): string {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return resolve(path)
+  }
+}
+
+/**
+ * The unresolved dispatch order holding this claim, if one exists.
+ *
+ * The order store is global across repositories, so a claim key alone is not enough:
+ * `local-1` exists in every repository. The match is the canonical repository root, the
+ * claim key and the branch, plus the ticket when the claim has one. A block with a
+ * resolution record no longer holds anything (ADR-0030).
+ */
+export function findUnresolvedDispatchForClaim(store: DispatchStore, target: DispatchClaimMatch): DispatchHold | null {
+  const root = canonicalRoot(target.repositoryRoot)
+  let entries: string[]
+  try {
+    entries = readdirSync(store.locks)
+  } catch {
+    return null
+  }
+  for (const entry of entries.sort()) {
+    if (!entry.endsWith('.block')) continue
+    const claimIdentity = entry.slice(0, -'.block'.length)
+    if (!CLAIM_IDENTITY.test(claimIdentity)) continue
+    const block = readDispatchBlock(store, claimIdentity)
+    if (block.state === 'unknown') return { kind: 'unreadable', claimIdentity, reason: block.reason }
+    if (block.state === 'absent') continue
+    const read = readOrder(store, block.block.orderId)
+    // A record pruned after its 90 days cannot name a running child; a damaged one may,
+    // so it refuses every release rather than being skipped as if it held nothing.
+    if (read.state === 'absent') continue
+    if (read.state === 'unknown') return { kind: 'unreadable', claimIdentity, reason: read.reason }
+    const order = read.order
+    if (order.claimKey !== target.claimKey || order.branch !== target.branch) continue
+    if (canonicalRoot(order.repositoryRoot) !== root) continue
+    if (target.ticket !== null) {
+      if (
+        order.ticket === null ||
+        order.ticket.provider !== target.ticket.provider ||
+        order.ticket.id !== target.ticket.id ||
+        order.ticket.key !== target.ticket.key
+      ) {
+        continue
+      }
+    }
+    if (readDispatchResolution(store, order.orderId).state === 'present') continue
+    return { kind: 'held', orderId: order.orderId, state: order.state }
+  }
+  return null
 }
 
 /**

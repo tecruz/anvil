@@ -506,6 +506,88 @@ describe('the dashboard through the real CLI', () => {
     }
   })
 
+  test('an explicit refresh re-samples HEAD and stops calling an old check current', {
+    timeout: 120_000,
+  }, async () => {
+    const bundle = resolve(TEST_DIR, '..', 'dist', 'cli.js')
+    const entry = existsSync(bundle) ? bundle : resolve(TEST_DIR, '..', 'src', 'main.ts')
+    const root = mkdtempSync(join(tmpdir(), 'anvil-dashboard-moved-'))
+    try {
+      const git = (...args: string[]): string =>
+        execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim()
+      git('init', '-q', '-b', 'main')
+      git('config', 'user.email', 'test@example.com')
+      git('config', 'user.name', 'Test')
+      writeFileSync(join(root, 'a.txt'), 'a\n')
+      git('add', '.')
+      git('commit', '-q', '-m', 'init')
+      const first = git('rev-parse', 'HEAD')
+
+      // A passing version 2 record for the startup commit. The dashboard reads the same
+      // CLI-owned file the real `crew verify --record` writes.
+      const store = evidenceStore(root)
+      assert.ok(store !== null)
+      mkdirSync(join(root, '.anvil'), { recursive: true })
+      const at = '2026-11-26T10:00:00.000Z'
+      writeFileSync(
+        verificationEvidencePath(store),
+        `${JSON.stringify(
+          [
+            {
+              schemaVersion: 2,
+              claim: 'local-1',
+              repository: store.key,
+              commit: first,
+              clean: true,
+              cwd: '',
+              commands: [{ command: 'npm test', exitCode: 0, exitObserved: true }],
+              planDigest: 'a'.repeat(64),
+              startedAt: at,
+              completedAt: at,
+              outcome: 'passed',
+            },
+          ],
+          null,
+          2,
+        )}\n`,
+      )
+
+      const started = await startDashboard(entry, root)
+      try {
+        const boot = await fetch(started.url, { redirect: 'manual' })
+        const cookie = (boot.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+        assert.notEqual(cookie, '')
+
+        type Verification = { currentRevision: string | null; verdict: string }
+        const readSnapshot = async (refresh: boolean): Promise<Verification> => {
+          const response = await fetch(new URL(`/api/snapshot${refresh ? '?refresh=1' : ''}`, started.url), {
+            headers: { cookie },
+          })
+          assert.equal(response.status, 200, await response.clone().text())
+          return ((await response.json()) as { verification: Verification }).verification
+        }
+
+        const initial = await readSnapshot(false)
+        assert.equal(initial.currentRevision, first)
+        assert.equal(initial.verdict, 'current')
+
+        // The branch moves after the listener started. Without a re-sample the page keeps
+        // showing the old revision and calls the record current for a tree it never saw.
+        git('commit', '-q', '--allow-empty', '-m', 'moved')
+        const moved = git('rev-parse', 'HEAD')
+        assert.notEqual(moved, first)
+
+        const refreshed = await readSnapshot(true)
+        assert.equal(refreshed.currentRevision, moved, 'refresh re-samples HEAD')
+        assert.equal(refreshed.verdict, 'stale', 'a record for the old commit is not current')
+      } finally {
+        await stopDashboard(started)
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test('a startup revision probe that cannot find Git still leaves the dashboard listening', async () => {
     const bundle = resolve(TEST_DIR, '..', 'dist', 'cli.js')
     const entry = existsSync(bundle) ? bundle : resolve(TEST_DIR, '..', 'src', 'main.ts')

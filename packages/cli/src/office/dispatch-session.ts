@@ -5,8 +5,9 @@
  * from the snapshot, the listener wiring, and the queue that hands each created order to
  * the typed terminal approval one at a time.
  *
- * It starts nothing. An order reaches `LAUNCH-APPROVED` and stops there; the supervised
- * spawn is a later slice. Without an interactive terminal there is no session at all.
+ * It starts no process itself: after a typed approval it hands the order to the launch
+ * step, and without one the order stops at `LAUNCH-APPROVED`. Without an interactive
+ * terminal there is no session at all.
  */
 
 import type { DispatchBinding, OfficeDispatchSelection, OfficeDispatchWiring, OfficeSnapshot } from '@anvil/dashboard'
@@ -23,6 +24,7 @@ import {
   DISPATCH_LIMITS,
   type DispatchStore,
   dispatchClaimIdentity,
+  transitionOrder,
   withDispatchLock,
 } from './dispatch-store.ts'
 
@@ -122,14 +124,28 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
           input: options.input,
           output: options.output,
           signal: shutdown.signal,
+          // A refresh replaces the whole selection set, so an approval typed against the
+          // old one is cancelled instead of quietly applying to a new review.
+          isCurrent: () => current.generation === binding.snapshotGeneration,
           ...(options.now === undefined ? {} : { now: options.now }),
         })
         results.push(result)
         if (result !== 'approved' || options.launch === undefined || closed) return
         // The approval belongs to the selection it was shown for. A snapshot that replaced
-        // the set since then has no entry, and the launch is never retargeted.
+        // the set since then has no entry, and the launch is never retargeted. The order
+        // ends REFUSED, a terminal pre-launch state, so it cannot sit approved forever.
         const selection = current.selections.get(binding.selectionId)
         if (selection === undefined) {
+          try {
+            transitionOrder({
+              store: options.store,
+              orderId,
+              to: 'REFUSED',
+              detail: 'selection-changed-after-approval',
+            })
+          } catch {
+            // The order was already resolved elsewhere; the message below still holds.
+          }
           options.output.write('\nDispatch not launched: the selection changed after it was approved.\n')
           return
         }

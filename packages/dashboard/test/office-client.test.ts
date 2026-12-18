@@ -1862,7 +1862,10 @@ describe('Office dispatch page', () => {
       dom.registry.get('office-dispatch-status')?.textContent ?? '',
       /Approve it by typing its id in the terminal/,
     )
-    assert.match(dom.registry.get('office-dispatch-status')?.textContent ?? '', /nothing launches/)
+    assert.match(
+      dom.registry.get('office-dispatch-status')?.textContent ?? '',
+      /decides whether the launch can run here/,
+    )
 
     const panel = dom.registry.get('office-dispatch')
     assert.ok(panel)
@@ -1934,7 +1937,7 @@ describe('the generated browser script is pinned', () => {
     // change to the page's source a deliberate, reviewed update.
     assert.equal(
       createHash('sha256').update(OFFICE_CLIENT_SCRIPT).digest('hex'),
-      '7db04c44e8570bcc13e28e57485a1c932ffb9f2abdf5faf2be9db95708efebc9',
+      '6e90b7b5b30ba97687579f295a4e98eac2f344eca5be81f1e3e4ab4e972a81f0',
     )
   })
 })

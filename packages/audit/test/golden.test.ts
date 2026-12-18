@@ -723,6 +723,61 @@ describe('CI_PARITY', () => {
     assert.match(f.detail, /lint/)
   })
 
+  test('a step name or a comment is not a command CI runs', () => {
+    // The regression: a workflow whose only step ran `node --version` passed because
+    // `name: npm test` (or `# npm test`) appeared in the file text.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'display-only', scripts: { test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      [
+        'name: CI',
+        'jobs:',
+        '  check:',
+        '    steps:',
+        '      - name: npm test',
+        '        run: node --version',
+        '      # npm test is mentioned here only',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+  })
+
+  test('a multiline run block is executable text', () => {
+    const dir = materialize('node-npm')
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'block', scripts: { test: 'vitest run' } }), 'utf8')
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      [
+        'name: CI',
+        'jobs:',
+        '  check:',
+        '    steps:',
+        '      - run: |',
+        '          npm ci',
+        '          npm test',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'pass', f.detail)
+  })
+
   test('sees through a composite script', () => {
     // The bug this pins: CI running `npm run check` is the most common setup there is, and
     // a token search read that as "CI runs nothing", reporting a specific, confident gap

@@ -236,7 +236,7 @@ ${OFFICE_SLOT_NAMES.map((name) => `            <option value="${name}">${name}</
   </section>
   <section id="office-handoff" class="office-handoff" aria-labelledby="office-handoff-heading">
     <h2 id="office-handoff-heading">Hand off to OpenCode</h2>
-    <p class="office-handoff-note">Preview an existing claim, then copy its prompt into OpenCode. The Office starts nothing; previewing, copying and cancelling make no request and do not refresh the snapshot.</p>
+    <p class="office-handoff-note">Preview an existing claim, then copy its prompt into OpenCode. This hand-off starts nothing; previewing, copying and cancelling make no request and do not refresh the snapshot.</p>
     <details class="office-collapse" id="office-handoff-collapse" open>
       <summary class="office-collapse-summary">Claim form</summary>
       <fieldset class="office-handoff-form">
@@ -266,7 +266,7 @@ ${OFFICE_SLOT_NAMES.map((name) => `            <option value="${name}">${name}</
   </section>
   <section id="office-dispatch" class="office-dispatch" aria-labelledby="office-dispatch-heading" hidden>
     <h2 id="office-dispatch-heading">Dispatch a claim</h2>
-    <p class="office-dispatch-note">Creates one pending order for an existing claim. The order must then be approved by typing its id in the terminal that started this Office. Nothing launches, and this panel exists only when the Office was started with --dispatch.</p>
+    <p class="office-dispatch-note">Creates one pending order for an existing claim. The order must then be approved by typing its id in the terminal that started this Office, which may launch the fixed OpenCode agent in that claim's worktree where OS containment is available (Linux today). This panel exists only when the Office was started with --dispatch.</p>
     <p class="office-dispatch-field">
       <label for="office-dispatch-selection">Claim to dispatch</label>
       <select id="office-dispatch-selection"></select>

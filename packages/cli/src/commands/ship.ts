@@ -79,8 +79,9 @@ export const shipCommand: Command = {
     'Refuses before pushing when the worktree has uncommitted changes (ship ships',
     'commits, not a working tree) or when the branch has no commits beyond its base.',
     '',
-    "--probe          actually run the project's verify commands (slow; off by default)",
-    '--skip-verify    acknowledge them and proceed',
+    "--probe          actually run the project's verify commands (slow; also on when the",
+    '                 owner set features.probeCommands)',
+    '--skip-verify    acknowledge them and proceed (wins over --probe and the setting)',
     '--draft          open the pull request as a draft',
     '--reviewers a,b  add reviewers on top of those resolved from CODEOWNERS',
     '--no-ticket-update  do not comment on or transition the ticket',
@@ -163,6 +164,11 @@ export const shipCommand: Command = {
     const { config } = loadConfig({ repoRoot })
     const plan = verificationPlan(profile, config.project.commands)
     const requireCurrentVerification = config.features.requireCurrentVerification
+    const probe = shouldProbe({
+      probeFlag: args.values.probe === true,
+      skipVerify: args.values['skip-verify'] === true,
+      configured: config.features.probeCommands,
+    })
     const currentVerification = requireCurrentVerification
       ? await currentVerificationFor(repoRoot, key, claim.worktreePath, plan)
       : undefined
@@ -180,7 +186,7 @@ export const shipCommand: Command = {
       read: (rel) => readTextFile(join(claim.worktreePath, rel)),
       draft: args.values.draft === true,
       extraReviewers: splitList(args.values.reviewers),
-      probe: args.values.probe === true,
+      probe,
       skipVerify: args.values['skip-verify'] === true,
       ...(requireCurrentVerification ? { requireCurrentVerification } : {}),
       ...(currentVerification === undefined ? {} : { currentVerification }),
@@ -275,6 +281,19 @@ function hintForStage(stage: string | undefined): string | undefined {
     default:
       return undefined
   }
+}
+
+/**
+ * Whether `ship` runs the project's verify commands.
+ *
+ * `--skip-verify` is the explicit acknowledgement, so it always wins. Otherwise `--probe`
+ * or the owner's `features.probeCommands` asks for them: a setting the manual documents
+ * must not be silently ignored. Precedence, highest first: `--skip-verify`, `--probe`,
+ * `features.probeCommands`, off.
+ */
+export function shouldProbe(options: { probeFlag: boolean; skipVerify: boolean; configured: boolean }): boolean {
+  if (options.skipVerify) return false
+  return options.probeFlag || options.configured
 }
 
 function splitList(value: unknown): string[] {

@@ -6,8 +6,8 @@
  * renders the exact target and instruction for review, reads the answer from the terminal,
  * consumes the single-use approval, and moves the order to `LAUNCH-APPROVED`.
  *
- * It starts nothing: `LAUNCH-APPROVED` is where slice 2 stops, and the supervised spawn is
- * a later slice.
+ * It starts nothing itself: it ends at `LAUNCH-APPROVED`, and the dispatch session decides
+ * whether a launch follows.
  */
 
 import { createInterface } from 'node:readline'
@@ -116,8 +116,9 @@ export type DispatchApprovalResult = 'approved' | 'refused' | 'no-terminal' | 'c
  * Ask for, and consume, the typed approval of one `PENDING` order.
  *
  * The order is re-read after the answer: a selection or instruction that changed while the
- * operator was typing is refused rather than approved. On approval the order moves to
- * `LAUNCH-APPROVED`; nothing is launched.
+ * operator was typing is refused rather than approved. A refreshed snapshot invalidates
+ * the review too, so `isCurrent` is checked before the order can move. On approval the
+ * order moves to `LAUNCH-APPROVED`; the caller decides whether a launch follows.
  */
 export async function approveDispatchOrder(options: {
   store: DispatchStore
@@ -128,6 +129,12 @@ export async function approveDispatchOrder(options: {
   output?: NodeJS.WritableStream
   /** Aborted when the Office shuts down; the prompt then resolves without an answer. */
   signal?: AbortSignal
+  /**
+   * Whether the selection this order was created from is still the current one. A
+   * refreshed snapshot replaces every selection id, so a review that spanned a refresh is
+   * no longer a review of what would launch.
+   */
+  isCurrent?: () => boolean
   /** Injected by tests, so the pending deadline can be pinned. */
   now?: () => Date
 }): Promise<DispatchApprovalResult> {
@@ -171,6 +178,22 @@ export async function approveDispatchOrder(options: {
     output.write('\nDispatch not approved.\n')
     return 'refused'
   }
+  if (options.isCurrent !== undefined && !options.isCurrent()) {
+    // The operator reviewed a target that a refresh replaced. Cancel rather than leave a
+    // pending order nobody will approve: its review can never be reproduced from this page.
+    try {
+      transitionOrder({
+        store: options.store,
+        orderId: options.orderId,
+        to: 'CANCELLED',
+        detail: 'snapshot-changed-during-review',
+      })
+    } catch {
+      // Another process moved it first; the refusal below is still the answer.
+    }
+    output.write('\nDispatch not approved: the snapshot changed while you were reviewing it.\n')
+    return 'refused'
+  }
   if (!options.authority.consumeApproval(approval.id, options.binding)) {
     output.write('\nDispatch not approved: the selection changed.\n')
     return 'refused'
@@ -195,6 +218,6 @@ export async function approveDispatchOrder(options: {
     to: 'LAUNCH-APPROVED',
     detail: 'typed-terminal-approval',
   })
-  output.write('\nApproved. Nothing is launched by this version.\n')
+  output.write('\nApproved. The order is now LAUNCH-APPROVED.\n')
   return 'approved'
 }

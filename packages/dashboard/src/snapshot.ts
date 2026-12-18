@@ -112,7 +112,7 @@ export interface LoadSnapshotOptions {
   readStaged: () => StagedView
   /** Optional, opt-in source of bounded verification facts; the dashboard never runs commands. */
   readVerification?: () => unknown[] | Promise<unknown[]>
-  /** Sampled once by the CLI at startup so a page load never launches git. */
+  /** Sampled by the CLI at startup and again on an explicit refresh, so a page load never launches git. */
   currentRevision?: string | null
   now?: () => Date
 }
@@ -268,7 +268,9 @@ function parseCurrent(value: unknown, currentCommit: string | null): Verificatio
   const commit = typeof value.commit === 'string' ? value.commit.toLowerCase() : null
   const observed = commands.every((command) => command.exitObserved && command.exitCode !== null)
   let verdict: VerificationVerdict
-  if (commit === null || !value.clean || (currentCommit !== null && commit !== currentCommit)) verdict = 'stale'
+  // An unknown current commit is not a match: absence of proof is never a pass, and the CLI
+  // reaches the same verdict for the same record.
+  if (commit === null || !value.clean || currentCommit === null || commit !== currentCommit) verdict = 'stale'
   else if (!observed) verdict = 'incomplete'
   else if (value.outcome === 'failed' || commands.some((command) => (command.exitCode as number) !== 0))
     verdict = 'failed'
@@ -305,7 +307,7 @@ const VERDICT_REASON: Record<VerificationVerdict | 'none', string> = {
     'A clean check passed against the current commit and its recorded command and directory. The dashboard does not execute commands and cannot independently prove their origin.',
   failed: 'A recorded check against the current commit failed. The dashboard does not execute commands.',
   incomplete: 'A check was recorded, but no process exit was observed, so no verdict can be claimed.',
-  stale: 'No current verification: the recorded checks name a different commit or an unclean tree.',
+  stale: 'No current verification: the recorded checks name a different or unknown commit, or an unclean tree.',
   legacy:
     'Only legacy verification rows exist. They describe a worktree, not an immutable tree, so none can be current.',
 }

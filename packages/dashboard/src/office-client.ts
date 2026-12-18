@@ -894,7 +894,7 @@ function startOfficeClient(): void {
     const payload = result.payload as { orderId?: unknown } | null
     const orderId = payload !== null && typeof payload.orderId === 'string' ? payload.orderId : 'unknown'
     resetDispatchFlow(
-      `Order ${orderId} is pending. Approve it by typing its id in the terminal that started this Office; nothing launches.`,
+      `Order ${orderId} is pending. Approve it by typing its id in the terminal that started this Office; that terminal decides whether the launch can run here.`,
     )
   }
 

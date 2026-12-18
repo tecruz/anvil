@@ -12,7 +12,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import type { OfficeSnapshot } from '@anvil/dashboard'
-import { buildDispatchSelections } from '../src/office/dispatch-selections.ts'
+import { type Claim, writeClaims } from '@anvil/worktrees'
+import {
+  buildDispatchSelections,
+  type DispatchSelection,
+  verifyRegisteredClaim,
+} from '../src/office/dispatch-selections.ts'
 
 const roots: string[] = []
 after(() => {
@@ -45,7 +50,7 @@ function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   }
 }
 
-function snapshot(crew: unknown[], crewSource: Record<string, unknown> = {}): OfficeSnapshot {
+function snapshot(crew: unknown[], crewSource: Record<string, unknown> = {}, root = process.cwd()): OfficeSnapshot {
   return {
     schemaVersion: 1,
     snapshotAt: AT,
@@ -53,8 +58,8 @@ function snapshot(crew: unknown[], crewSource: Record<string, unknown> = {}): Of
       {
         name: 'anvil',
         status: 'validated',
-        configuredRoot: process.cwd(),
-        canonicalRoot: process.cwd(),
+        configuredRoot: root,
+        canonicalRoot: root,
         reason: null,
         youthAcademy: false,
         sources: {
@@ -134,5 +139,72 @@ describe('hostile or incomplete dispatch snapshots', () => {
     assert.ok(selection)
     assert.equal(selection.claimKey, 'gh-42')
     assert.ok(selection.rootIdentity.path !== '')
+  })
+})
+
+describe('revalidating the registered claim before a launch', () => {
+  const claim = (overrides: Partial<Claim> = {}): Claim => ({
+    key: 'gh-42',
+    branch: 'gh-42-fix',
+    baseBranch: 'main',
+    baseRef: 'main',
+    worktreePath: worktree,
+    worktreeId: null,
+    ticket: { provider: 'github', id: '42', key: 'gh-42' },
+    state: 'active',
+    createdAt: '2026-12-17T09:00:00.000Z',
+    ...overrides,
+  })
+
+  function registered(overrides: Partial<Claim> = {}): { root: string; selection: DispatchSelection } {
+    const root = temp('anvil-claim-registry-')
+    writeClaims(root, { schemaVersion: 1, claims: [claim(overrides)] })
+    const selection = [...buildDispatchSelections(snapshot([row()], {}, root)).selections.values()][0]
+    assert.ok(selection, 'the fixture claim must be selectable')
+    return { root, selection }
+  }
+
+  test('a matching claim passes', () => {
+    const { selection } = registered()
+    assert.deepEqual(verifyRegisteredClaim(selection), { ok: true })
+  })
+
+  test('a released or missing claim is refused', () => {
+    const { root, selection } = registered()
+    writeClaims(root, { schemaVersion: 1, claims: [] })
+    const check = verifyRegisteredClaim(selection)
+    assert.equal(check.ok, false)
+    assert.equal(check.ok === false ? check.code : null, 'claim-not-registered')
+  })
+
+  test('an inactive claim, a moved branch or a changed ticket is refused by name', () => {
+    const inactive = registered({ state: 'released' })
+    const branch = registered({ branch: 'other' })
+    const ticket = registered({ ticket: { provider: 'github', id: '99', key: 'gh-99' } })
+    const code = (selection: DispatchSelection): string | null => {
+      const check = verifyRegisteredClaim(selection)
+      return check.ok ? null : check.code
+    }
+    assert.equal(code(inactive.selection), 'claim-not-active')
+    assert.equal(code(branch.selection), 'claim-branch-changed')
+    assert.equal(code(ticket.selection), 'claim-ticket-changed')
+  })
+
+  test('a worktree that now names another directory is refused', () => {
+    const other = join(temp('anvil-claim-other-'), 'wt')
+    mkdirSync(other)
+    const { selection } = registered({ worktreePath: other })
+    const check = verifyRegisteredClaim(selection)
+    assert.equal(check.ok === false ? check.code : null, 'claim-worktree-changed')
+  })
+
+  test('a recorded agent that is alive or of unknown liveness is refused', () => {
+    const alive = registered({ agent: { runner: 'opencode', pid: process.pid } })
+    const aliveCheck = verifyRegisteredClaim(alive.selection)
+    assert.equal(aliveCheck.ok === false ? aliveCheck.code : null, 'claim-agent-alive')
+    const unknownCheck = verifyRegisteredClaim(alive.selection, { probe: () => 'unknown' })
+    assert.equal(unknownCheck.ok === false ? unknownCheck.code : null, 'claim-agent-unknown')
+    const deadCheck = verifyRegisteredClaim(alive.selection, { probe: () => 'dead' })
+    assert.deepEqual(deadCheck, { ok: true }, 'a recorded agent that is gone does not block')
   })
 })

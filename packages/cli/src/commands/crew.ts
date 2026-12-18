@@ -5,7 +5,7 @@
  * runs every worktree's verification under a concurrency policy the tool will explain.
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
   existsSync,
@@ -17,6 +17,7 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
@@ -30,7 +31,7 @@ import {
   runProcess,
   tokenizeCommand,
 } from '@anvil/core'
-import { gitDirFromMetadata, readOnlyGitEnv, sameCanonicalPath } from '@anvil/git'
+import { gitDirFromMetadata, readOnlyGitEnv, sameCanonicalPath, withDirectoryLock } from '@anvil/git'
 import { buildProfile, verificationPlan } from '@anvil/profile'
 import { requireCapability } from '@anvil/providers'
 import { repositoryOf, type Ticket, type TicketRef } from '@anvil/tickets'
@@ -55,8 +56,9 @@ import {
   type CurrentEvidenceRecord,
   type EvidenceRecord,
   isCurrentEvidenceRecord,
+  isLegacyEvidenceRecord,
+  mergeVerificationRecords,
   planDigestForEntries,
-  selectVerificationRecords,
   VERIFICATION_EVIDENCE_MAX_BYTES,
   validCwd,
 } from '../verification-evidence.ts'
@@ -519,12 +521,56 @@ export function currentRecordFor(
   }
 }
 
-function recordVerificationEvidence(result: CrewVerifyResult, store: EvidenceStore): void {
+/**
+ * Read the evidence file for a merge, refusing to replace what cannot be understood.
+ *
+ * `readVerificationEvidence` is the display reader: it treats a corrupt file as empty. A
+ * writer must not: rewriting from that answer would delete every record in it.
+ */
+function readVerificationEvidenceForWrite(store: EvidenceStore): EvidenceRecord[] {
+  const path = verificationEvidencePath(store)
+  if (!existsSync(path)) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readBoundedFile(path))
+  } catch (cause) {
+    throw new AnvilError(
+      ErrorCode.Usage,
+      `Refusing to replace unreadable verification evidence: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { hint: `Inspect or remove ${path} before recording again.` },
+    )
+  }
+  if (!Array.isArray(parsed)) {
+    throw new AnvilError(ErrorCode.Usage, 'Refusing to replace verification evidence that is not an array', {
+      hint: `Inspect or remove ${path} before recording again.`,
+    })
+  }
+  const records = parsed.filter(
+    (value): value is EvidenceRecord => isCurrentEvidenceRecord(value) || isLegacyEvidenceRecord(value),
+  )
+  if (records.length !== parsed.length) {
+    throw new AnvilError(ErrorCode.Usage, 'Refusing to replace verification evidence with unreadable entries', {
+      hint: `Inspect or remove ${path} before recording again.`,
+    })
+  }
+  return records
+}
+
+/**
+ * Write this run's records beside the ones already stored, never over them wholesale.
+ *
+ * A run can cover one claim (`--key`), or none at all, so rebuilding the file from this
+ * invocation alone would erase every other claim's evidence -- and with
+ * `features.requireCurrentVerification` on, a pass recorded for another claim would vanish.
+ * The read-merge-write runs under one lock so two concurrent runs cannot lose each other's
+ * records, and a newer record supersedes the older ones for its own claim.
+ */
+async function recordVerificationEvidence(result: CrewVerifyResult, store: EvidenceStore): Promise<void> {
   const fallbackTimestamp = new Date().toISOString()
-  const all: EvidenceRecord[] = []
+  const fresh: EvidenceRecord[] = []
   for (const worktree of result.results) {
     for (const command of worktree.commands) {
-      all.push({
+      fresh.push({
         command: command.command,
         revision: command.revision,
         exitCode: command.exitObserved ? command.code : null,
@@ -532,7 +578,7 @@ function recordVerificationEvidence(result: CrewVerifyResult, store: EvidenceSto
       })
     }
     const current = currentRecordFor(worktree, store)
-    if (current !== null && isCurrentEvidenceRecord(current)) all.push(current)
+    if (current !== null && isCurrentEvidenceRecord(current)) fresh.push(current)
   }
   const anvilDir = join(store.root, '.anvil')
   assertWritableDirectory(anvilDir)
@@ -542,17 +588,26 @@ function recordVerificationEvidence(result: CrewVerifyResult, store: EvidenceSto
       hint: `Remove ${path} before recording again.`,
     })
   }
-  const records = selectVerificationRecords(all)
-  const payload = `${JSON.stringify(records, null, 2)}\n`
   mkdirSync(anvilDir, { recursive: true })
-  const temp = `${path}.${process.pid}.tmp`
-  if (existsSync(temp)) {
-    throw new AnvilError(ErrorCode.Usage, 'Refusing to reuse an existing verification evidence temp file', {
-      hint: `Remove ${temp} before recording again.`,
-    })
-  }
-  writeFileSync(temp, payload, { flag: 'wx' })
-  renameSync(temp, path)
+  await withDirectoryLock(
+    join(anvilDir, 'verification-evidence.lock'),
+    { root: anvilDir, timeoutMs: 20_000, pollMs: 50, name: 'verification evidence' },
+    async () => {
+      const records = mergeVerificationRecords(readVerificationEvidenceForWrite(store), fresh)
+      const temp = `${path}.${process.pid}.${randomUUID()}.tmp`
+      writeFileSync(temp, `${JSON.stringify(records, null, 2)}\n`, { flag: 'wx' })
+      try {
+        renameSync(temp, path)
+      } catch (cause) {
+        try {
+          unlinkSync(temp)
+        } catch {
+          // Already gone; the rename failure is the one to report.
+        }
+        throw cause
+      }
+    },
+  )
 }
 
 async function crewVerifyFlow(
@@ -603,30 +658,39 @@ async function crewVerifyFlow(
   } finally {
     for (const snapshot of snapshots.values()) snapshot.dispose()
   }
+  // A requested key that matched nothing is not a verification of it. The payload keeps
+  // the aggregate honest too: an invocation that verified no requested claim did not succeed.
+  const invocationOk = result.ok && result.unmatchedKeys.length === 0
   const data = {
     schemaVersion: 1,
-    ok: result.ok,
+    ok: invocationOk,
     concurrency: result.concurrency,
     results: result.results,
     skipped: result.skipped,
+    unmatchedKeys: result.unmatchedKeys,
     verificationConflicts: conflicts,
   }
   if (args.values.record === true) {
     const store = evidenceStore(repoRoot)
-    if (store !== null) recordVerificationEvidence(result, store)
+    if (store !== null) await recordVerificationEvidence(result, store)
   }
 
   // A green aggregate must never hide a red member, so the exit code is the verdict and
   // the report is still emitted in full -- on a failure envelope, so a JSON consumer can
   // tell a partial failure from a success without reading stderr.
-  if (!result.ok) {
+  if (!invocationOk) {
     const failed = result.results.filter((r) => !r.ok)
+    const missing = result.unmatchedKeys.length > 0
     const err = new AnvilError(
-      ErrorCode.ThresholdNotMet,
-      `${failed.length} of ${result.results.length} worktree(s) failed verification`,
+      missing ? ErrorCode.Usage : ErrorCode.ThresholdNotMet,
+      missing
+        ? `No active claim for: ${result.unmatchedKeys.join(', ')}`
+        : `${failed.length} of ${result.results.length} worktree(s) failed verification`,
       {
-        hint: `Failed: ${failed.map((f) => f.key).join(', ')}`,
-        details: { results: result.results },
+        hint: missing
+          ? 'Run `anvil status` to list active claims, or drop the unknown --key.'
+          : `Failed: ${failed.map((f) => f.key).join(', ')}`,
+        details: missing ? { unmatchedKeys: result.unmatchedKeys } : { results: result.results },
       },
     )
     ctx.outFailure(data, err, () => {
@@ -636,7 +700,7 @@ async function crewVerifyFlow(
       out.push(renderVerify(ctx, result, conflicts))
       return out.join('\n')
     })
-    return ExitCode.Threshold
+    return missing ? err.exitCode : ExitCode.Threshold
   }
 
   ctx.out(data, () => renderVerify(ctx, result, conflicts))
@@ -650,21 +714,32 @@ function renderVerify(
 ): string {
   const s = ctx.style
   const out: string[] = []
-  out.push(
-    `${result.ok ? s.green('all worktrees verified') : s.red('verification failed')}  ${s.dim(result.concurrency.reason)}`,
-  )
+  // An empty run is not a green one: with nothing verified, "all worktrees verified" would
+  // claim a result for work that never happened.
+  const headline =
+    result.results.length === 0
+      ? s.yellow('no worktrees verified')
+      : result.ok
+        ? s.green('all worktrees verified')
+        : s.red('verification failed')
+  out.push(`${headline}  ${s.dim(result.concurrency.reason)}`)
   out.push('')
-  out.push(
-    renderTable(
-      ['key', 'result', 'commands'],
-      result.results.map((r) => [
-        r.key,
-        r.ok ? s.green('pass') : s.red('FAIL'),
-        r.commands.map((c) => `${c.command}${c.ok ? '' : ` -> exit ${c.code}`}`).join('; ') || s.dim('(none)'),
-      ]),
-      s,
-    ),
-  )
+  if (result.results.length > 0) {
+    out.push(
+      renderTable(
+        ['key', 'result', 'commands'],
+        result.results.map((r) => [
+          r.key,
+          r.ok ? s.green('pass') : s.red('FAIL'),
+          r.commands.map((c) => `${c.command}${c.ok ? '' : ` -> exit ${c.code}`}`).join('; ') || s.dim('(none)'),
+        ]),
+        s,
+      ),
+    )
+  }
+  if (result.unmatchedKeys.length > 0) {
+    out.push(s.red(`No active claim for: ${result.unmatchedKeys.join(', ')}`))
+  }
   for (const r of result.results.filter((x) => !x.ok)) {
     for (const c of r.commands.filter((x) => !x.ok)) {
       out.push('')
