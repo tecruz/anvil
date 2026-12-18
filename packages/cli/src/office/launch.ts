@@ -10,20 +10,28 @@
 
 import { randomBytes } from 'node:crypto'
 import { AnvilError, ErrorCode } from '@anvil/core'
-import type { OfficeSlotName, OfficeSnapshot } from '@anvil/dashboard'
+import type { OfficeSnapshot } from '@anvil/dashboard'
 import { createOfficeServer, type DashboardInvoke, type OfficeServerHandle } from '@anvil/dashboard'
 import { bundledOfficeAtlas } from './atlas.ts'
-import { type OfficeConfig, type OfficeConfigRead, officeConfigHomeFromEnv, readOfficeConfig } from './config.ts'
+import {
+  OFFICE_MAX_SLOTS,
+  type OfficeConfig,
+  type OfficeConfigRead,
+  type OfficeSlotEntry,
+  officeConfigHomeFromEnv,
+  readOfficeConfig,
+} from './config.ts'
 import { DISPATCH_MODEL_HOST } from './dispatch-agent.ts'
 import { createDispatchRuntime, type DispatchRuntime } from './dispatch-runtime.ts'
 import { createDispatchSession, type DispatchSession } from './dispatch-session.ts'
 import { expirePendingOrders, prepareDispatchStore, pruneTerminalOrders } from './dispatch-store.ts'
+import type { OfficeSlotFlag } from './options.ts'
 import { createOfficePortfolio, type OfficePortfolioLoad } from './portfolio-snapshot.ts'
 import { loadOfficeTheme, type OfficeThemeSelection } from './theme.ts'
 
 export interface OfficeLaunchOptions {
-  /** Per-slot roots from `--office-slot`; these override the same keys in office.json. */
-  slots?: Partial<Record<OfficeSlotName, string>>
+  /** `--office-slot` assignments, in argv order: root overrides, or new detected slots. */
+  slots?: readonly OfficeSlotFlag[]
   /** `--theme` when given; null or omitted means use the office.json theme. */
   themeId?: string | null
   /** 0 asks the OS for an ephemeral port. Binding is always 127.0.0.1. */
@@ -111,12 +119,30 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
   const configHome = options.configHome ?? officeConfigHomeFromEnv(options.env)
   const read = (options.readConfig ?? readOfficeConfig)({ configHome })
 
-  // ADR-0028: a per-slot flag overrides that slot's file entry, while every other file
-  // slot and every Youth academy mark survives unchanged.
-  const config: OfficeConfig = {
-    ...read.config,
-    slots: { ...read.config.slots, ...(options.slots ?? {}) },
+  // ADR-0028/ADR-0034: a per-slot flag overrides that slot's root, while every other file
+  // slot and every Youth academy mark survives. A flag for an id the file does not name
+  // adds a slot with a detected identity, in argv order, up to the board's three.
+  const slots: OfficeSlotEntry[] = read.config.slots.map((entry) => ({ ...entry }))
+  for (const flag of options.slots ?? []) {
+    const existing = slots.find((entry) => entry.id === flag.id)
+    if (existing !== undefined) existing.root = flag.root
+    else slots.push({ id: flag.id, root: flag.root, repo: null })
   }
+  if (slots.length > OFFICE_MAX_SLOTS) {
+    throw new AnvilError(
+      ErrorCode.Usage,
+      `Too many Office slots: ${slots.length}; the board shows ${OFFICE_MAX_SLOTS}`,
+      {
+        hint: 'Remove a --office-slot flag or an office.json entry.',
+      },
+    )
+  }
+  const config: OfficeConfig = { ...read.config, slots }
+  // An empty board is valid but silent otherwise: say how to put something on it.
+  const emptyNotice =
+    slots.length === 0
+      ? 'No Office slots are configured: pass --office-slot <slot>=<root> or add slots to office.json'
+      : null
 
   const themeId = options.themeId ?? config.themeId
   const theme = loadOfficeTheme({
@@ -129,7 +155,11 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
   // rejected override that falls back to the default. The loaded selection is the single
   // source of truth, so the portfolio never re-applies the office.json id over it.
   const effectiveConfig: OfficeConfig = { ...config, themeId: theme.themeId }
-  const effectiveRead: OfficeConfigRead = { ...read, config: effectiveConfig }
+  const effectiveRead: OfficeConfigRead = {
+    ...read,
+    config: effectiveConfig,
+    notices: emptyNotice === null ? [...read.notices] : [...read.notices, emptyNotice],
+  }
 
   const portfolio = createOfficePortfolio({
     configHome,
@@ -156,7 +186,9 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
   let dispatchSession: DispatchSession | null = null
   let dispatchRuntime: DispatchRuntime | null = null
   if (options.dispatch === true) {
-    const roots = Object.values(effectiveConfig.slots).filter((root): root is string => typeof root === 'string')
+    const roots = effectiveConfig.slots
+      .map((slot) => slot.root)
+      .filter((root): root is string => typeof root === 'string')
     const store = prepareDispatchStore(roots.length === 0 ? [process.cwd()] : roots, options.env)
     // ADR-0033: a listener start reconciles the store it is about to serve. Pending orders
     // past their persisted deadline expire (including across a restart), and old terminal

@@ -54,13 +54,13 @@ function paddedJson(bytes: number): Buffer {
 }
 
 function emptyConfig(): {
-  version: 1
-  slots: Record<string, string>
+  version: 2
+  slots: Array<{ id: string; root: string; repo: string | null }>
   youthAcademy: string[]
   themeId: null
   defaultView: 'single'
 } {
-  return { version: 1, slots: {}, youthAcademy: [], themeId: null, defaultView: 'single' }
+  return { version: 2, slots: [], youthAcademy: [], themeId: null, defaultView: 'single' }
 }
 
 describe('office config', () => {
@@ -71,30 +71,48 @@ describe('office config', () => {
     assert.deepEqual(result.notices, [])
   })
 
-  test('office config accepts the closed v1 schema and absolute slot roots', () => {
+  test('office config accepts the closed v2 schema and absolute slot roots', () => {
     const home = temp('anvil-office-valid-')
-    const slots = {
-      anvil: join(home, 'anvil'),
-      CountryTracker: join(home, 'CountryTracker'),
-      'cannon-clash': join(home, 'cannon clash with spaces'),
-    }
+    const slots = [
+      { id: 'main', root: join(home, 'anvil'), repo: 'tecruz/anvil' },
+      { id: 'tracker', root: join(home, 'CountryTracker'), repo: 'tecruz/CountryTracker' },
+      { id: 'clash', root: join(home, 'cannon clash with spaces') },
+    ]
     writeOffice(home, {
-      version: 1,
+      version: 2,
       slots,
       theme: 'grass-2',
-      youthAcademy: ['anvil', 'cannon-clash'],
+      youthAcademy: ['main', 'clash'],
     })
 
     const result = readOfficeConfig({ configHome: home })
     assert.equal(result.fileState, 'loaded')
     assert.deepEqual(result.notices, [])
     assert.deepEqual(result.config, {
-      version: 1,
-      slots,
-      youthAcademy: ['anvil', 'cannon-clash'],
+      version: 2,
+      slots: [
+        { id: 'main', root: join(home, 'anvil'), repo: 'tecruz/anvil' },
+        { id: 'tracker', root: join(home, 'CountryTracker'), repo: 'tecruz/CountryTracker' },
+        { id: 'clash', root: join(home, 'cannon clash with spaces'), repo: null },
+      ],
+      youthAcademy: ['main', 'clash'],
       themeId: 'grass-2',
       defaultView: 'single',
     })
+  })
+
+  test('a version 1 document keeps working, maps to version 2 and says it is deprecated', () => {
+    const home = temp('anvil-office-v1-')
+    const anvil = join(home, 'anvil')
+    writeOffice(home, { version: 1, slots: { anvil }, youthAcademy: ['anvil'], theme: 'grass-2' })
+
+    const result = readOfficeConfig({ configHome: home })
+    assert.equal(result.fileState, 'loaded')
+    assert.deepEqual(result.config.slots, [{ id: 'anvil', root: anvil, repo: 'tecruz/anvil' }])
+    assert.deepEqual(result.config.youthAcademy, ['anvil'])
+    assert.equal(result.config.themeId, 'grass-2')
+    assert.equal(result.config.version, 2)
+    assert.match(result.notices.join(' '), /version 1 is deprecated/)
   })
 
   test('office config accepts defaultView "office" and "single" and defaults to single', () => {
@@ -315,10 +333,16 @@ describe('office config', () => {
       const result = readOfficeConfig({ configHome: home })
       assert.equal(result.fileState, 'loaded', JSON.stringify(theme))
       assert.equal(result.config.themeId, null)
-      assert.deepEqual(result.config.slots, { anvil: root })
+      assert.deepEqual(result.config.slots, [{ id: 'anvil', root, repo: 'tecruz/anvil' }])
       assert.deepEqual(result.config.youthAcademy, marks)
-      assert.equal(result.notices.length, 1)
-      assert.match(result.notices[0] ?? '', /theme/)
+      assert.ok(
+        result.notices.some((notice) => /theme/.test(notice)),
+        result.notices.join(' '),
+      )
+      assert.ok(
+        result.notices.some((notice) => /version 1 is deprecated/.test(notice)),
+        result.notices.join(' '),
+      )
     }
   })
 
@@ -337,9 +361,9 @@ describe('office config', () => {
 
     const result = readOfficeConfig({ configHome: home })
     assert.equal(result.fileState, 'loaded')
-    assert.deepEqual(result.notices, [])
+    assert.match(result.notices.join(' '), /version 1 is deprecated/)
     assert.equal(result.config.themeId, 'club-2')
-    assert.deepEqual(result.config.slots, { anvil: root })
+    assert.deepEqual(result.config.slots, [{ id: 'anvil', root, repo: 'tecruz/anvil' }])
   })
 
   test('office config home follows ANVIL_CONFIG_HOME then the supplied home directory', () => {

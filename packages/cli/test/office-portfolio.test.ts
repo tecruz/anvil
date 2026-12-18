@@ -75,14 +75,20 @@ describe('office portfolio join', () => {
 
     assert.equal(load.fileState, 'loaded')
     assert.equal(load.config.themeId, null)
-    assert.equal(load.notices.length, 1)
-    assert.match(load.notices[0] ?? '', /theme/)
+    assert.ok(
+      load.notices.some((notice) => /theme/.test(notice)),
+      load.notices.join(' '),
+    )
+    assert.ok(
+      load.notices.some((notice) => /version 1 is deprecated/.test(notice)),
+      load.notices.join(' '),
+    )
+    // Exactly the slots the document named: a v1 file no longer implies the other two.
     assert.deepEqual(
       load.snapshot.slots.map((slot) => [slot.name, slot.status, slot.youthAcademy]),
       [
         ['anvil', 'validated', true],
         ['CountryTracker', 'unavailable', true],
-        ['cannon-clash', 'not-configured', false],
       ],
     )
     assert.equal(calls.length, 3)
@@ -149,19 +155,13 @@ describe('office portfolio join', () => {
       themeId: first.snapshot.themeId,
       notices: first.snapshot.notices,
     }
-    assert.deepEqual(startup.roots, [
-      ['anvil', checkout],
-      ['CountryTracker', null],
-      ['cannon-clash', null],
-    ])
-    assert.deepEqual(startup.marks, [
-      ['anvil', true],
-      ['CountryTracker', false],
-      ['cannon-clash', false],
-    ])
+    assert.deepEqual(startup.roots, [['anvil', checkout]])
+    assert.deepEqual(startup.marks, [['anvil', true]])
     assert.equal(startup.themeId, null)
-    assert.equal(startup.notices.length, 1)
-    assert.match(startup.notices[0] ?? '', /theme/)
+    assert.ok(
+      startup.notices.some((notice) => /theme/.test(notice)),
+      startup.notices.join(' '),
+    )
 
     writeOffice(configHome, {
       version: 1,

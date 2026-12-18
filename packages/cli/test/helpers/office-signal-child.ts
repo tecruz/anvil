@@ -24,7 +24,7 @@ const fakeInvoke = async (): Promise<{ exitCode: number; stdout: string; stderr:
 
 const launched = await startOffice({
   configHome,
-  slots: { anvil: root },
+  slots: [{ id: 'anvil', root }],
   env: process.env,
   invoke: fakeInvoke,
 })

@@ -22,10 +22,24 @@ export const OFFICE_CONFIG_MAX_BYTES = 16 * 1024
 
 const THEME_ID = /^[a-z0-9][a-z0-9-]{0,31}$/
 
+/** A slot id is a label and a key, never a path or command (ADR-0034). */
+export const OFFICE_SLOT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/
+
+/** The most slots the three-room board can show. */
+export const OFFICE_MAX_SLOTS = 3
+
+/** A configured slot. `root` is null only in a version 1 document with no root for the slot. */
+export interface OfficeSlotEntry {
+  id: string
+  root: string | null
+  /** Expected `owner/name` on github.com, or null to detect it from origin. */
+  repo: string | null
+}
+
 export interface OfficeConfig {
-  version: 1
-  slots: Partial<Record<OfficeSlotName, string>>
-  youthAcademy: OfficeSlotName[]
+  version: 2
+  slots: OfficeSlotEntry[]
+  youthAcademy: string[]
   themeId: string | null
   defaultView: 'office' | 'single'
 }
@@ -37,18 +51,30 @@ export interface OfficeConfigRead {
 }
 
 interface OfficeConfigDocument {
-  version: 1
-  slots: Partial<Record<OfficeSlotName, string>>
-  youthAcademy: OfficeSlotName[]
+  version: 2
+  slots: OfficeSlotEntry[]
+  youthAcademy: string[]
   themeId: string | null
   defaultView: 'office' | 'single'
-  themeNotice?: string
+  notices: string[]
 }
+
+/**
+ * The identities a version 1 document implied.
+ *
+ * Version 1 named three fixed slots and no identities, so its compatibility mapping has
+ * to supply exactly the table it was written against. Version 2 never uses this.
+ */
+export const LEGACY_SLOT_IDENTITIES: Readonly<Record<OfficeSlotName, string>> = Object.freeze({
+  anvil: 'tecruz/anvil',
+  CountryTracker: 'tecruz/CountryTracker',
+  'cannon-clash': 'tecruz/cannon-clash',
+})
 
 class OfficeConfigError extends Error {}
 
 function defaultConfig(): OfficeConfig {
-  return { version: 1, slots: {}, youthAcademy: [], themeId: null, defaultView: 'single' }
+  return { version: 2, slots: [], youthAcademy: [], themeId: null, defaultView: 'single' }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -164,6 +190,69 @@ function readBounded(fd: number, max: number): Buffer {
   return buffer.subarray(0, total)
 }
 
+/** A GitHub `owner/name`, bounded to the characters the remote grammar accepts. */
+const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+
+/**
+ * A version 1 `slots` object, mapped to the configured form.
+ *
+ * The old document named a subset of three fixed slots; each named one keeps its legacy
+ * identity, in board order. Nothing is invented for the slots it did not name.
+ */
+function parseV1Slots(value: unknown): OfficeSlotEntry[] {
+  if (!isRecord(value)) throw new OfficeConfigError('slots must be an object')
+  for (const key of Object.keys(value)) {
+    if (!isOfficeSlotName(key)) throw new OfficeConfigError(`unknown slot "${key}"`)
+    const root = value[key]
+    if (typeof root !== 'string' || root === '' || !isAbsolute(root)) {
+      throw new OfficeConfigError(`slots.${key} must be an absolute path string`)
+    }
+  }
+  return OFFICE_SLOT_NAMES.filter((id) => typeof value[id] === 'string').map((id) => ({
+    id,
+    root: value[id] as string,
+    repo: LEGACY_SLOT_IDENTITIES[id] ?? null,
+  }))
+}
+
+/** A version 2 `slots` array: ordered, unique ids, absolute roots, optional identities. */
+function parseV2Slots(value: unknown): OfficeSlotEntry[] {
+  if (!Array.isArray(value)) throw new OfficeConfigError('slots must be an array')
+  if (value.length > OFFICE_MAX_SLOTS) {
+    throw new OfficeConfigError(`slots has ${value.length} entries; the board shows at most ${OFFICE_MAX_SLOTS}`)
+  }
+  const slots: OfficeSlotEntry[] = []
+  const seen = new Set<string>()
+  value.forEach((entry, index) => {
+    const at = `slots[${index}]`
+    if (!isRecord(entry)) throw new OfficeConfigError(`${at} must be an object`)
+    for (const key of Object.keys(entry)) {
+      if (key !== 'id' && key !== 'root' && key !== 'repo') {
+        throw new OfficeConfigError(`${at} has an unknown key "${key}"`)
+      }
+    }
+    const id = entry.id
+    if (typeof id !== 'string' || !OFFICE_SLOT_ID.test(id)) {
+      throw new OfficeConfigError(`${at}.id must be 1-32 letters, digits, "_" or "-", starting with a letter or digit`)
+    }
+    if (seen.has(id)) throw new OfficeConfigError(`slots repeats the id "${id}"`)
+    seen.add(id)
+    if (typeof entry.root !== 'string' || entry.root === '' || !isAbsolute(entry.root)) {
+      throw new OfficeConfigError(`${at}.root must be an absolute path string`)
+    }
+    let repo: string | null = null
+    if (Object.hasOwn(entry, 'repo')) {
+      const repoValue = entry.repo
+      if (typeof repoValue !== 'string' || !REPO_NAME.test(repoValue)) {
+        throw new OfficeConfigError(`${at}.repo must be "owner/name" on github.com`)
+      }
+      repo = repoValue
+    }
+    slots.push({ id, root: entry.root, repo })
+  })
+  return slots
+}
+
 function parseDocument(text: string): OfficeConfigDocument {
   let value: unknown
   try {
@@ -178,27 +267,26 @@ function parseDocument(text: string): OfficeConfigDocument {
     if (!allowedTopLevel.has(key)) throw new OfficeConfigError(`unknown top-level key "${key}"`)
   }
 
-  if (value.version !== 1) throw new OfficeConfigError('version must be the number 1')
-  if (!isRecord(value.slots)) throw new OfficeConfigError('slots must be an object')
-
-  const slots: Partial<Record<OfficeSlotName, string>> = {}
-  for (const key of Object.keys(value.slots)) {
-    if (!isOfficeSlotName(key)) throw new OfficeConfigError(`unknown slot "${key}"`)
-    const root = value.slots[key]
-    if (typeof root !== 'string' || root === '' || !isAbsolute(root)) {
-      throw new OfficeConfigError(`slots.${key} must be an absolute path string`)
-    }
-    slots[key] = root
+  const version = value.version
+  if (version !== 1 && version !== 2) throw new OfficeConfigError('version must be the number 1 or 2')
+  const notices: string[] = []
+  const slots = version === 1 ? parseV1Slots(value.slots) : parseV2Slots(value.slots)
+  if (version === 1) {
+    notices.push('office.json version 1 is deprecated: version 2 names each slot and its repository')
   }
 
-  const youthAcademy: OfficeSlotName[] = []
+  const youthAcademy: string[] = []
   if (Object.hasOwn(value, 'youthAcademy')) {
     const marks = value.youthAcademy
     if (!Array.isArray(marks)) throw new OfficeConfigError('youthAcademy must be an array')
+    const ids = new Set(slots.map((slot) => slot.id))
     const seen = new Set<string>()
     for (const mark of marks) {
-      if (typeof mark !== 'string' || !isOfficeSlotName(mark)) {
-        throw new OfficeConfigError('youthAcademy must name only the fixed slots')
+      const known = typeof mark === 'string' && (version === 1 ? isOfficeSlotName(mark) : ids.has(mark))
+      if (!known) {
+        throw new OfficeConfigError(
+          version === 1 ? 'youthAcademy must name only the fixed slots' : 'youthAcademy must name a configured slot',
+        )
       }
       if (seen.has(mark)) throw new OfficeConfigError(`youthAcademy repeats "${mark}"`)
       seen.add(mark)
@@ -219,17 +307,17 @@ function parseDocument(text: string): OfficeConfigDocument {
   // ADR-0029: a wrong type or malformed id is a notice, not a document error. It must not
   // discard otherwise valid roots or Youth academy marks, and it never reads theme files.
   let themeId: string | null = null
-  let themeNotice: string | null = null
   if (Object.hasOwn(value, 'theme')) {
     const theme = value.theme
     if (typeof theme === 'string' && THEME_ID.test(theme)) themeId = theme
     else {
-      themeNotice =
-        'office.json theme ignored: expected 1-32 lowercase letters, digits or hyphens starting with a letter or digit'
+      notices.push(
+        'office.json theme ignored: expected 1-32 lowercase letters, digits or hyphens starting with a letter or digit',
+      )
     }
   }
 
-  return { version: 1, slots, youthAcademy, themeId, defaultView, ...(themeNotice === null ? {} : { themeNotice }) }
+  return { version: 2, slots, youthAcademy, themeId, defaultView, notices }
 }
 
 /**
@@ -282,11 +370,11 @@ export function readOfficeConfig(options: { configHome: string }): OfficeConfigR
     }
     const bytes = readBounded(fd, OFFICE_CONFIG_MAX_BYTES)
     verifyOfficeFile(lookup, opened)
-    const { themeNotice, ...config } = parseDocument(bytes.toString('utf8'))
+    const { notices, ...config } = parseDocument(bytes.toString('utf8'))
     return {
       config,
       fileState: 'loaded',
-      notices: themeNotice === undefined ? [] : [themeNotice],
+      notices,
     }
   } catch (error) {
     if (error instanceof OfficeConfigError) return rejected(error.message)

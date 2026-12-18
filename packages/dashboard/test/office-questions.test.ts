@@ -444,12 +444,12 @@ describe('Office questions: unknown slots and aggregates', () => {
     assert.doesNotMatch(found.summary, /^None:/)
   })
 
-  test('scope filters to one fixed slot and keeps board order', () => {
+  test('scope filters to one configured slot and keeps snapshot order', () => {
     const snap = snapshot([slot('CountryTracker'), slot('anvil'), slot('cannon-clash')])
     const all = answer(snap, 'audit-incomplete', 'all')
     assert.deepEqual(
       all.slots.map((entry) => entry.slot),
-      ['anvil', 'CountryTracker', 'cannon-clash'],
+      ['CountryTracker', 'anvil', 'cannon-clash'],
     )
     const scoped = answer(snap, 'audit-incomplete', 'CountryTracker')
     assert.equal(scoped.scope, 'CountryTracker')
@@ -911,8 +911,10 @@ describe('Office questions: static boundaries', () => {
     for (const question of OFFICE_QUESTIONS) {
       assert.ok(panel.includes(`<option value="${question.id}">${question.text}</option>`), question.id)
     }
+    // The slot options are filled from the snapshot at runtime (ADR-0034), so the served
+    // HTML must not contain a fixed slot list at all.
     for (const name of OFFICE_SLOT_NAMES) {
-      assert.ok(panel.includes(`<option value="${name}">${name}</option>`), name)
+      assert.ok(!panel.includes(`<option value="${name}">`), `${name} must not be baked into the page`)
     }
     assert.match(
       panel,

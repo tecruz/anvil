@@ -1413,7 +1413,7 @@ describe('Office view model', () => {
     assert.match(itemsText(emptyItems), /No claims are registered\./)
   })
 
-  test('Presidency keeps the fixed board order even if the snapshot lists slots differently', () => {
+  test('Presidency keeps the configured snapshot order instead of re-sorting by a constant list', () => {
     const reordered = fixture()
     reordered.slots = [reordered.slots[2]!, reordered.slots[0]!, reordered.slots[1]!]
     const view = buildOfficeViewModel(reordered)
@@ -1421,7 +1421,7 @@ describe('Office view model', () => {
       officeCardsForRoom(view, 'presidency')
         .filter((item) => item.kind !== 'recommendation')
         .map((item) => item.slot),
-      ['anvil', 'CountryTracker', 'cannon-clash'],
+      ['cannon-clash', 'anvil', 'CountryTracker'],
     )
   })
 
@@ -1937,7 +1937,7 @@ describe('the generated browser script is pinned', () => {
     // change to the page's source a deliberate, reviewed update.
     assert.equal(
       createHash('sha256').update(OFFICE_CLIENT_SCRIPT).digest('hex'),
-      '6e90b7b5b30ba97687579f295a4e98eac2f344eca5be81f1e3e4ab4e972a81f0',
+      'f0a4d47c634590538b7939219ec53fb708f6e04efc44d74d435bb14479feba40',
     )
   })
 })

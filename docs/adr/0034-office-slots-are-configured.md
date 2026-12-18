@@ -1,6 +1,6 @@
 # ADR-0034: Office slots are configured, not hard-coded
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-18
 - Amends: [ADR-0028](0028-portfolio-presidency.md)
 - Extends: [ADR-0029](0029-presentation-only-png-themes.md) (themes stay presentation),

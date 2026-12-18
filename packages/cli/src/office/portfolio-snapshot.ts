@@ -75,7 +75,7 @@ export function createOfficePortfolio(options: OfficePortfolioOptions = {}): Off
   return {
     async load(): Promise<OfficePortfolioLoad> {
       const slots = await manager.validate({
-        roots: read.config.slots,
+        slots: read.config.slots,
         youthAcademy: read.config.youthAcademy,
       })
       const snapshot = await loadOfficeSnapshot({

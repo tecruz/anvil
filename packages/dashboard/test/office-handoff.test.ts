@@ -99,6 +99,7 @@ function slot(
         : options.canonicalRoot,
     reason: options.reason ?? (status === 'validated' ? null : `${status} reason`),
     youthAcademy: false,
+    identity: { owner: 'tecruz', repo: name, source: 'configured' },
     sources: {
       doctor: result({ grade: 'A', degraded: [] }, { argv: ['doctor', '--json'] }),
       plan: result({ warnings: [], suggestions: [] }, { argv: ['plan', '--offline', '--json'] }),
@@ -302,7 +303,7 @@ describe('Office hand-off: ownership and eligibility', () => {
     {
       name: 'slot is not one of the three fixed slots',
       snap: snapshot([]),
-      reason: /not one of the three fixed Office slots/,
+      reason: /not in this Office snapshot/,
     },
     {
       name: 'the slot crew list is readable and empty',

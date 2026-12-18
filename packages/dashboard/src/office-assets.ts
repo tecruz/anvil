@@ -22,7 +22,6 @@ import {
   officeTileClass,
   officeZoneOfTile,
 } from './office-client-model.ts'
-import { OFFICE_SLOT_NAMES } from './office-snapshot.ts'
 import {
   OFFICE_ATLAS_CELL_SIZE,
   OFFICE_ATLAS_COLUMNS,
@@ -223,7 +222,6 @@ ${OFFICE_QUESTIONS.map((question) => `            <option value="${question.id}"
           <label for="office-question-scope">Scope</label>
           <select id="office-question-scope">
             <option value="all">All slots</option>
-${OFFICE_SLOT_NAMES.map((name) => `            <option value="${name}">${name}</option>`).join('\n')}
           </select>
         </p>
         <div class="office-question-actions">
@@ -243,9 +241,7 @@ ${OFFICE_SLOT_NAMES.map((name) => `            <option value="${name}">${name}</
         <legend>Choose a validated slot and one of its registered claims</legend>
         <p class="office-handoff-field">
           <label for="office-handoff-slot">Slot</label>
-          <select id="office-handoff-slot">
-${OFFICE_SLOT_NAMES.map((name) => `            <option value="${name}">${name}</option>`).join('\n')}
-          </select>
+          <select id="office-handoff-slot"></select>
         </p>
         <p class="office-handoff-field">
           <label for="office-handoff-claim">Claim</label>

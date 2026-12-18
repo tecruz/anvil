@@ -14,7 +14,6 @@
 import { createHash } from 'node:crypto'
 import { type BigIntStats, lstatSync, realpathSync } from 'node:fs'
 import type { OfficeDispatchSelection, OfficeSnapshot } from '@anvil/dashboard'
-import { OFFICE_SLOT_IDENTITIES } from '@anvil/dashboard'
 import { claimAgentPid, readClaims } from '@anvil/worktrees'
 import { probeProcessLiveness } from '@anvil/worktrees/crew'
 
@@ -134,7 +133,17 @@ export function buildDispatchSelections(snapshot: OfficeSnapshot): DispatchSelec
       })
       continue
     }
-    const identity = OFFICE_SLOT_IDENTITIES[slot.name]
+    // The identity the snapshot validated: an operator-configured one, or the checkout's
+    // detected origin. No table of repository names lives here any more (ADR-0034).
+    const identity = slot.identity ?? null
+    if (identity === null) {
+      refused.push({
+        slotId: slot.name,
+        claimKey: null,
+        reason: 'the slot has no GitHub identity, so a ticket cannot be matched to it',
+      })
+      continue
+    }
     for (const row of crew.data.crew) {
       if (!isRecord(row)) {
         refused.push({ slotId: slot.name, claimKey: null, reason: 'a crew row is malformed' })
@@ -175,7 +184,10 @@ export function buildDispatchSelections(snapshot: OfficeSnapshot): DispatchSelec
         refuse(`the ${ticket.provider} provider is not supported for dispatch`)
         continue
       }
-      if (ticket.repository !== null && ticket.repository !== `${identity.owner}/${identity.repo}`) {
+      if (
+        ticket.repository !== null &&
+        ticket.repository.toLowerCase() !== `${identity.owner}/${identity.repo}`.toLowerCase()
+      ) {
         refuse('the ticket belongs to another repository')
         continue
       }
