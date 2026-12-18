@@ -130,13 +130,15 @@ export type Verdict = 'supports-anvil' | 'regression' | 'inconclusive'
 
 /** The minimum number of usable pairs a verdict may rest on. */
 export const MIN_USABLE_PAIRS = 5
+/** The minimum number of independent tasks: repetitions of one task are not new evidence. */
+export const MIN_TASKS = 5
 
 /**
- * The predeclared rule: at least five usable pairs, a 10-point effect, and a 95% interval
- * excluding zero. Fewer usable pairs is inconclusive no matter how large the point estimate.
+ * The predeclared rule: at least five usable pairs from at least five tasks, a 10-point
+ * effect, and a 95% interval excluding zero. Fewer is inconclusive no matter the estimate.
  */
 export function verdict(interval: Interval): Verdict {
-  if (interval.usable < MIN_USABLE_PAIRS) return 'inconclusive'
+  if (interval.usable < MIN_USABLE_PAIRS || interval.tasks < MIN_TASKS) return 'inconclusive'
   if (interval.point >= 0.1 && interval.lower > 0) return 'supports-anvil'
   if (interval.point <= -0.1 && interval.upper < 0) return 'regression'
   return 'inconclusive'

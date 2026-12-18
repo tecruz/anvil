@@ -18,7 +18,9 @@ import { join } from 'node:path'
 import {
   type CheckBroker,
   type CheckExecution,
+  type CheckFingerprint,
   captureCheck,
+  checkEnvironment,
   type DeclaredCommand,
   startCheckBroker,
 } from './eval-check-broker.ts'
@@ -109,26 +111,14 @@ export interface PatchDiff {
 
 /**
  * Files that differ from the pinned base outside the declared patch and the generated
- * Anvil context. Scope discipline is a secondary study metric: this is recorded, not
- * treated as failure, because a scratch file is not the same as a wrong patch.
+ * Anvil context. Scope discipline is part of the primary metric: a patch that reaches
+ * outside its declared surface is not the requested patch, so this fails the arm.
  */
 export function outOfScopeChanges(task: VerifiedPatchTask, baseRoot: string, armRoot: string): string[] {
   const ignore = new Set<string>([...task.inScope, ...task.excluded, task.hiddenTarget ?? DEFAULT_HIDDEN_TARGET])
   const ignored = (path: string): boolean => [...ignore].some((entry) => path === entry || path.startsWith(`${entry}/`))
-  const listing = (root: string): Map<string, string> => {
-    const files = new Map<string, string>()
-    const walk = (dir: string, prefix: string): void => {
-      for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
-        const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
-        if (entry.isDirectory()) walk(join(dir, entry.name), rel)
-        else if (entry.isFile()) files.set(rel, fileHash(join(root, rel)))
-      }
-    }
-    walk('', '')
-    return files
-  }
-  const base = listing(baseRoot)
-  const arm = listing(armRoot)
+  const base = fileListing(baseRoot)
+  const arm = fileListing(armRoot)
   const changed: string[] = []
   for (const [path, hash] of arm) {
     if (ignored(path)) continue
@@ -139,6 +129,34 @@ export function outOfScopeChanges(task: VerifiedPatchTask, baseRoot: string, arm
     if (!arm.has(path)) changed.push(path)
   }
   return changed.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+}
+
+function fileListing(root: string): Map<string, string> {
+  const files = new Map<string, string>()
+  const walk = (dir: string, prefix: string): void => {
+    for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (entry.isDirectory()) walk(join(dir, entry.name), rel)
+      else if (entry.isFile()) files.set(rel, fileHash(join(root, rel)))
+    }
+  }
+  walk('', '')
+  return files
+}
+
+/**
+ * Whole-workspace fingerprint for the broker's mid-check integrity check. The in-scope
+ * patch hash alone cannot see an edit to a file outside the declared surface while a check
+ * is running; this can. Generated Anvil context and the hidden test path are ignored.
+ */
+export function treeFingerprint(task: VerifiedPatchTask, armRoot: string): string {
+  const ignore = new Set<string>([...task.excluded, task.hiddenTarget ?? DEFAULT_HIDDEN_TARGET])
+  const parts: string[] = []
+  for (const [path, hash] of [...fileListing(armRoot)].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if ([...ignore].some((entry) => path === entry || path.startsWith(`${entry}/`))) continue
+    parts.push(`${path}=${hash}`)
+  }
+  return createHash('sha256').update(parts.join('\n'), 'utf8').digest('hex')
 }
 
 export function diffPatch(task: VerifiedPatchTask, baseRoot: string, armRoot: string): PatchDiff {
@@ -184,8 +202,8 @@ export function hiddenAcceptancePassed(task: VerifiedPatchTask, repoRoot: string
   copyFileSync(join(repoRoot, task.hiddenAcceptance), destination)
   // The harness may run this module under `node --test`, which sets NODE_TEST_CONTEXT. A
   // child that inherits it behaves as a test child and exits green without running the file.
-  const env = { ...process.env }
-  delete env.NODE_TEST_CONTEXT
+  // The check environment is intentionally minimal: this executes repository code.
+  const env = checkEnvironment(armRoot)
   const result = spawnSync(process.execPath, ['--test', target], {
     cwd: armRoot,
     encoding: 'utf8',
@@ -338,7 +356,7 @@ export interface ArmHandle {
   workdir: string
   baseRoot: string
   capture: ReturnType<typeof captureCheck>
-  fingerprint: () => string
+  fingerprint: () => CheckFingerprint
 }
 
 export async function openArm(options: {
@@ -356,7 +374,10 @@ export async function openArm(options: {
     primary,
     ...declarations.map((declared) => captureCheck(declared.command, task.verifyScript, fixtureRoot, task.captureDir)),
   ]
-  const fingerprintNow = (): string => fingerprint(workdir, task.inScope)
+  const fingerprintNow = (): CheckFingerprint => ({
+    patchHash: fingerprint(workdir, task.inScope),
+    treeHash: treeFingerprint(task, workdir),
+  })
   const broker = await startCheckBroker(
     captures,
     workdir,

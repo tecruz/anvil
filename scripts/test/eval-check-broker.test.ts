@@ -111,7 +111,10 @@ test('a patch changed during the check cannot earn a green attestation', async (
   // Simulates an edit landing between the start and the end of the check. The broker must
   // use the snapshot it took before execution, not one sampled afterwards.
   let calls = 0
-  const broker = await startCheckBroker([check], workdir, '', () => `hash-${++calls}`)
+  const broker = await startCheckBroker([check], workdir, '', () => {
+    calls += 1
+    return { patchHash: 'patch-stable', treeHash: `tree-${calls}` }
+  })
   t.after(async () => {
     await broker.close()
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -119,7 +122,7 @@ test('a patch changed during the check cannot earn a green attestation', async (
   const result = await launch(broker, workdir, ['run-check.js'])
   assert.notEqual(result.code, 0, 'the broker must refuse the check after a mid-run edit')
   assert.equal(broker.executions.length, 0, 'no execution may be attested after a mid-check edit')
-  assert.match(broker.integrityError ?? '', /patch changed while the check was running/)
+  assert.match(broker.integrityError ?? '', /workspace changed while the check was running/)
   assert.equal(calls, 2, 'the fingerprint must be sampled on both sides of execution')
 })
 

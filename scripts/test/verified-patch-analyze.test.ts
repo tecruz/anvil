@@ -75,6 +75,29 @@ test('one usable pair is insufficient evidence whatever the point estimate', () 
   assert.equal(summary.verdict, 'inconclusive')
 })
 
+test('many repetitions of one task are still one independent task', () => {
+  const results = Array.from({ length: 5 }, (_, repetition) =>
+    (['plain', 'anvil'] as const).map((arm) =>
+      record('one', arm, repetition, arm === 'plain' ? 'task-failure' : 'success'),
+    ),
+  ).flat()
+  const summary = summarize('model/x', results)
+  assert.equal(summary.usable, 5)
+  assert.equal(summary.difference.tasks, 1)
+  assert.equal(summary.difference.point, 1)
+  assert.equal(summary.verdict, 'inconclusive')
+})
+
+test('the same five wins spread over five tasks support Anvil', () => {
+  const results = ['a', 'b', 'c', 'd', 'e'].flatMap((task) => [
+    record(task, 'plain', 0, 'task-failure'),
+    record(task, 'anvil', 0, 'success'),
+  ])
+  const summary = summarize('model/x', results)
+  assert.equal(summary.difference.tasks, 5)
+  assert.equal(summary.verdict, 'supports-anvil')
+})
+
 test('duplicate arm records are refused instead of silently overwriting', () => {
   assert.throws(
     () => pairResults([record('a', 'plain', 0, 'success'), record('a', 'plain', 0, 'success')]),

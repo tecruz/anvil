@@ -8,7 +8,17 @@
  */
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -169,13 +179,47 @@ export function selectedTasks(manifest: Manifest, config: RunConfig): VerifiedPa
   return tasks
 }
 
+/** Content digest of a whole fixture tree, so an approval binds the files, not a path. */
+function treeDigest(root: string): string {
+  const hash = createHash('sha256')
+  const walk = (dir: string, prefix: string): void => {
+    const entries = readdirSync(join(root, dir), { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    )
+    for (const entry of entries) {
+      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (entry.isDirectory()) walk(join(dir, entry.name), rel)
+      else if (entry.isFile()) {
+        hash.update(rel)
+        hash.update('\0')
+        hash.update(readFileSync(join(root, rel)))
+        hash.update('\0')
+      }
+    }
+  }
+  walk('', '')
+  return hash.digest('hex')
+}
+
 export function runSpecHash(repoRoot: string, manifest: Manifest, config: RunConfig): string {
-  const taskDigests = selectedTasks(manifest, config).map((task) => sha256(JSON.stringify(task)))
+  const tasks = selectedTasks(manifest, config)
+  const taskDigests = tasks.map((task) => sha256(JSON.stringify(task)))
+  // The fixture tree, hidden test and reference fixes are hashed too: an approval for a task
+  // id must not survive a change to the files that decide what the task measures.
+  const taskInputs = tasks.map((task) => ({
+    id: task.id,
+    repo: treeDigest(join(repoRoot, task.repo)),
+    hiddenAcceptance: fileDigest(join(repoRoot, task.hiddenAcceptance)),
+    referenceFixes: [{ from: task.referenceFix, to: task.fixTarget }, ...(task.referenceFixes ?? [])].map((fix) => ({
+      from: fix.from,
+      to: fix.to,
+      digest: fileDigest(join(repoRoot, fix.from)),
+    })),
+  }))
   return sha256(
     JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 2,
       manifestHash: sha256(readFileSync(join(repoRoot, MANIFEST), 'utf8')),
-      anvilCommit: process.env.ANVIL_COMMIT ?? null,
       model: config.model,
       repetitions: config.repetitions,
       timeoutMinutes: config.timeoutMinutes,
@@ -184,6 +228,7 @@ export function runSpecHash(repoRoot: string, manifest: Manifest, config: RunCon
       configHash: config.config === null ? null : sha256(readFileSync(config.config, 'utf8')),
       graderDigests: graderDigests(repoRoot, config.cli),
       taskDigests,
+      taskInputs,
     }),
   )
 }
@@ -245,11 +290,18 @@ interface ArmResult {
   detail: string | null
 }
 
-/** Keep failure reasons useful without publishing host paths or environment values. */
-function redact(value: string): string {
+/** Keep failure reasons useful without publishing host paths or credential-shaped text. */
+export function redact(value: string): string {
   let out = value.split(repoRootPath()).join('<repo>')
   out = out.replace(/[A-Za-z]:\\Users\\[^\\\s]+/g, '<home>')
   out = out.replace(/\b([A-Z][A-Z0-9_]{2,}=)[^\s]+/g, '$1<redacted>')
+  out = out.replace(/\bBearer\s+[^\s"',;]+/gi, 'Bearer <redacted>')
+  out = out.replace(/\b(sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, '<redacted>')
+  out = out.replace(/\b(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{8,}/g, '<redacted>')
+  out = out.replace(
+    /\b([A-Za-z0-9_]*(?:api[_-]?key|token|secret|password|passwd)[A-Za-z0-9_]*["']?\s*[:=]\s*["']?)[^\s"',;}]+/gi,
+    '$1<redacted>',
+  )
   return out.slice(0, 400)
 }
 
@@ -271,16 +323,23 @@ function writeCheckpoint(dest: string, name: string, value: unknown): void {
  * secrets that the study must not depend on. Prefix-wide inheritance (every OPENCODE_* or
  * OPENROUTER_* variable) is deliberately not allowed: it leaks unrelated tokens.
  */
-const PROVIDER_ENV_KEYS = new Set([
-  'OPENAI_API_KEY',
-  'OPENROUTER_API_KEY',
-  'ANTHROPIC_API_KEY',
-  'GEMINI_API_KEY',
-  'GOOGLE_GENERATIVE_AI_API_KEY',
-  'OPENCODE_API_KEY',
-])
+const PROVIDER_ENV_KEYS: Record<string, readonly string[]> = {
+  openai: ['OPENAI_API_KEY'],
+  openrouter: ['OPENROUTER_API_KEY'],
+  anthropic: ['ANTHROPIC_API_KEY'],
+  google: ['GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
+  gemini: ['GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
+  opencode: ['OPENCODE_API_KEY'],
+}
 
-export function isolatedEnv(brokerEnv: NodeJS.ProcessEnv, configPath: string | null): NodeJS.ProcessEnv {
+/** The provider keys the selected model may legitimately need, and nothing else. */
+export function providerEnvKeys(model: string): readonly string[] {
+  const provider = model.split('/')[0]?.toLowerCase() ?? ''
+  return PROVIDER_ENV_KEYS[provider] ?? []
+}
+
+export function isolatedEnv(brokerEnv: NodeJS.ProcessEnv, configPath: string | null, model: string): NodeJS.ProcessEnv {
+  const providerKeys = new Set(providerEnvKeys(model))
   const allowed = new Set([
     'PATH',
     'HOME',
@@ -304,7 +363,7 @@ export function isolatedEnv(brokerEnv: NodeJS.ProcessEnv, configPath: string | n
     'XDG_CACHE_HOME',
     'XDG_STATE_HOME',
     'XDG_RUNTIME_DIR',
-    ...PROVIDER_ENV_KEYS,
+    ...providerKeys,
   ])
   const env: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(process.env)) {
@@ -315,10 +374,10 @@ export function isolatedEnv(brokerEnv: NodeJS.ProcessEnv, configPath: string | n
   // must survive even when they are outside the general allowlist.
   Object.assign(env, brokerEnv)
   for (const name of ['NODE_OPTIONS', 'NODE_PATH', 'NODE_TEST_CONTEXT']) delete env[name]
-  // Belt and braces: no token-shaped variable survives unless it is a scoped provider key.
+  // Belt and braces: no token-shaped variable survives unless it is a key for this model.
   for (const key of Object.keys(env)) {
     const upper = key.toUpperCase()
-    if (/TOKEN|SECRET|PASSWORD|PASSWD/.test(upper) && !PROVIDER_ENV_KEYS.has(upper)) delete env[key]
+    if (/TOKEN|SECRET|PASSWORD|PASSWD|API_KEY/.test(upper) && !providerKeys.has(upper)) delete env[key]
   }
   if (configPath !== null) {
     env.OPENCODE_CONFIG = configPath
@@ -400,6 +459,30 @@ export function parseObservedCostUsd(output: string): number | null {
   return found ? total : null
 }
 
+/** The first string `message` anywhere inside an error node, else its first string field. */
+function errorMessage(node: Record<string, unknown>): string | null {
+  let message: string | null = null
+  const firstString: string[] = []
+  const visit = (value: unknown, depth = 0): void => {
+    if (message !== null || depth > 8 || value === null || typeof value !== 'object') return
+    if (Array.isArray(value)) {
+      for (const entry of value) visit(entry, depth + 1)
+      return
+    }
+    const record = value as Record<string, unknown>
+    if (typeof record.message === 'string' && record.message.trim() !== '') {
+      message = record.message
+      return
+    }
+    for (const [key, entry] of Object.entries(record)) {
+      if (typeof entry === 'string' && key !== 'type' && key !== 'name') firstString.push(entry)
+      else visit(entry, depth + 1)
+    }
+  }
+  visit(node)
+  return message ?? firstString[0] ?? null
+}
+
 /** The first provider/agent error message in the JSON event stream, if any. */
 export function agentErrorMessage(output: string): string | null {
   for (const event of jsonEvents(output)) {
@@ -407,19 +490,24 @@ export function agentErrorMessage(output: string): string | null {
     walkJson(event, (node) => {
       if (message !== null) return
       if (node.type !== 'error') return
-      const part = node.part as Record<string, unknown> | undefined
-      const error = node.error as Record<string, unknown> | string | undefined
-      const candidate =
-        (typeof part?.message === 'string' && part.message) ||
-        (typeof node.message === 'string' && node.message) ||
-        (typeof error === 'string' && error) ||
-        (error !== undefined && typeof error === 'object' && typeof error.message === 'string' && error.message) ||
-        ''
-      if (candidate !== '') message = candidate
+      message = errorMessage(node)
     })
     if (message !== null) return message
   }
   return null
+}
+
+/**
+ * Provider failures that OpenCode reports only on stderr, or that a killed process leaves
+ * behind, still mean the agent never had a fair chance. The patterns are conservative:
+ * a false positive excludes an arm as a run error, which is safer than scoring an
+ * infrastructure failure against the workflow.
+ */
+const PROVIDER_ERROR_PATTERN =
+  /\b(429|401|403|500|502|503|504)\b|rate.?limit|quota|unauthorized|forbidden|invalid api key|api key|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|socket hang up/i
+
+export function stderrLooksLikeProviderError(stderr: string): boolean {
+  return stderr.split(/\r?\n/).some((line) => /\b(error|fatal)\b/i.test(line) && PROVIDER_ERROR_PATTERN.test(line))
 }
 
 export interface AgentClassification {
@@ -473,7 +561,26 @@ export function classifyAgentRun(input: {
       observedCostUsd,
     }
   }
-  if (input.exitCode !== null && input.exitCode !== 0) {
+  if (stderrLooksLikeProviderError(input.stderr)) {
+    const line = input.stderr.split(/\r?\n/).find((entry) => PROVIDER_ERROR_PATTERN.test(entry)) ?? input.stderr
+    return {
+      timedOut: false,
+      exitCode: input.exitCode,
+      fault: 'agent/provider error',
+      detail: line.trim(),
+      observedCostUsd,
+    }
+  }
+  if (input.exitCode === null) {
+    return {
+      timedOut: false,
+      exitCode: null,
+      fault: 'agent was terminated before it exited',
+      detail: 'the agent process ended without an exit code (killed by a signal)',
+      observedCostUsd,
+    }
+  }
+  if (input.exitCode !== 0) {
     const snippet = (input.stderr || input.stdout).trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' ')
     return {
       timedOut: false,
@@ -484,6 +591,28 @@ export function classifyAgentRun(input: {
     }
   }
   return { timedOut: false, exitCode: input.exitCode, fault: null, detail: null, observedCostUsd }
+}
+
+export interface SpendDecision {
+  exceeded: boolean
+  unreported: boolean
+}
+
+/**
+ * A paid arm whose cost is not reported cannot be checked against the cap, so the study
+ * stops after that arm; a reported cumulative cost above the cap stops it as well. The
+ * per-run timeout bounds a single arm, so the worst overspend is one arm.
+ */
+export function spendDecision(input: {
+  knownSpendUsd: number
+  spendCapUsd: number
+  observedCostUsd: number | null
+  freeModel: boolean
+}): SpendDecision {
+  return {
+    exceeded: input.knownSpendUsd > input.spendCapUsd,
+    unreported: !input.freeModel && input.observedCostUsd === null,
+  }
 }
 
 async function runAgent(options: {
@@ -498,7 +627,7 @@ async function runAgent(options: {
       ? '\nWork this as a ticket: read .anvil/ticket.md first, then follow AGENTS.md for verification.\n'
       : ''
   writeFileSync(join(options.workdir, TASK_FILE), `${options.task.task}\n${hint}`, 'utf8')
-  const env = isolatedEnv(options.brokerEnv, options.config.config)
+  const env = isolatedEnv(options.brokerEnv, options.config.config, options.config.model)
   const args = [
     'run',
     '--standalone',
@@ -575,6 +704,11 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
     for (let repetition = 0; repetition < config.repetitions; repetition++) {
       const arms: Array<'plain' | 'anvil'> = (index + repetition) % 2 === 0 ? ['plain', 'anvil'] : ['anvil', 'plain']
       for (const arm of arms) {
+        if (spendCapUsd > 0 && knownSpendUsd >= spendCapUsd) {
+          throw new Error(
+            `study spend ceiling reached before ${task.id} (${arm}, repetition ${repetition}): observed USD ${knownSpendUsd} against an approved cap of USD ${spendCapUsd}`,
+          )
+        }
         const workdir = mkdtempSync(join(tmpdir(), `verified-patch-${task.id}-${arm}-`))
         cpSync(join(repoRoot, task.repo), workdir, { recursive: true })
         if (arm === 'anvil') {
@@ -607,8 +741,7 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
         }
         const durationMs = Date.now() - startedAt
         if (observedCostUsd !== null) knownSpendUsd += observedCostUsd
-        const spendExceeded = knownSpendUsd > spendCapUsd
-        const fault = spendExceeded ? 'study spend ceiling exceeded' : (agentFault ?? handle.broker.fault)
+        const fault = agentFault ?? handle.broker.fault
         const grade = gradeVerifiedPatch({
           task,
           repoRoot,
@@ -637,9 +770,20 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
           specHash,
           ...result,
         })
-        if (spendExceeded) {
+        const decision = spendDecision({
+          knownSpendUsd,
+          spendCapUsd,
+          observedCostUsd,
+          freeModel: config.model.includes('free'),
+        })
+        if (decision.exceeded) {
           throw new Error(
             `study spend ceiling exceeded: observed USD ${knownSpendUsd} against an approved cap of USD ${spendCapUsd}; stopping after ${task.id} (${arm}, repetition ${repetition})`,
+          )
+        }
+        if (decision.unreported) {
+          throw new Error(
+            `the agent reported no cost for ${task.id} (${arm}, repetition ${repetition}); the approved USD ${spendCapUsd} ceiling cannot be enforced on an unmetered paid model, so the study stops`,
           )
         }
       }

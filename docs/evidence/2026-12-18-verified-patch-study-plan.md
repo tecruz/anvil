@@ -96,6 +96,8 @@ The primary comparison is the paired success rate difference (Anvil − plain).
   is captured and classified: provider errors, failed launches and non-zero exits are run
   errors, never task failures.
 - Observed cost parsed from the agent's JSON event stream; `null` when unreported, never zero.
+- The check and hidden-test processes run in a minimal environment (path, locale and
+  platform basics only), never the host's credentials.
 
 ## Analysis rule (frozen)
 
@@ -111,14 +113,15 @@ Verdict per model group:
 
 | condition                                                    | verdict        |
 | ------------------------------------------------------------ | -------------- |
-| fewer than 5 usable pairs                                    | inconclusive   |
+| fewer than 5 usable pairs or fewer than 5 independent tasks  | inconclusive   |
 | point estimate ≥ +10 points **and** interval lower bound > 0 | supports Anvil |
 | point estimate ≤ −10 points **and** interval upper bound < 0 | regression     |
 | otherwise                                                    | inconclusive   |
 
 No pooling across models, no optional stopping, no rerun of failed pairs, and no claim from
-a group with fewer than 5 usable pairs. A saturated matrix (both arms succeed everywhere)
-is reported as inconclusive, not as success for Anvil.
+a group with fewer than 5 usable pairs or fewer than 5 independent tasks: repetitions of one
+task are not new evidence. A saturated matrix (both arms succeed everywhere) is reported as
+inconclusive, not as success for Anvil.
 
 ## Limitations
 
@@ -135,6 +138,8 @@ is reported as inconclusive, not as success for Anvil.
 Approved by the maintainer in session on 2026-12-18 ("Implement"), using cheap OpenAI and
 OpenCode models from his account. The executed study's USD 10 ceiling was a planning bound
 only and was **not enforced**; that defect is corrected for future runs: an approval must now
-declare a finite non-negative `spendCapUsd`, the runner sums the provider cost reported in
-the agent's JSON event stream and stops after the arm that crosses the cap, and a zero cap
-refuses non-free models. Cost remains `null` when the stream reports none.
+declare a finite non-negative `spendCapUsd`, the runner refuses to start an arm once the
+summed cost reaches the cap, sums the provider cost reported in the agent's JSON event stream,
+stops after an arm that crosses the cap, and stops after an arm whose paid model reports no
+cost because the ceiling cannot be enforced without a meter. A zero cap refuses non-free
+models. Cost remains `null` when the stream reports none.

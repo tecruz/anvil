@@ -102,5 +102,8 @@ it shows the workflow can still leave verification undone.
 - All four scripts' offline controls pass after the pass: 34 tests, 0 failures; typecheck clean.
 - Post-review fixes (not part of the executed runs): the manifest now accepts every captured
   command form, the latest attested check is used, out-of-scope changes fail grading, agent
-  output is captured and classified, approvals require an enforced spend cap, and the agent
-  environment no longer inherits unrelated tokens.
+  output is captured and classified, approvals require an enforced spend cap that stops the
+  study on overspend or an unmetered paid arm, the agent environment is scoped to the chosen
+  model's provider key, check and hidden-test processes run without host credentials, the
+  approval hash binds fixture trees, hidden tests and reference fixes, verdicts require five
+  independent tasks, and the workspace fingerprint covers the whole tree during checks.

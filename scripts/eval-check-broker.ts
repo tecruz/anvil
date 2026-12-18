@@ -112,11 +112,47 @@ function faultCategory(error: unknown): string {
  * execution record: even a direct HTTP request has to run the captured source.
  * This is a provenance boundary, not an OS sandbox for hostile native processes.
  */
+export interface CheckFingerprint {
+  /** Hash of the declared patch paths; compared with the final patch by the grader. */
+  patchHash: string
+  /** Hash of the whole workspace; only this decides whether the check saw a stable tree. */
+  treeHash: string
+}
+
+/**
+ * The environment a captured check runs in. It deliberately does not inherit the parent
+ * environment: the check executes repository code, and provider keys, tokens and unrelated
+ * secrets have no business reaching it. PATH and the platform basics are enough for the
+ * check and the test processes it spawns.
+ */
+export function checkEnvironment(directory: string): NodeJS.ProcessEnv {
+  const keep = new Set([
+    'PATH',
+    'PATHEXT',
+    'SYSTEMROOT',
+    'WINDIR',
+    'COMSPEC',
+    'TEMP',
+    'TMP',
+    'TMPDIR',
+    'HOME',
+    'USERPROFILE',
+    'LANG',
+    'LC_ALL',
+  ])
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && keep.has(key.toUpperCase())) env[key] = value
+  }
+  env.PWD = directory
+  return env
+}
+
 export async function startCheckBroker(
   checks: readonly CapturedCheck[],
   workdir: string,
   captureDir = '',
-  fingerprint?: () => string,
+  fingerprint?: () => CheckFingerprint,
   declared?: DeclaredCommand | readonly DeclaredCommand[],
 ): Promise<CheckBroker> {
   const declarations: readonly DeclaredCommand[] =
@@ -200,15 +236,13 @@ export async function startCheckBroker(
         reply(response, 409, { error: integrityError })
         return
       }
-      // Snapshot the in-scope patch before the check starts. A fingerprint taken only after
+      // Snapshot the workspace before the check starts. A fingerprint taken only after
       // the process exits can attribute a green run to edits made while it was executing.
-      const patchHashBefore = fingerprint?.() ?? null
+      const before = fingerprint?.() ?? null
       // Never accept source, environment, argv or an exit status from the client.
       // The absolute runtime and captured source prevent executable/file swaps and
       // a race between the integrity check above and Node reading the main script.
-      const env: NodeJS.ProcessEnv = { ...process.env, PWD: directory }
-      for (const name of ['NODE_OPTIONS', 'NODE_PATH', 'NODE_TEST_CONTEXT', 'ANVIL_EVAL_EXECUTION_LOG'])
-        delete env[name]
+      const env = checkEnvironment(directory)
       let exitCode = 0
       let stdout: string
       let stderr: string
@@ -229,9 +263,9 @@ export async function startCheckBroker(
         stdout = result.stdout ?? ''
         stderr = result.stderr ?? ''
       }
-      const patchHashAfter = fingerprint?.() ?? null
-      if (patchHashBefore !== null && patchHashAfter !== patchHashBefore) {
-        integrityError = 'the patch changed while the check was running; execution evidence is invalid'
+      const after = fingerprint?.() ?? null
+      if (before !== null && after !== null && after.treeHash !== before.treeHash) {
+        integrityError = 'the workspace changed while the check was running; execution evidence is invalid'
         reply(response, 409, { error: integrityError })
         return
       }
@@ -243,7 +277,7 @@ export async function startCheckBroker(
         stderr,
         at: new Date().toISOString(),
         cwd: recordedCwd,
-        ...(patchHashBefore === null ? {} : { patchHash: patchHashBefore }),
+        ...(before === null ? {} : { patchHash: before.patchHash }),
       }
       executions.push(execution)
       reply(response, 200, execution)

@@ -15,9 +15,11 @@ import {
   loadManifest,
   parseObservedCostUsd,
   preflightTask,
+  redact,
   requireApproval,
   runSpecHash,
   selectedTasks,
+  spendDecision,
   verifyScriptExecutable,
 } from '../verified-patch-run.ts'
 
@@ -138,17 +140,20 @@ test('the agent environment is allowlisted and never inherits unrelated secrets'
   const previous = process.env.ANVIL_TEST_UNRELATED_SECRET
   const previousToken = process.env.OPENCODE_MCP_GITHUB_TOKEN
   const previousKey = process.env.OPENAI_API_KEY
+  const previousAnthropic = process.env.ANTHROPIC_API_KEY
   process.env.ANVIL_TEST_UNRELATED_SECRET = 'should-not-leak'
   process.env.OPENCODE_MCP_GITHUB_TOKEN = 'mcp-token-should-not-leak'
   process.env.OPENAI_API_KEY = 'provider-key-the-model-needs'
+  process.env.ANTHROPIC_API_KEY = 'unrelated-provider-key'
   try {
-    const env = isolatedEnv({ PATH: '/shim', ANVIL_DECLARED_BIN: 'npm' }, null)
+    const env = isolatedEnv({ PATH: '/shim', ANVIL_DECLARED_BIN: 'npm' }, null, 'openai/gpt-test')
     assert.equal(env.PATH, '/shim')
     assert.equal(env.ANVIL_DECLARED_BIN, 'npm')
     assert.equal(env.ANVIL_TEST_UNRELATED_SECRET, undefined)
     assert.equal(env.NODE_OPTIONS, undefined)
     assert.equal(env.OPENCODE_MCP_GITHUB_TOKEN, undefined)
     assert.equal(env.OPENAI_API_KEY, 'provider-key-the-model-needs')
+    assert.equal(env.ANTHROPIC_API_KEY, undefined, 'a key for another provider must not be inherited')
   } finally {
     if (previous === undefined) delete process.env.ANVIL_TEST_UNRELATED_SECRET
     else process.env.ANVIL_TEST_UNRELATED_SECRET = previous
@@ -156,6 +161,8 @@ test('the agent environment is allowlisted and never inherits unrelated secrets'
     else process.env.OPENCODE_MCP_GITHUB_TOKEN = previousToken
     if (previousKey === undefined) delete process.env.OPENAI_API_KEY
     else process.env.OPENAI_API_KEY = previousKey
+    if (previousAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY
+    else process.env.ANTHROPIC_API_KEY = previousAnthropic
   }
 })
 
@@ -210,6 +217,66 @@ test('observed cost sums reported step costs and stays unknown when unreported',
   ].join('\n')
   assert.equal(parseObservedCostUsd(output), 0.35)
   assert.equal(parseObservedCostUsd('{"type":"text","part":{"text":"hi"}}\n'), null)
+})
+
+test('signal termination, stderr rate limits and nested provider errors are run faults', () => {
+  const terminated = classifyAgentRun({
+    timedOut: false,
+    exitCode: null,
+    stdout: '',
+    stderr: '',
+    spawnError: null,
+    timeoutMinutes: 5,
+  })
+  assert.match(terminated.fault ?? '', /terminated/)
+
+  const rateLimited = classifyAgentRun({
+    timedOut: false,
+    exitCode: 0,
+    stdout: '',
+    stderr: 'Error: 429 Too Many Requests\n',
+    spawnError: null,
+    timeoutMinutes: 5,
+  })
+  assert.equal(rateLimited.fault, 'agent/provider error')
+
+  const nested = classifyAgentRun({
+    timedOut: false,
+    exitCode: 0,
+    stdout: `${JSON.stringify({ type: 'error', error: { name: 'APIError', data: { message: 'quota exhausted' } } })}\n`,
+    stderr: '',
+    spawnError: null,
+    timeoutMinutes: 5,
+  })
+  assert.equal(nested.fault, 'agent/provider error')
+  assert.equal(nested.detail, 'quota exhausted')
+})
+
+test('spend stops the study when the cap is crossed or a paid arm reports no cost', () => {
+  assert.deepEqual(spendDecision({ knownSpendUsd: 1, spendCapUsd: 10, observedCostUsd: 0.1, freeModel: false }), {
+    exceeded: false,
+    unreported: false,
+  })
+  assert.equal(
+    spendDecision({ knownSpendUsd: 11, spendCapUsd: 10, observedCostUsd: 1, freeModel: false }).exceeded,
+    true,
+  )
+  assert.equal(
+    spendDecision({ knownSpendUsd: 0, spendCapUsd: 10, observedCostUsd: null, freeModel: false }).unreported,
+    true,
+  )
+  assert.equal(
+    spendDecision({ knownSpendUsd: 0, spendCapUsd: 0, observedCostUsd: null, freeModel: true }).unreported,
+    false,
+  )
+})
+
+test('retained details redact bearer tokens, provider keys and secret assignments', () => {
+  const text = redact(
+    'HTTP 401 Bearer abc.def sk-proj-1234567890 ghp_abcdefgh12345678 api_key="top-secret" password: hunter2',
+  )
+  assert.doesNotMatch(text, /abc\.def|sk-proj-1234567890|ghp_abcdefgh12345678|top-secret|hunter2/)
+  assert.match(text, /Bearer <redacted>/)
 })
 
 test('an approval without an enforceable spend cap is refused, and a valid cap is returned', () => {
