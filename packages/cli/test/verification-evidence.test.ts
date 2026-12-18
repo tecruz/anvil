@@ -8,6 +8,7 @@ import {
   isCurrentEvidenceRecord,
   isLegacyEvidenceRecord,
   type LegacyEvidenceRecord,
+  mergeVerificationRecords,
   planDigestFor,
   planDigestForEntries,
   selectVerificationRecords,
@@ -149,5 +150,84 @@ describe('plan matching for mixed directories', () => {
     const old = record({ cwd: 'packages/sub', planDigest: planDigestFor('packages/sub', ['npm test']) })
     assert.equal(evidencePlanMatches(old, [{ cmd: 'npm test', dir: 'packages/sub' }]), true)
     assert.equal(evidenceMatchesPlan(old, [{ cmd: 'npm test', dir: 'packages/sub' }], COMMIT), true)
+  })
+
+  test('a single-cwd record cannot authorize a command moved to another directory', () => {
+    // Regression: the old digest was accepted with the first directory alone, so this
+    // record matched a plan whose second command now ran somewhere else.
+    const commands = ['npm run verify:ci', 'npm test']
+    const old = record({
+      cwd: 'ci',
+      planDigest: planDigestFor('ci', commands),
+      commands: commands.map((command) => ({ command, exitCode: 0, exitObserved: true })),
+    })
+    const unchanged = [
+      { cmd: commands[0] as string, dir: 'ci' },
+      { cmd: commands[1] as string, dir: 'ci' },
+    ]
+    const moved = [
+      { cmd: commands[0] as string, dir: 'ci' },
+      { cmd: commands[1] as string, dir: 'packages/api' },
+    ]
+    assert.equal(evidencePlanMatches(old, unchanged), true, 'the same plan is still readable')
+    assert.equal(evidencePlanMatches(old, moved), false, 'a moved command is a different plan')
+    assert.equal(evidenceMatchesPlan(old, moved, COMMIT), false)
+  })
+
+  test('a per-command record with one wrong directory is rejected even at a shared cwd', () => {
+    const plan = [
+      { cmd: 'npm test', dir: 'web' },
+      { cmd: 'npm run lint', dir: 'web' },
+    ]
+    const wrong = record({
+      cwd: 'web',
+      planDigest: planDigestForEntries(plan),
+      commands: [
+        { command: 'npm test', exitCode: 0, exitObserved: true, dir: 'web' },
+        { command: 'npm run lint', exitCode: 0, exitObserved: true, dir: 'api' },
+      ],
+    })
+    assert.equal(evidencePlanMatches(wrong, plan), false)
+  })
+})
+
+describe('merging one run into the stored evidence', () => {
+  const pass = (claim: string): CurrentEvidenceRecord => record({ claim })
+  const failure = (claim: string): CurrentEvidenceRecord =>
+    record({
+      claim,
+      outcome: 'failed',
+      commands: [{ command: 'npm test', exitCode: 1, exitObserved: true }],
+    })
+
+  test('a filtered run keeps the other claims', () => {
+    const existing = [pass('local-1'), pass('local-2')]
+    const merged = mergeVerificationRecords(existing, [pass('local-1')])
+    assert.deepEqual(
+      merged
+        .filter(isCurrentEvidenceRecord)
+        .map((entry) => entry.claim)
+        .sort(),
+      ['local-1', 'local-2'],
+    )
+  })
+
+  test('an empty run erases nothing', () => {
+    const existing = [pass('local-1'), pass('local-2')]
+    assert.deepEqual(mergeVerificationRecords(existing, []), existing)
+  })
+
+  test('a newer record supersedes the older ones for its own claim, failure included', () => {
+    const merged = mergeVerificationRecords([pass('local-1'), pass('local-2')], [failure('local-1')])
+    const current = merged.filter(isCurrentEvidenceRecord)
+    assert.equal(current.filter((entry) => entry.claim === 'local-1').length, 1)
+    assert.equal(current.find((entry) => entry.claim === 'local-1')?.outcome, 'failed')
+    assert.equal(current.find((entry) => entry.claim === 'local-2')?.outcome, 'passed')
+  })
+
+  test('legacy rows stay as history', () => {
+    const old = legacy()
+    const merged = mergeVerificationRecords([old], [pass('local-1')])
+    assert.ok(merged.includes(old))
   })
 })

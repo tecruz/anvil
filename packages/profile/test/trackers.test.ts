@@ -225,6 +225,16 @@ describe('issue-key conventions are a labelled guess', () => {
     assert.equal(detection.state, 'na')
     assert.deepEqual(detection.candidates, [])
   })
+
+  test('an architecture decision record such as ADR-0007 is not an issue key', () => {
+    // Self-audit false positive: this repository's ADR links were read as a Jira guess.
+    const detection = detectTrackerCandidates(
+      repo({ 'README.md': 'See [ADR-0007](docs/adr/0007-distribution-git-install.md).\n' }),
+      null,
+    )
+    assert.equal(detection.state, 'na')
+    assert.deepEqual(detection.candidates, [])
+  })
 })
 
 describe('portfolio tracker reads share the profile boundary', () => {

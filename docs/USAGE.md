@@ -45,14 +45,14 @@ necessarily the same bytes: the npm channel pins the published release, while th
 channel tracks the default branch unless you pin a tag:
 
 ```bash
-npm install -g @anvil-workflows/cli@0.2.1   # prebuilt from npm
+npm install -g @anvil-workflows/cli@0.3.0   # prebuilt from npm
 npm install -g github:tecruz/anvil          # builds from source
 ```
 
 or, for one run without installing:
 
 ```bash
-npx @anvil-workflows/cli@0.2.1 doctor
+npx @anvil-workflows/cli@0.3.0 doctor
 npx github:tecruz/anvil doctor
 ```
 
@@ -61,7 +61,7 @@ Three things to know:
 - **Do not `npm install -g anvil`.** That name belongs to an unrelated package on npm.
 - **Pin a tag if you care what you get.** A git install with no ref tracks the default
   branch, so a breaking change reaches you on someone else's schedule:
-  `npm install -g github:tecruz/anvil#v0.2.1`.
+  `npm install -g github:tecruz/anvil#v0.3.0`.
 - **Both channels need Node 22.18 or newer.** The registry channel ships a prebuilt
   bundle and needs no build toolchain; the GitHub channel builds from source (`dist/` is
   not committed), which is why its first install takes a minute. Either way the result is
@@ -1011,9 +1011,11 @@ same quoting rules as the validated-root command. The cmd.exe form is omitted wi
 navigation notice when the path cannot be quoted safely. These lines are never copied with the
 prompt, and the browser runs none of them. Dispatch is a separate, session-only opt-in:
 `anvil dashboard --office --dispatch` in an interactive terminal lets the listener accept
-dispatch requests, and an order needs a typed approval in that terminal. The page has no
-controls to create an order yet, an approved order stops at `LAUNCH-APPROVED`, and nothing
-launches or starts an agent.
+dispatch requests, and an order needs a typed approval in that terminal. After approval the
+terminal launches the fixed OpenCode agent in the claim worktree where OS containment is
+available: on Linux with bubblewrap and the model-host proxy. macOS and Windows refuse with
+the reason, and the order ends `REFUSED` with no launch receipt. The page can create an
+order but can never approve or launch one.
 
 **Copy prompt** calls the browser clipboard from that click only. On success the page says
 exactly "Copied to clipboard." If the clipboard API is missing or refuses, the page selects
@@ -1038,11 +1040,12 @@ the claims it could not offer with a reason. Choose one, write an instruction, t
 **Preview**: the page shows the exact repository root, issue, claim, branch and instruction
 the server resolved, and nothing is created. **Confirm preview** issues a single-order token
 (the page never displays it), and **Create order** stores one `PENDING` order. The order must
-then be approved by typing its id in the terminal that started the Office; nothing launches,
-and the page has no control that can approve it. Editing the selection or instruction,
-refreshing the snapshot, or cancelling discards the preview and both tokens. The page sends
-only the opaque selection id and the instruction; the repository, branch and issue are
-resolved and revalidated server-side.
+then be approved by typing its id in the terminal that started the Office, which owns the
+launch; the page has no control that can approve or launch it. A refresh while the approval
+is on screen cancels that order, because the review no longer describes the current
+snapshot. Editing the selection or instruction, refreshing the snapshot, or cancelling
+discards the preview and both tokens. The page sends only the opaque selection id and the
+instruction; the repository, branch and issue are resolved and revalidated server-side.
 
 #### Resolving an uncertain order: `anvil dispatch resolve`
 

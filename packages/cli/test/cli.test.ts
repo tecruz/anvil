@@ -19,6 +19,7 @@ import { after, describe, test } from 'node:test'
 import { readManifest } from '@anvil/derive'
 import { type DiscoveryEntry, loadCache, saveCache } from '@anvil/discovery'
 import { playbookCommand } from '../src/commands/playbook.ts'
+import { shouldProbe } from '../src/commands/ship.ts'
 import { PLANNED_COMMANDS } from '../src/commands/types.ts'
 
 /**
@@ -853,6 +854,20 @@ describe('playbook discover cache', () => {
     assert.equal(after.cache?.entries.length, 1)
     assert.equal(after.cache?.remoteAnswered, true, 'an empty remote answer is still a complete answer')
     assert.equal(after.cache?.fetchedAt, fetchedAt, 'a local skill must not date the remote answer from today')
+  })
+})
+
+describe('anvil ship', () => {
+  test('probes when the owner configured it, unless --skip-verify says otherwise', () => {
+    // A documented setting that never reaches the pipeline is worse than no setting: the
+    // owner believes checks ran. The precedence is the whole contract.
+    const probe = (probeFlag: boolean, skipVerify: boolean, configured: boolean): boolean =>
+      shouldProbe({ probeFlag, skipVerify, configured })
+    assert.equal(probe(false, false, true), true, 'features.probeCommands runs the checks')
+    assert.equal(probe(false, false, false), false, 'off by default')
+    assert.equal(probe(true, false, false), true, '--probe still works')
+    assert.equal(probe(false, true, true), false, '--skip-verify is the explicit acknowledgement')
+    assert.equal(probe(true, true, true), false, '--skip-verify wins over --probe too')
   })
 })
 

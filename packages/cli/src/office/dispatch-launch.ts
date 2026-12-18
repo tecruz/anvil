@@ -128,6 +128,11 @@ export interface LaunchDispatchOptions {
   containment: DispatchContainment
   /** The detected OpenCode version. Anything but {@link DISPATCH_SUPPORTED_AGENT_VERSION} refuses. */
   agentVersion: string
+  /**
+   * A last revalidation of the claim, run under the locks immediately before the prompt
+   * artifact and receipt. Omitted by callers that have no registry (unit tests).
+   */
+  verifyClaim?: () => { ok: true } | { ok: false; detail: string }
   runtimeMs?: number
   outputBytes?: number
   signal?: AbortSignal
@@ -177,6 +182,10 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
 
     const verified = verifyDispatchSelection(options.selection)
     if (!verified.ok) return refuse('selection-changed')
+    if (options.verifyClaim !== undefined) {
+      const claim = options.verifyClaim()
+      if (!claim.ok) return refuse(claim.detail)
+    }
     if (!options.containment.ok) return refuse('containment-unavailable')
     // The caller's own preflight first: "no agent binary" is more precise than the
     // "unknown version" it would imply, and a bad credential is not a version problem.

@@ -886,6 +886,15 @@ describe('the snapshot reader', () => {
     assert.equal(dirty.evidence[0]?.matchesCurrent, null)
   })
 
+  test('an unsampled current revision is stale, matching the CLI', async () => {
+    // Absence of a current revision is not a match. The CLI's verdictFor says stale here,
+    // and the dashboard must not disagree by calling the same record current.
+    const unknown = await verification([current()], null)
+    assert.equal(unknown.verdict, 'stale')
+    assert.equal(unknown.evidence[0]?.matchesCurrent, null)
+    assert.match(unknown.reason, /different or unknown commit/)
+  })
+
   test('an unobserved exit is incomplete and a failed exit is failed', async () => {
     const incomplete = await verification([
       current({ commands: [{ command: 'npm test', exitCode: null, exitObserved: false }] }),

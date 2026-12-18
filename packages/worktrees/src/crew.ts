@@ -584,6 +584,14 @@ export interface CrewVerifyResult {
   concurrency: ConcurrencyDecision
   /** Claims that had nothing to verify, e.g. a worktree that vanished. */
   skipped: Array<{ key: string; reason: string }>
+  /**
+   * Explicit `--key` entries that matched no active claim, in the order given.
+   *
+   * Kept separate from `skipped`: a vanished worktree was selected and could not run,
+   * while an unmatched key selected nothing at all. The caller decides the exit code;
+   * `ok` stays about the worktrees that did run.
+   */
+  unmatchedKeys: string[]
 }
 
 /**
@@ -595,9 +603,11 @@ export interface CrewVerifyResult {
 export async function crewVerify(options: CrewVerifyOptions): Promise<CrewVerifyResult> {
   const mainRoot = (await mainWorktreeRoot(options.repoRoot)) ?? options.repoRoot
   const registry = readClaims(mainRoot)
-  const targets = registry.claims.filter(
-    (c) => c.state === 'active' && (options.keys === undefined || options.keys.includes(c.key)),
-  )
+  const active = registry.claims.filter((c) => c.state === 'active')
+  // An explicit key that names no active claim is reported, never silently dropped: the
+  // empty run that follows would otherwise look like a green verification of that key.
+  const unmatchedKeys = (options.keys ?? []).filter((key) => !active.some((claim) => claim.key === key))
+  const targets = active.filter((c) => options.keys === undefined || options.keys.includes(c.key))
 
   const skipped: Array<{ key: string; reason: string }> = []
   const runnable: Claim[] = []
@@ -677,6 +687,7 @@ export async function crewVerify(options: CrewVerifyOptions): Promise<CrewVerify
     ok: results.every((r) => r.ok),
     concurrency: decision,
     skipped,
+    unmatchedKeys,
   }
 }
 

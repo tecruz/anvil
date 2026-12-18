@@ -15,6 +15,8 @@ import { createHash } from 'node:crypto'
 import { type BigIntStats, lstatSync, realpathSync } from 'node:fs'
 import type { OfficeDispatchSelection, OfficeSnapshot } from '@anvil/dashboard'
 import { OFFICE_SLOT_IDENTITIES } from '@anvil/dashboard'
+import { claimAgentPid, readClaims } from '@anvil/worktrees'
+import { probeProcessLiveness } from '@anvil/worktrees/crew'
 
 /**
  * A worktree instance, captured at selection time and re-proven on submit.
@@ -213,6 +215,80 @@ export function buildDispatchSelections(snapshot: OfficeSnapshot): DispatchSelec
 export function verifyDispatchSelection(selection: DispatchSelection): { ok: true } | { ok: false; reason: string } {
   if (!verifyInstance(selection.rootIdentity)) {
     return { ok: false, reason: 'the worktree instance changed since the selection was made' }
+  }
+  return { ok: true }
+}
+
+export type DispatchClaimCheck = { ok: true } | { ok: false; code: string; reason: string }
+
+/**
+ * Re-prove a selection against the live claim registry, immediately before launch.
+ *
+ * The snapshot is a picture from before the order existed. Between it and the spawn, the
+ * claim can be released, its branch switched, its worktree recreated or an agent started
+ * in it, and a launch into that is at best wasted and at worst concurrent with another
+ * agent. The instance check above catches a recreated directory; this catches the registry
+ * facts around it. A recorded agent PID that is alive or cannot be probed is refused
+ * (ADR-0030): two agents in one worktree is exactly what the block and this check exist to
+ * prevent. No recorded PID means no agent was started through `crew`, not "unknown".
+ */
+export function verifyRegisteredClaim(
+  selection: DispatchSelection,
+  options: { probe?: (pid: number) => 'alive' | 'dead' | 'unknown' } = {},
+): DispatchClaimCheck {
+  let claims: ReturnType<typeof readClaims>
+  try {
+    claims = readClaims(selection.repositoryRoot)
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'claim-registry-unreadable',
+      reason: `the claim registry cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+  const claim = claims.claims.find((entry) => entry.key === selection.claimKey)
+  if (claim === undefined) {
+    return { ok: false, code: 'claim-not-registered', reason: 'the claim is no longer in the registry' }
+  }
+  if (claim.state !== 'active') {
+    return { ok: false, code: 'claim-not-active', reason: `the claim is ${claim.state}` }
+  }
+  if (claim.branch !== selection.branch) {
+    return {
+      ok: false,
+      code: 'claim-branch-changed',
+      reason: `the claim branch is ${claim.branch}, not ${selection.branch}`,
+    }
+  }
+  let path: string
+  try {
+    path = realpathSync.native(claim.worktreePath)
+  } catch {
+    return { ok: false, code: 'claim-worktree-gone', reason: 'the claim worktree no longer exists' }
+  }
+  if (path !== selection.rootIdentity.path) {
+    return { ok: false, code: 'claim-worktree-changed', reason: 'the claim now names a different worktree' }
+  }
+  const ticket = selection.ticket
+  if (
+    ticket !== null &&
+    (claim.ticket.provider !== ticket.provider || claim.ticket.id !== ticket.id || claim.ticket.key !== ticket.key)
+  ) {
+    return { ok: false, code: 'claim-ticket-changed', reason: 'the claim ticket reference changed' }
+  }
+  const pid = claimAgentPid(claim)
+  if (pid !== null) {
+    const liveness = (options.probe ?? probeProcessLiveness)(pid)
+    if (liveness === 'alive') {
+      return { ok: false, code: 'claim-agent-alive', reason: `an agent is still running (pid ${pid})` }
+    }
+    if (liveness === 'unknown') {
+      return {
+        ok: false,
+        code: 'claim-agent-unknown',
+        reason: `the liveness of the recorded agent (pid ${pid}) is unknown`,
+      }
+    }
   }
   return { ok: true }
 }

@@ -34,6 +34,18 @@ export interface VerificationPlan {
 const ORDER = ['testFast', 'test', 'typecheck', 'lint', 'build'] as const
 
 /**
+ * One command's identity in a plan: the directory and the exact command text.
+ *
+ * The directory is part of it. `npm test` in `web` and `npm test` in `api` are two
+ * different checks, and dropping the second one would report a green plan that never ran
+ * half of it. Separators are normalized so `a\b` and `a/b` are the same directory.
+ */
+function planIdentity(entry: { cmd: string; dir: string }): string {
+  const dir = entry.dir.replaceAll('\\', '/').replace(/\/+$/, '')
+  return `${dir}\u0000${entry.cmd}`
+}
+
+/**
  * Build the plan from detected facts plus owner declarations. This function is pure: it reads
  * no config and starts no process, so every caller can compute the same result from the same
  * inputs.
@@ -68,8 +80,10 @@ export function verificationPlan(
             evidence: detected.evidence ?? null,
           }
         : null
-    if (chosen === null || seen.has(chosen.cmd)) continue
-    seen.add(chosen.cmd)
+    if (chosen === null) continue
+    const identity = planIdentity(chosen)
+    if (seen.has(identity)) continue
+    seen.add(identity)
     commands.push(chosen)
   }
   return { commands, conflicts }

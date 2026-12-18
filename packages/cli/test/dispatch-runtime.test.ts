@@ -155,6 +155,9 @@ function runtimeOptions(overrides: Partial<DispatchRuntimeOptions> = {}): Dispat
     startProxy: async () => fakeProxy(),
     resolveAgent: async () => ({ binary: '/usr/local/bin/opencode', version: '2.3.0' }),
     run: async () => ({ exitCode: 0 }),
+    // The fixtures are not registered claims; the real check has its own tests in
+    // dispatch-selections.test.ts. One test below injects a refusal.
+    verifyClaim: () => ({ ok: true }),
     ...overrides,
   }
 }
@@ -242,6 +245,26 @@ describe('the dispatch runtime', () => {
       assert.equal(result.outcome, 'REFUSED')
       assert.equal(result.detail, 'containment-unavailable')
       assert.equal(stateOf(orderId), 'REFUSED')
+      assert.equal(receiptOf(orderId), 'absent')
+      assert.equal(existsSync(join(worktree, '.anvil', 'dispatch', `${orderId}-prompt.md`)), false)
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  test('a claim that changed before the launch is refused with no receipt', async () => {
+    const selection = freshSelection()
+    const orderId = approved(selection)
+    const runtime = await createDispatchRuntime(
+      runtimeOptions({
+        verifyClaim: () => ({ ok: false, code: 'claim-branch-changed', reason: 'the branch moved' }),
+        run: async () => assert.fail('nothing may spawn once the claim changed'),
+      }),
+    )
+    try {
+      const result = await runtime.launch({ orderId, selection, signal })
+      assert.equal(result.outcome, 'REFUSED')
+      assert.equal(result.detail, 'claim-branch-changed')
       assert.equal(receiptOf(orderId), 'absent')
       assert.equal(existsSync(join(worktree, '.anvil', 'dispatch', `${orderId}-prompt.md`)), false)
     } finally {

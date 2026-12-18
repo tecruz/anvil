@@ -6,16 +6,29 @@
  * would be lost if it were released now.
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { AnvilError, ErrorCode, loadConfig, parseCliArgs, renderTable } from '@anvil/core'
-import { currentBranch, mainWorktreeRoot } from '@anvil/git'
+import { currentBranch, mainWorktreeRoot, withDirectoryLock } from '@anvil/git'
 import { buildProfile } from '@anvil/profile'
 import { createTicketProvider, GitHubProvider, requireCapability, SUPPORTED_PROVIDERS } from '@anvil/providers'
 import type { NormalizedState, Ticket } from '@anvil/tickets'
 import { repositoryOf } from '@anvil/tickets'
 import { AGENTS_OVERLAY, CONTEXT_FILE, renderAgentsOverlay, renderContextBundle } from '@anvil/tickets/context'
-import { claimStatuses, claimTicket, findOrphanWorktrees, releaseClaim } from '@anvil/worktrees'
+import {
+  claimStatuses,
+  claimTicket,
+  findOrphanWorktrees,
+  type ReleaseResult,
+  readClaims,
+  releaseClaim,
+} from '@anvil/worktrees'
+import {
+  type DispatchHold,
+  findUnresolvedDispatchForClaim,
+  orderStoreDir,
+  prepareDispatchStore,
+} from '../office/dispatch-store.ts'
 import {
   fetchTicket,
   type ProviderOptions,
@@ -228,7 +241,7 @@ export const releaseCommand: Command = {
     }
 
     const repoRoot = await mainRootFor(ctx)
-    const result = await releaseClaim({
+    const result = await releaseWithDispatchGuard({
       repoRoot,
       key,
       force: args.values.force === true,
@@ -267,6 +280,78 @@ export const releaseCommand: Command = {
     })
     return undefined
   },
+}
+
+// ---------------------------------------------------------------------------
+// release coordination with Office dispatch
+// ---------------------------------------------------------------------------
+
+/** How long a release waits for a dispatch operation before refusing. */
+const DISPATCH_RELEASE_LOCK_MS = 5_000
+
+function dispatchHoldError(key: string, worktreePath: string, hold: DispatchHold): AnvilError {
+  if (hold.kind === 'unreadable') {
+    return new AnvilError(ErrorCode.PreflightFailed, `Refusing to release ${key}: a dispatch block cannot be read`, {
+      hint: `Inspect the order store entry ${hold.claimIdentity}.block before retrying; removing the worktree under it could pull the tree from a running dispatch.`,
+    })
+  }
+  return new AnvilError(
+    ErrorCode.PreflightFailed,
+    `Refusing to release ${key}: dispatch order ${hold.orderId} is ${hold.state}`,
+    {
+      hint: `Inspect ${worktreePath}, then record the outcome: anvil dispatch resolve ${hold.orderId}`,
+      details: { orderId: hold.orderId, state: hold.state },
+    },
+  )
+}
+
+/**
+ * Release a claim unless a dispatch may still be using its worktree.
+ *
+ * The dispatch store keeps a block from before a spawn until the order is resolved, and
+ * holds the global lock for the whole launch. This takes that same lock around the
+ * removal, so a launch cannot start between the check and `git worktree remove`, and
+ * refuses rather than waits out a 45-minute run when a launch already holds it. ADR-0030
+ * forbids exactly this: an operation that removes a worktree out from under a child.
+ */
+async function releaseWithDispatchGuard(options: {
+  repoRoot: string
+  key: string
+  force: boolean
+  deleteBranch: boolean
+}): Promise<ReleaseResult> {
+  const release = () => releaseClaim(options)
+  // No order store means no dispatch has ever run on this machine: nothing to coordinate.
+  if (!existsSync(orderStoreDir())) return release()
+  const store = prepareDispatchStore(options.repoRoot)
+  const claim = readClaims(options.repoRoot).claims.find((entry) => entry.key === options.key)
+  // A missing claim is releaseClaim's own error to report.
+  if (claim === undefined) return release()
+  const target = {
+    repositoryRoot: options.repoRoot,
+    claimKey: claim.key,
+    branch: claim.branch,
+    ticket: { provider: claim.ticket.provider, id: claim.ticket.id, key: claim.ticket.key },
+  }
+  try {
+    return await withDirectoryLock(
+      join(store.locks, 'global.lock'),
+      { root: store.root, timeoutMs: DISPATCH_RELEASE_LOCK_MS, pollMs: 50, name: 'dispatch' },
+      async () => {
+        const hold = findUnresolvedDispatchForClaim(store, target)
+        if (hold !== null) throw dispatchHoldError(options.key, claim.worktreePath, hold)
+        return release()
+      },
+    )
+  } catch (error) {
+    if (error instanceof AnvilError && /Timed out waiting for the dispatch lock/.test(error.message)) {
+      throw new AnvilError(ErrorCode.PreflightFailed, `Refusing to release ${options.key}: a dispatch is in progress`, {
+        hint: 'Wait for the dispatched run to finish, or stop it, then retry. A release never removes a worktree a dispatch may be using.',
+        cause: error,
+      })
+    }
+    throw error
+  }
 }
 
 // ---------------------------------------------------------------------------

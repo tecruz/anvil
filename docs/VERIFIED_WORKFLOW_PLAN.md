@@ -48,7 +48,7 @@ isolated-snapshot work landed in #105 and #106; see
   task's captured check was `package.json`, which Node cannot execute, so those five failures
   were harness failures rather than agent failures. The fixture was repaired and preflight now
   refuses unexecutable checks; no rerun was authorized.
-- **Release — done.** `@anvil-workflows/cli@0.2.1` is the published version; `0.2.0` preceded
+- **Release — done.** The published version is `0.2.1`; `0.2.0` preceded
   it. Both were published from tags with npm provenance after passing no-publish rehearsals,
   and the registry bytes matched the tested SHA-256. See
   [the publication record](evidence/2026-11-26-release-publication.md). The integration and

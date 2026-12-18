@@ -45,7 +45,37 @@ describe('the shared verification plan', () => {
     const declared = [{ kind: 'test' as const, cmd: 'npm run unit' }]
     const first = verificationPlan(profile, declared)
     const second = verificationPlan(profile, declared)
-    assert.equal(new Set(first.commands.map((entry) => entry.cmd)).size, first.commands.length)
+    const identities = first.commands.map((entry) => `${entry.dir}\0${entry.cmd}`)
+    assert.equal(new Set(identities).size, identities.length)
     assert.deepEqual(first, second)
+  })
+
+  test('the same command in two directories is kept for both', () => {
+    // A regression test: deduplicating on the command text alone dropped the second
+    // directory, so a plan reported success after running only half of it.
+    const declared = [
+      { kind: 'testFast' as const, cmd: 'npm test', dir: 'web' },
+      { kind: 'test' as const, cmd: 'npm test', dir: 'api' },
+    ]
+    const plan = verificationPlan({ projectDir: '', commands: {} }, declared)
+    assert.deepEqual(
+      plan.commands.map((entry) => [entry.cmd, entry.dir]),
+      [
+        ['npm test', 'web'],
+        ['npm test', 'api'],
+      ],
+    )
+  })
+
+  test('one command repeated in the same directory is still run once', () => {
+    const declared = [
+      { kind: 'testFast' as const, cmd: 'npm test', dir: 'web' },
+      { kind: 'test' as const, cmd: 'npm test', dir: 'web/' },
+    ]
+    const plan = verificationPlan({ projectDir: '', commands: {} }, declared)
+    assert.deepEqual(
+      plan.commands.map((entry) => [entry.cmd, entry.dir]),
+      [['npm test', 'web']],
+    )
   })
 })

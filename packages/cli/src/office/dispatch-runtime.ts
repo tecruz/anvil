@@ -27,7 +27,7 @@ import {
 import { DISPATCH_FORWARDER_SOURCE } from './dispatch-forwarder.ts'
 import { type DispatchLaunchOutcome, type DispatchLaunchRun, launchDispatchOrder } from './dispatch-launch.ts'
 import { type DispatchProxy, startDispatchProxy } from './dispatch-proxy.ts'
-import type { DispatchSelection } from './dispatch-selections.ts'
+import { type DispatchClaimCheck, type DispatchSelection, verifyRegisteredClaim } from './dispatch-selections.ts'
 import { type DispatchStore, readOrder } from './dispatch-store.ts'
 
 /**
@@ -58,6 +58,8 @@ export interface DispatchRuntimeOptions {
   startProxy?: (options: { socketPath: string; allowedHost: string }) => Promise<DispatchProxy>
   resolveAgent?: () => Promise<{ binary: string; version: string } | null>
   run?: DispatchLaunchRun
+  /** The claim revalidation before a launch. Defaults to the live registry check. */
+  verifyClaim?: (selection: DispatchSelection) => DispatchClaimCheck
 }
 
 export interface DispatchRuntime {
@@ -156,12 +158,18 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
 
       let promptPath: string | null = null
       let preflight: { ok: true } | { ok: false; detail: string } = { ok: true }
+      const verifyClaim = options.verifyClaim ?? verifyRegisteredClaim
+      const claimCheck = containment.ok && platform === 'linux' ? verifyClaim(input.selection) : null
       if (!containment.ok) {
         // Containment refuses first and carries its own reason.
         preflight = { ok: true }
       } else if (platform !== 'linux') {
         // ADR-0033: Linux is the first target; a macOS profile is a later slice.
         preflight = { ok: false, detail: 'sandbox-profile-not-implemented' }
+      } else if (claimCheck !== null && !claimCheck.ok) {
+        // Checked again under the locks before the receipt; refusing here first keeps a
+        // changed claim from leaving a prompt artifact behind for an order that never runs.
+        preflight = { ok: false, detail: claimCheck.code }
       } else if (agent === null) {
         preflight = { ok: false, detail: 'agent-unavailable' }
       } else if (credential === '') {
@@ -241,6 +249,12 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
         containment,
         agentVersion: agent?.version ?? 'unknown',
         preflight,
+        // Runs inside the dispatch locks, after the instance re-proof: the registry,
+        // branch, ticket and recorded agent liveness are checked against the live claim.
+        verifyClaim: () => {
+          const check = verifyClaim(input.selection)
+          return check.ok ? { ok: true } : { ok: false, detail: check.code }
+        },
         signal: input.signal,
         ...(options.run === undefined ? {} : { run: options.run }),
         ...(options.now === undefined ? {} : { now: options.now }),

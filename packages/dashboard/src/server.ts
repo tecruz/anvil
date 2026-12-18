@@ -64,6 +64,15 @@ export interface DashboardServerOptions extends Omit<LoadSnapshotOptions, 'now'>
    * timeout); ship verification may need ten minutes per check, so actions get their own.
    */
   invokeAction?: DashboardInvoke
+  /**
+   * Re-sample the current revision on an explicit refresh.
+   *
+   * `currentRevision` is sampled once at startup, which is right for the first page load
+   * and for the cached brief. A refresh is an explicit request for new facts, so a commit
+   * made since startup must not keep a recorded check labelled "current". Omitted means
+   * the startup value is used for every load.
+   */
+  readCurrentRevision?: () => Promise<string | null>
 }
 
 export interface DashboardServerHandle {
@@ -230,7 +239,16 @@ export async function createDashboardServer(options: DashboardServerOptions): Pr
   const snapshot = (refresh: boolean): Promise<DashboardSnapshot> => {
     if (!refresh && cache !== null) return Promise.resolve(cache)
     if (pending === null) {
-      pending = loadSnapshot(options)
+      pending = (async () => {
+        // Only an explicit refresh re-samples: a page load and the cached brief stay
+        // process-free, as ADR-0025 requires.
+        const revision =
+          refresh && options.readCurrentRevision !== undefined
+            ? await options.readCurrentRevision()
+            : options.currentRevision
+        const loadOptions = revision === undefined ? options : { ...options, currentRevision: revision }
+        return loadSnapshot(loadOptions)
+      })()
         .then((value) => {
           cache = value
           // A server-issued generation, not a wall-clock timestamp: two loads in the same

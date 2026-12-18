@@ -117,9 +117,27 @@ describe('approving a pending order', () => {
       output: terminalState.output,
     })
     assert.equal(result, 'approved')
-    assert.match(terminalState.text(), /Approved\. Nothing is launched/)
+    assert.match(terminalState.text(), /Approved\. The order is now LAUNCH-APPROVED/)
     const read = readOrder(store, order.orderId)
     assert.equal(read.state === 'present' ? read.order.state : null, 'LAUNCH-APPROVED')
+  })
+
+  test('a refreshed snapshot cancels the order instead of approving it', async () => {
+    const order = pendingOrder()
+    const terminalState = terminal(order.orderId)
+    const result = await approveDispatchOrder({
+      store,
+      orderId: order.orderId,
+      authority: authority(),
+      binding: bindingFor(order),
+      input: terminalState.input,
+      output: terminalState.output,
+      isCurrent: () => false,
+    })
+    assert.equal(result, 'refused')
+    assert.match(terminalState.text(), /snapshot changed while you were reviewing/)
+    const read = readOrder(store, order.orderId)
+    assert.equal(read.state === 'present' ? read.order.state : null, 'CANCELLED')
   })
 
   test('a wrong answer refuses and leaves the order pending', async () => {

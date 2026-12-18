@@ -1193,7 +1193,8 @@ describe('Office config and theme selection', () => {
     assert.doesNotMatch(officeStartupNote(false), /Dispatch is on/)
     assert.match(officeStartupNote(true), /Dispatch is on for this session/)
     assert.match(officeStartupNote(true), /typed approval in this terminal/)
-    assert.match(officeStartupNote(true), /nothing launches yet/)
+    assert.match(officeStartupNote(true), /may launch/)
+    assert.match(officeStartupNote(true), /Linux only today/)
   })
 
   test('dispatch startup reconciles the order store; a read-only Office never touches it', async () => {

@@ -43,8 +43,9 @@ files. The interesting cases are the ones where untrusted input crosses a bounda
   trigger Claim, Verify and Ship actions from a browser page
 - the Office portfolio listener, a separate token-gated loopback server that reads three
   configured checkouts and loads local PNG theme files; only with `--dispatch` it also serves
-  three dispatch POSTs that can create a pending order (never launch one), each behind an
-  exact Host/Origin check, a one-use token sequence and a typed terminal approval
+  three dispatch POSTs that can create a pending order, each behind an exact Host/Origin
+  check and a one-use token sequence. The browser can never launch: only the typed approval
+  in the terminal that started the listener can, and only where OS containment is available
 - `anvil mcp`, which accepts a client-supplied working directory and runs the same CLI
   commands; `plan` can fetch from the network and write the discovery cache
 - the opencode plugin, which reads `.anvil/ticket.md` and `.anvil/AGENTS.md`, writes

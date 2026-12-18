@@ -69,11 +69,12 @@ const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 } as const
 
 /**
  * The startup line, in text and JSON alike. It says what the listener can do: the default
- * Office is read-only, and a dispatch session accepts orders but launches nothing.
+ * Office is read-only unless `--dispatch` is passed, and a dispatch session accepts orders
+ * and launches an approved one only where containment is available.
  */
 export function officeStartupNote(dispatch: boolean): string {
   return dispatch
-    ? 'Local. Dispatch is on for this session: an order needs a typed approval in this terminal, and nothing launches yet. Open the URL once, then select Work for a repository from a card; stop with Ctrl+C.'
+    ? 'Local. Dispatch is on for this session: the page creates a pending order, and an order needs a typed approval in this terminal before the fixed OpenCode agent may launch in the claim worktree (Linux only today). Open the URL once, then select Work for a repository from a card; stop with Ctrl+C.'
     : 'Local; read-only. Open the URL once, then select Work for a repository from a card; stop with Ctrl+C.'
 }
 

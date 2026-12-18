@@ -1,0 +1,168 @@
+/**
+ * A release must not remove a claim worktree a dispatch may still be using.
+ *
+ * A real repository, a real linked worktree and a real protected order store; the CLI
+ * runs as a separate process, exactly as an operator's `anvil release` would. No agent is
+ * started: the durable block is the state a launch leaves behind.
+ */
+
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, describe, test } from 'node:test'
+import { writeClaims } from '@anvil/worktrees'
+import { buildDispatchSelections } from '../src/office/dispatch-selections.ts'
+import {
+  createDispatchBlock,
+  createOrder,
+  dispatchClaimIdentity,
+  prepareDispatchStore,
+  readOrder,
+  recordDispatchResolution,
+  releaseDispatchBlock,
+  transitionOrder,
+} from '../src/office/dispatch-store.ts'
+
+const CLI = join(import.meta.dirname, '..', 'src', 'main.ts')
+const roots: string[] = []
+after(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true })
+})
+
+function temp(prefix: string): string {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
+  roots.push(dir)
+  return dir
+}
+
+describe('release versus an Office dispatch', () => {
+  test('a claim with an unresolved dispatch block is kept, and released after resolution', {
+    timeout: 120_000,
+  }, async () => {
+    const base = temp('anvil-release-dispatch-')
+    const repo = join(base, 'app')
+    const worktree = join(base, 'claim')
+    const env = { ...process.env, ANVIL_ORDER_HOME: join(base, 'orders'), ANVIL_CONFIG_HOME: join(base, 'config') }
+    const git = (...args: string[]): string =>
+      execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe', env }).trim()
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [CLI, ...args, '--json'], { cwd: repo, encoding: 'utf8', env, timeout: 60_000 })
+
+    execFileSync('git', ['init', '--quiet', '--initial-branch=main', repo], { env })
+    git('config', 'user.email', 'test@example.invalid')
+    git('config', 'user.name', 'Anvil review')
+    execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', 'init'], { cwd: repo, env })
+    execFileSync('git', ['worktree', 'add', '--quiet', '-b', 'fixture', worktree], { cwd: repo, env })
+
+    const key = 'gh-42'
+    const ticket = { provider: 'github', id: '42', key }
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key,
+          branch: 'fixture',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: git('rev-parse', 'HEAD'),
+          ticket,
+          state: 'active',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    })
+
+    const store = prepareDispatchStore(repo, env)
+    const at = '2026-12-17T10:00:00.000Z'
+    const selection = [
+      ...buildDispatchSelections({
+        schemaVersion: 1,
+        snapshotAt: at,
+        slots: [
+          {
+            name: 'anvil',
+            status: 'validated',
+            configuredRoot: repo,
+            canonicalRoot: repo,
+            reason: null,
+            youthAcademy: false,
+            sources: {
+              doctor: { status: 'ok', data: {}, error: null, argv: [], cwd: repo, snapshotAt: at },
+              plan: { status: 'ok', data: {}, error: null, argv: [], cwd: repo, snapshotAt: at },
+              crewStatus: {
+                status: 'ok',
+                data: {
+                  crew: [
+                    {
+                      key,
+                      branch: 'fixture',
+                      worktree,
+                      present: true,
+                      worktreeMembership: 'verified',
+                      state: 'active',
+                      agentPid: null,
+                      agentAlive: null,
+                      ticketRef: { ...ticket, repository: 'tecruz/anvil' },
+                    },
+                  ],
+                },
+                error: null,
+                argv: [],
+                cwd: repo,
+                snapshotAt: at,
+              },
+            },
+          },
+        ],
+        themeId: null,
+        notices: [],
+      }).selections.values(),
+    ][0]
+    assert.ok(selection !== undefined, 'the fixture claim must be selectable')
+    const order = createOrder({ store, target: selection, instruction: 'Fix the failing test.' })
+    transitionOrder({ store, orderId: order.orderId, to: 'LAUNCH-APPROVED' })
+    transitionOrder({ store, orderId: order.orderId, to: 'DISPATCHED-UNCERTAIN' })
+    assert.equal(
+      createDispatchBlock({ store, claimIdentity: dispatchClaimIdentity(selection), orderId: order.orderId }),
+      'created',
+    )
+
+    // The child may still be running: a release must refuse and leave the worktree.
+    const refused = run('release', key)
+    assert.notEqual(refused.status, 0, refused.stdout + refused.stderr)
+    const envelope = JSON.parse(refused.stdout) as { ok: boolean; error?: { message?: string } }
+    assert.equal(envelope.ok, false)
+    assert.match(envelope.error?.message ?? '', new RegExp(order.orderId))
+    assert.equal(existsSync(worktree), true, 'the worktree survives a refused release')
+
+    // A damaged order record behind the block is a refusal too: it may name a running
+    // child, and skipping it would release the worktree anyway.
+    const orderPath = join(store.orders, order.orderId, 'order.json')
+    const saved = readFileSync(orderPath)
+    writeFileSync(orderPath, '{not json')
+    const unreadable = run('release', key)
+    assert.notEqual(unreadable.status, 0, unreadable.stdout + unreadable.stderr)
+    assert.match(unreadable.stdout, /dispatch block cannot be read/)
+    assert.equal(existsSync(worktree), true)
+    writeFileSync(orderPath, saved)
+
+    // What `anvil dispatch resolve` records: the operator inspected it and the block ends.
+    recordDispatchResolution({ store, orderId: order.orderId, child: { pid: null, alive: null }, note: 'inspected' })
+    assert.equal(
+      releaseDispatchBlock({
+        store,
+        claimIdentity: dispatchClaimIdentity(selection),
+        orderId: order.orderId,
+      }),
+      'released',
+    )
+    const released = run('release', key)
+    assert.equal(released.status, 0, released.stdout + released.stderr)
+    assert.equal(existsSync(worktree), false, 'a resolved claim can be released')
+    const read = readOrder(store, order.orderId)
+    assert.equal(read.state === 'present' ? read.order.state : read.state, 'DISPATCHED-UNCERTAIN')
+  })
+})

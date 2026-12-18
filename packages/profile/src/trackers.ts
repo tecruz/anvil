@@ -83,11 +83,13 @@ const SUPPORTED_KINDS: ReadonlySet<TrackerKind> = new Set(['github', 'jira'])
 /**
  * Key prefixes that look like an issue key but are ordinary standards.
  *
- * `UTF-8`, `ISO-8601`, `RFC-2119` and `SHA-256` all match an issue-key shape. Naming Jira
- * for them would be the confident-and-wrong output this project refuses. The list is a
- * heuristic, which is one more reason a key is only ever an `inferred`, labelled guess.
+ * `UTF-8`, `ISO-8601`, `RFC-2119`, `ADR-0007` and `SHA-256` all match an issue-key shape.
+ * Naming Jira for them would be the confident-and-wrong output this project refuses. The
+ * list is a heuristic, which is one more reason a key is only ever an `inferred`, labelled
+ * guess.
  */
 const NON_ISSUE_KEY_PREFIXES: ReadonlySet<string> = new Set([
+  'ADR',
   'AES',
   'ANSI',
   'API',

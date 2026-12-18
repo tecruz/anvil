@@ -987,6 +987,64 @@ const CI: Rule = {
 }
 
 /**
+ * Strip a YAML comment from one line, respecting quoted scalars.
+ *
+ * `# npm test` in a workflow is a note to a reader, and a step named `npm test` runs
+ * whatever its `run:` says. Searching raw file text let both satisfy a parity check that
+ * is supposed to prove a command executes.
+ */
+function stripYamlComment(line: string): string {
+  let quote: '"' | "'" | null = null
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]
+    if (quote !== null) {
+      if (char === quote) quote = null
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      continue
+    }
+    if (char === '#' && (index === 0 || /\s/.test(line[index - 1] as string))) {
+      return line.slice(0, index)
+    }
+  }
+  return line
+}
+
+/**
+ * Only the executable part of a workflow: the values of `run:` steps.
+ *
+ * Step names, `name:` fields, comments and other display text are not commands. Block
+ * scalars (`run: |`) are collected to their own indentation so a multi-line script keeps
+ * every line. A workflow whose commands live only in `uses:` contributes nothing, which
+ * is the honest answer: this rule cannot see inside another action.
+ */
+export function workflowRunCommands(text: string): string {
+  const lines = text.split(/\r?\n/)
+  const out: string[] = []
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] as string
+    const match = /^(\s*(?:-\s+)?)run:\s*(.*)$/.exec(line)
+    if (match === null) continue
+    // The column of the `run` key itself: a block scalar's body is indented past it.
+    const indent = line.indexOf('run:')
+    const value = match[2] as string
+    if (/^[|>][+-]?\d*\s*(?:#.*)?$/.test(value)) {
+      for (let next = index + 1; next < lines.length; next++) {
+        const candidate = lines[next] as string
+        const candidateIndent = candidate.length - candidate.trimStart().length
+        if (candidate.trim() !== '' && candidateIndent <= indent) break
+        out.push(stripYamlComment(candidate))
+      }
+      continue
+    }
+    out.push(stripYamlComment(value))
+  }
+  return out.join('\n')
+}
+
+/**
  * Append the bodies of the npm scripts a piece of text invokes.
  *
  * `npm run check` and `npm check` are both recognised, and each expanded body is itself
@@ -1105,13 +1163,16 @@ const CI_PARITY: Rule = {
       },
     ]
 
-    // A composite script hides what it runs from a token search. `npm run check` is the
-    // most common setup there is, and reading it as "CI runs nothing" produces a specific,
-    // confident, false gap -- the one kind of wrong output this tool exists to prevent.
-    // So the bodies of the scripts CI invokes are appended before searching, to a bounded
-    // depth, because a script may chain (`check` -> `verify` -> `test:unit`).
-    const workflowText = [...ctx.ciWorkflows.values()].join('\n').toLowerCase()
-    if (workflowText.trim() === '') return na('CI workflow files are empty or unreadable')
+    // Only executable `run:` values count. A step named `npm test`, a comment mentioning
+    // it, or a workflow that merely displays the command is not CI running it.
+    //
+    // A composite script then hides what it runs from a token search. `npm run check` is
+    // the most common setup there is, and reading it as "CI runs nothing" produces a
+    // specific, confident, false gap -- the one kind of wrong output this tool exists to
+    // prevent. So the bodies of the scripts CI invokes are appended before searching, to a
+    // bounded depth, because a script may chain (`check` -> `verify` -> `test:unit`).
+    const workflowText = [...ctx.ciWorkflows.values()].map(workflowRunCommands).join('\n').toLowerCase()
+    if (workflowText.trim() === '') return na('CI workflow files declare no run commands to compare')
     const searched = expandNpmScripts(workflowText, ctx.npmScripts)
 
     const satisfied: string[] = []

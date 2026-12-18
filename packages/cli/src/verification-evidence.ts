@@ -162,21 +162,39 @@ export function planDigestForEntries(entries: readonly { cmd: string; dir: strin
  */
 export function evidencePlanMatches(record: EvidenceRecord, plan: readonly { cmd: string; dir: string }[]): boolean {
   if (!isCurrentEvidenceRecord(record)) return false
-  const entries = plan.map((entry) => ({ cmd: entry.cmd, dir: entry.dir.replaceAll('\\', '/') }))
+  const entries = plan.map((entry) => ({ cmd: entry.cmd, dir: normalizePlanDir(entry.dir) }))
   const expectedCwd = entries[0]?.dir ?? ''
-  const digests = new Set([
-    planDigestForEntries(entries),
-    planDigestFor(
-      expectedCwd,
-      entries.map((entry) => entry.cmd),
-    ),
-  ])
+  const digests = new Set<string>([planDigestForEntries(entries)])
+  // The single-directory digest only describes a plan whose entries all share one
+  // directory. Adding it for a mixed plan would let a record written for `web` authorize
+  // the same commands moved to `api`, since the digest never saw the later directories.
+  if (entries.every((entry) => entry.dir === expectedCwd)) {
+    digests.add(
+      planDigestFor(
+        expectedCwd,
+        entries.map((entry) => entry.cmd),
+      ),
+    )
+  }
   if (!digests.has(record.planDigest)) return false
-  if (!record.commands.some((command) => command.dir !== undefined)) return true
+  if (!record.commands.some((command) => command.dir !== undefined)) {
+    // Older evidence has one cwd and no per-command directories. It can only describe a
+    // plan where every command ran in that one directory.
+    const recordedCwd = normalizePlanDir(record.cwd)
+    return entries.every((entry) => entry.dir === recordedCwd)
+  }
   return (
     record.commands.length === entries.length &&
-    record.commands.every((command, index) => (command.dir ?? '') === entries[index]?.dir)
+    record.commands.every((command, index) => normalizePlanDir(command.dir ?? '') === entries[index]?.dir)
   )
+}
+
+/**
+ * One spelling for a repo-relative plan directory, so `a\b`, `a/b/` and `a/b` compare equal.
+ * A trailing slash is dropped; the repository root is spelled `''` everywhere else.
+ */
+function normalizePlanDir(dir: string): string {
+  return dir.replaceAll('\\', '/').replace(/\/+$/, '')
 }
 
 /** A record satisfies the plan *and* is current for the independently sampled commit. */
@@ -249,4 +267,22 @@ export function selectVerificationRecords(all: readonly EvidenceRecord[]): Evide
     records = rejected >= 0 ? records.filter((_, index) => index !== rejected) : records.slice(1)
   }
   return records
+}
+
+/**
+ * Merge one run's records into what the store already holds.
+ *
+ * A newer version 2 record supersedes every older version 2 record for the same claim,
+ * pass or fail: keeping an older pass beside a new failure would let `ship` pick the pass.
+ * Claims this run did not touch keep their records, so a filtered `--key` run or one that
+ * verified nothing cannot erase another claim's evidence. Legacy rows have no claim field
+ * and stay as history. The result is bounded by {@link selectVerificationRecords}.
+ */
+export function mergeVerificationRecords(
+  existing: readonly EvidenceRecord[],
+  fresh: readonly EvidenceRecord[],
+): EvidenceRecord[] {
+  const superseded = new Set(fresh.filter(isCurrentEvidenceRecord).map((record) => record.claim))
+  const kept = existing.filter((record) => !(isCurrentEvidenceRecord(record) && superseded.has(record.claim)))
+  return selectVerificationRecords([...kept, ...fresh])
 }
