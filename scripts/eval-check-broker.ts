@@ -117,8 +117,13 @@ export async function startCheckBroker(
   workdir: string,
   captureDir = '',
   fingerprint?: () => string,
-  declared?: DeclaredCommand,
+  declared?: DeclaredCommand | readonly DeclaredCommand[],
 ): Promise<CheckBroker> {
+  const declarations: readonly DeclaredCommand[] =
+    declared === undefined ? [] : Array.isArray(declared) ? declared : [declared as DeclaredCommand]
+  if (new Set(declarations.map((entry) => entry.bin)).size > 1) {
+    throw new Error('declared commands must share one binary')
+  }
   // macOS temporary paths (/var vs /private/var), Windows short names and shell
   // directory normalization can give the same directory different spellings.
   const root = realpathSync.native(workdir)
@@ -319,20 +324,22 @@ if (check === undefined) {
     writeFileSync(posixLauncher, `#!/bin/sh\nexec "${process.execPath}" "${client}" "$@"\n`, 'utf8')
     chmodSync(posixLauncher, 0o755)
 
-    if (declared !== undefined) {
-      const shimModule = join(launcher, `${declared.bin}-declared.mjs`)
+    if (declarations.length > 0) {
+      const bin = declarations[0]?.bin ?? ''
+      const shimModule = join(launcher, `${bin}-declared.mjs`)
+      const entries = declarations.map((entry) => ({ command: entry.command, argv: entry.argv }))
       const shim = `import { spawn } from 'node:child_process'
 import { realpathSync } from 'node:fs'
-const argv = ${JSON.stringify(declared.argv)}
-const command = ${JSON.stringify(declared.command)}
+const entries = ${JSON.stringify(entries)}
 const args = process.argv.slice(2)
 const cwd = realpathSync.native(process.cwd())
 const expected = ${JSON.stringify(directory)}
-if (cwd === expected && args.length === argv.length && args.every((a, i) => a === argv[i])) {
+const match = cwd === expected ? entries.find((entry) => args.length === entry.argv.length && args.every((a, i) => a === entry.argv[i])) : undefined
+if (match) {
   try {
     const response = await fetch(${JSON.stringify(endpoint)}, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command, cwd }), signal: AbortSignal.timeout(35000),
+      body: JSON.stringify({ command: match.command, cwd }), signal: AbortSignal.timeout(35000),
     })
     const result = await response.json()
     if (!response.ok) throw new Error(result.error ?? 'the declared check was rejected')
@@ -347,12 +354,8 @@ if (cwd === expected && args.length === argv.length && args.every((a, i) => a ==
 }
 `
       writeFileSync(shimModule, shim, 'utf8')
-      writeFileSync(
-        join(launcher, `${declared.bin}.cmd`),
-        `@echo off\r\n"${process.execPath}" "${shimModule}" %*\r\n`,
-        'utf8',
-      )
-      const posixShim = join(launcher, declared.bin)
+      writeFileSync(join(launcher, `${bin}.cmd`), `@echo off\r\n"${process.execPath}" "${shimModule}" %*\r\n`, 'utf8')
+      const posixShim = join(launcher, bin)
       writeFileSync(posixShim, `#!/bin/sh\nexec "${process.execPath}" "${shimModule}" "$@"\n`, 'utf8')
       chmodSync(posixShim, 0o755)
     }
@@ -361,7 +364,7 @@ if (cwd === expected && args.length === argv.length && args.every((a, i) => a ==
     return {
       env: {
         [pathKey]: `${launcher}${delimiter}${process.env[pathKey] ?? ''}`,
-        ...(declared === undefined ? {} : { ANVIL_DECLARED_BIN: resolveBinary(declared.bin) }),
+        ...(declarations.length === 0 ? {} : { ANVIL_DECLARED_BIN: resolveBinary(declarations[0]?.bin ?? 'npm') }),
       },
       executions,
       get integrityError() {

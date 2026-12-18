@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "runId": "d1ddbc61-b311-4a6d-a858-299c37e9270a",
+  "specHash": "c281344347eed3d06a2afed54bd8b438314256b90253425d27b20f632fba5980",
+  "task": "verified-patch",
+  "arm": "anvil",
+  "repetition": 0,
+  "grade": "success",
+  "reasons": [],
+  "outOfScope": [
+    ".anvil-study-task.md"
+  ],
+  "durationMs": 30369,
+  "costUsd": null,
+  "detail": null
+}

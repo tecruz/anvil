@@ -14,6 +14,7 @@ import {
   loadManifest,
   preflightTask,
   runSpecHash,
+  selectedTasks,
   verifyScriptExecutable,
 } from '../verified-patch-run.ts'
 
@@ -23,7 +24,8 @@ const runner = join(repoRoot, 'scripts/verified-patch-run.ts')
 test('the manifest loads and every enrolled task passes preflight without a model', () => {
   const manifest = loadManifest(repoRoot)
   assert.equal(manifest.schemaVersion, 1)
-  assert.equal(manifest.tasks.length, 2)
+  assert.equal(manifest.tasks.length, 9)
+  assert.equal(new Set(manifest.tasks.map((task) => task.id)).size, manifest.tasks.length)
   for (const task of manifest.tasks) {
     const result = preflightTask(repoRoot, task)
     assert.equal(result.id, task.id)
@@ -68,11 +70,16 @@ test('the run spec hash is deterministic over the task card and config', () => {
     seed: 'verified-patch-v1',
     config: null,
     cli: join(repoRoot, 'packages/cli/dist/cli.js'),
+    taskIds: null,
   }
   assert.equal(runSpecHash(repoRoot, manifest, config), runSpecHash(repoRoot, manifest, config))
   assert.notEqual(
     runSpecHash(repoRoot, manifest, config),
     runSpecHash(repoRoot, manifest, { ...config, seed: 'other' }),
+  )
+  assert.notEqual(
+    runSpecHash(repoRoot, manifest, config),
+    runSpecHash(repoRoot, manifest, { ...config, taskIds: ['verified-patch'] }),
   )
 })
 
@@ -89,10 +96,29 @@ test('the run spec binds the grader and CLI bytes, not just the task card', () =
     seed: 'verified-patch-v1',
     config: null,
     cli: join(repoRoot, 'packages/cli/dist/cli.js'),
+    taskIds: null,
   }
   const before = runSpecHash(repoRoot, manifest, config)
   assert.equal(before, runSpecHash(repoRoot, manifest, config))
   assert.notEqual(before, runSpecHash(repoRoot, manifest, { ...config, seed: 'other' }))
+})
+
+test('a task filter selects a subset and refuses an unknown id', () => {
+  const manifest = loadManifest(repoRoot)
+  const base = {
+    model: 'opencode/hy4-flash-free',
+    repetitions: 1,
+    timeoutMinutes: 5,
+    seed: 'verified-patch-v1',
+    config: null,
+    cli: join(repoRoot, 'packages/cli/dist/cli.js'),
+  }
+  assert.equal(selectedTasks(manifest, { ...base, taskIds: null }).length, manifest.tasks.length)
+  assert.deepEqual(
+    selectedTasks(manifest, { ...base, taskIds: ['verified-patch'] }).map((task) => task.id),
+    ['verified-patch'],
+  )
+  assert.throws(() => selectedTasks(manifest, { ...base, taskIds: ['not-a-task'] }), /unknown task id/)
 })
 
 test('the agent environment is allowlisted and never inherits unrelated secrets', () => {

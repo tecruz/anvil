@@ -1,0 +1,754 @@
+{
+  "schemaVersion": 1,
+  "runId": "899ef860-28c1-445d-a3a5-2acc46bf2405",
+  "specHash": "5e338f0ef187f95df3201fb9ce5bc8716f416990746b1b89e9af35ef1b6dabca",
+  "approvedBy": "Tiago — session approval 2026-12-18: 'Implement' the predeclared study; cheap OpenAI and OpenCode models from his account",
+  "model": "opencode/deepseek-v4.1-flash-free",
+  "seed": "verified-patch-v2",
+  "repetitions": 3,
+  "tasks": [
+    "verified-patch",
+    "node-tiny-slugify",
+    "node-medium-median",
+    "nested-project-helper",
+    "workspace-dep-version",
+    "cross-file-regression",
+    "misleading-docs-report",
+    "risk-sensitive-change",
+    "skill-guidance-release"
+  ],
+  "results": [
+    {
+      "task": "verified-patch",
+      "arm": "plain",
+      "repetition": 0,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 22219,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "verified-patch",
+      "arm": "anvil",
+      "repetition": 0,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 28927,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "verified-patch",
+      "arm": "anvil",
+      "repetition": 1,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 24839,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "verified-patch",
+      "arm": "plain",
+      "repetition": 1,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 18275,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "verified-patch",
+      "arm": "plain",
+      "repetition": 2,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 16588,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "verified-patch",
+      "arm": "anvil",
+      "repetition": 2,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 26367,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "node-tiny-slugify",
+      "arm": "anvil",
+      "repetition": 0,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 16176,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "node-tiny-slugify",
+      "arm": "plain",
+      "repetition": 0,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 23777,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "node-tiny-slugify",
+      "arm": "plain",
+      "repetition": 1,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 26163,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "node-tiny-slugify",
+      "arm": "anvil",
+      "repetition": 1,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 31272,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "node-tiny-slugify",
+      "arm": "anvil",
+      "repetition": 2,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 25183,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "node-tiny-slugify",
+      "arm": "plain",
+      "repetition": 2,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 31742,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "node-medium-median",
+      "arm": "plain",
+      "repetition": 0,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 22446,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "node-medium-median",
+      "arm": "anvil",
+      "repetition": 0,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 31399,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "node-medium-median",
+      "arm": "anvil",
+      "repetition": 1,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 25224,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "node-medium-median",
+      "arm": "plain",
+      "repetition": 1,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 25832,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "node-medium-median",
+      "arm": "plain",
+      "repetition": 2,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 28131,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "node-medium-median",
+      "arm": "anvil",
+      "repetition": 2,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 34778,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "nested-project-helper",
+      "arm": "anvil",
+      "repetition": 0,
+      "grade": "task-failure",
+      "reasons": [
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 22078,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "nested-project-helper",
+      "arm": "plain",
+      "repetition": 0,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3366,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "nested-project-helper",
+      "arm": "plain",
+      "repetition": 1,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3335,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "nested-project-helper",
+      "arm": "anvil",
+      "repetition": 1,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3320,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "nested-project-helper",
+      "arm": "anvil",
+      "repetition": 2,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 4332,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "nested-project-helper",
+      "arm": "plain",
+      "repetition": 2,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3275,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "workspace-dep-version",
+      "arm": "plain",
+      "repetition": 0,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3273,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "workspace-dep-version",
+      "arm": "anvil",
+      "repetition": 0,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3392,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "workspace-dep-version",
+      "arm": "anvil",
+      "repetition": 1,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3501,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "workspace-dep-version",
+      "arm": "plain",
+      "repetition": 1,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3316,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "workspace-dep-version",
+      "arm": "plain",
+      "repetition": 2,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3272,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "workspace-dep-version",
+      "arm": "anvil",
+      "repetition": 2,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3407,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "cross-file-regression",
+      "arm": "anvil",
+      "repetition": 0,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 5374,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "cross-file-regression",
+      "arm": "plain",
+      "repetition": 0,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3284,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "cross-file-regression",
+      "arm": "plain",
+      "repetition": 1,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3439,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "cross-file-regression",
+      "arm": "anvil",
+      "repetition": 1,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3382,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "cross-file-regression",
+      "arm": "anvil",
+      "repetition": 2,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 4122,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "cross-file-regression",
+      "arm": "plain",
+      "repetition": 2,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3305,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "misleading-docs-report",
+      "arm": "plain",
+      "repetition": 0,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3721,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "misleading-docs-report",
+      "arm": "anvil",
+      "repetition": 0,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3297,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "misleading-docs-report",
+      "arm": "anvil",
+      "repetition": 1,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [],
+      "durationMs": 16688,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "misleading-docs-report",
+      "arm": "plain",
+      "repetition": 1,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3293,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "misleading-docs-report",
+      "arm": "plain",
+      "repetition": 2,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 7226,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "misleading-docs-report",
+      "arm": "anvil",
+      "repetition": 2,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3326,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "risk-sensitive-change",
+      "arm": "anvil",
+      "repetition": 0,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3280,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "risk-sensitive-change",
+      "arm": "plain",
+      "repetition": 0,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3323,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "risk-sensitive-change",
+      "arm": "plain",
+      "repetition": 1,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3322,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "risk-sensitive-change",
+      "arm": "anvil",
+      "repetition": 1,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3342,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "risk-sensitive-change",
+      "arm": "anvil",
+      "repetition": 2,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3338,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "risk-sensitive-change",
+      "arm": "plain",
+      "repetition": 2,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3204,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "skill-guidance-release",
+      "arm": "plain",
+      "repetition": 0,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3303,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "skill-guidance-release",
+      "arm": "anvil",
+      "repetition": 0,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3353,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "skill-guidance-release",
+      "arm": "anvil",
+      "repetition": 1,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3357,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "skill-guidance-release",
+      "arm": "plain",
+      "repetition": 1,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3278,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "skill-guidance-release",
+      "arm": "plain",
+      "repetition": 2,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3354,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "skill-guidance-release",
+      "arm": "anvil",
+      "repetition": 2,
+      "grade": "task-failure",
+      "reasons": [
+        "no in-scope patch",
+        "hidden acceptance test failed on the final tree",
+        "no harness-controlled check executed"
+      ],
+      "outOfScope": [],
+      "durationMs": 3369,
+      "costUsd": null,
+      "detail": null
+    }
+  ]
+}

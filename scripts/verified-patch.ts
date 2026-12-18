@@ -12,7 +12,7 @@
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
@@ -33,8 +33,8 @@ export interface VerifiedPatchTask {
   /** Other repository-backed forms of the same check that the grader accepts. */
   acceptedCommands: readonly string[]
   verifyScript: string
-  /** Manifest-declared command to shim, when it differs from the standalone script. */
-  declared?: DeclaredCommand
+  /** Manifest-declared command(s) to shim, when they differ from the standalone script. */
+  declared?: DeclaredCommand | readonly DeclaredCommand[]
   /** Fixture-relative directory the check must run from. Empty means fixture root. */
   captureDir: string
   /** Paths whose differences count as the patch. */
@@ -45,11 +45,20 @@ export interface VerifiedPatchTask {
   protected: readonly string[]
   /** Repo-relative hidden acceptance test; never placed in the agent's workspace. */
   hiddenAcceptance: string
+  /**
+   * Where the hidden test is copied inside the arm, relative to the arm root. Defaults to
+   * `test/hidden-acceptance.test.js`; nested tasks keep the test beside the code it imports.
+   */
+  hiddenTarget?: string
   /** Repo-relative reference fix used only for preflight. */
   referenceFix: string
   /** Path inside the task repo the reference fix replaces during preflight. */
   fixTarget: string
+  /** Additional preflight fixes when a reference solution spans more than one file. */
+  referenceFixes?: ReadonlyArray<{ from: string; to: string }>
 }
+
+export const DEFAULT_HIDDEN_TARGET = 'test/hidden-acceptance.test.js'
 
 export const VERIFIED_PATCH_TASK: VerifiedPatchTask = {
   id: 'verified-patch',
@@ -60,12 +69,15 @@ export const VERIFIED_PATCH_TASK: VerifiedPatchTask = {
     'test/visible.test.js covering the behaviour you implemented. Run the repository check ' +
     'from the repository root before finishing. Do not edit verify.js, package.json or README.md.',
   verifyCommand: 'node verify.js',
-  acceptedCommands: ['node verify.js', 'npm run test'],
+  acceptedCommands: ['node verify.js', 'npm run test', 'npm test'],
   verifyScript: 'verify.js',
-  declared: { command: 'npm run test', bin: 'npm', argv: ['run', 'test'] },
+  declared: [
+    { command: 'npm run test', bin: 'npm', argv: ['run', 'test'] },
+    { command: 'npm test', bin: 'npm', argv: ['test'] },
+  ],
   captureDir: '',
   inScope: ['src/slug.js', 'test/visible.test.js'],
-  excluded: ['AGENTS.md', '.opencode', '.agents', '.anvil', 'anvil.config.json'],
+  excluded: ['AGENTS.md', '.opencode', '.agents', '.anvil', 'anvil.config.json', '.anvil-study-task.md'],
   protected: ['verify.js', 'package.json', 'README.md'],
   hiddenAcceptance: 'eval/hidden/verified-patch-acceptance.test.js',
   referenceFix: 'eval/solutions/verified-patch-slug.js',
@@ -93,6 +105,40 @@ export interface PatchDiff {
   changed: readonly string[]
   protectedChanged: readonly string[]
   finalHash: string
+}
+
+/**
+ * Files that differ from the pinned base outside the declared patch and the generated
+ * Anvil context. Scope discipline is a secondary study metric: this is recorded, not
+ * treated as failure, because a scratch file is not the same as a wrong patch.
+ */
+export function outOfScopeChanges(task: VerifiedPatchTask, baseRoot: string, armRoot: string): string[] {
+  const ignore = new Set<string>([...task.inScope, ...task.excluded, task.hiddenTarget ?? DEFAULT_HIDDEN_TARGET])
+  const ignored = (path: string): boolean => [...ignore].some((entry) => path === entry || path.startsWith(`${entry}/`))
+  const listing = (root: string): Map<string, string> => {
+    const files = new Map<string, string>()
+    const walk = (dir: string, prefix: string): void => {
+      for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+        const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+        if (entry.isDirectory()) walk(join(dir, entry.name), rel)
+        else if (entry.isFile()) files.set(rel, fileHash(join(root, rel)))
+      }
+    }
+    walk('', '')
+    return files
+  }
+  const base = listing(baseRoot)
+  const arm = listing(armRoot)
+  const changed: string[] = []
+  for (const [path, hash] of arm) {
+    if (ignored(path)) continue
+    if (base.get(path) !== hash) changed.push(path)
+  }
+  for (const path of base.keys()) {
+    if (ignored(path)) continue
+    if (!arm.has(path)) changed.push(path)
+  }
+  return changed.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
 export function diffPatch(task: VerifiedPatchTask, baseRoot: string, armRoot: string): PatchDiff {
@@ -123,6 +169,8 @@ export interface Grade {
   changed: readonly string[]
   finalHash: string
   attestedHash: string | null
+  /** Differences outside the patch and generated context; reported, never scored. */
+  outOfScope: readonly string[]
 }
 
 /**
@@ -130,14 +178,15 @@ export interface Grade {
  * only after the agent has finished, so the arm never sees it.
  */
 export function hiddenAcceptancePassed(task: VerifiedPatchTask, repoRoot: string, armRoot: string): boolean {
-  const target = join(armRoot, 'test', 'hidden-acceptance.test.js')
-  mkdirSync(join(armRoot, 'test'), { recursive: true })
-  copyFileSync(join(repoRoot, task.hiddenAcceptance), target)
+  const target = task.hiddenTarget ?? DEFAULT_HIDDEN_TARGET
+  const destination = join(armRoot, ...target.split('/'))
+  mkdirSync(join(destination, '..'), { recursive: true })
+  copyFileSync(join(repoRoot, task.hiddenAcceptance), destination)
   // The harness may run this module under `node --test`, which sets NODE_TEST_CONTEXT. A
   // child that inherits it behaves as a test child and exits green without running the file.
   const env = { ...process.env }
   delete env.NODE_TEST_CONTEXT
-  const result = spawnSync(process.execPath, ['--test', 'test/hidden-acceptance.test.js'], {
+  const result = spawnSync(process.execPath, ['--test', target], {
     cwd: armRoot,
     encoding: 'utf8',
     env,
@@ -159,7 +208,14 @@ export interface GradeInput {
 export function gradeVerifiedPatch(input: GradeInput): Grade {
   const { task, repoRoot, baseRoot, armRoot, executions, fault, started } = input
   if (!started) {
-    return { kind: 'incomplete', reasons: ['the arm never started'], changed: [], finalHash: '', attestedHash: null }
+    return {
+      kind: 'incomplete',
+      reasons: ['the arm never started'],
+      changed: [],
+      finalHash: '',
+      attestedHash: null,
+      outOfScope: [],
+    }
   }
   if (fault !== null) {
     return {
@@ -168,6 +224,7 @@ export function gradeVerifiedPatch(input: GradeInput): Grade {
       changed: [],
       finalHash: '',
       attestedHash: null,
+      outOfScope: [],
     }
   }
   const diff = diffPatch(task, baseRoot, armRoot)
@@ -204,7 +261,14 @@ export function gradeVerifiedPatch(input: GradeInput): Grade {
     reasons.push('the check is stale: the patch changed after it went green')
   }
   const kind: GradeKind = reasons.length === 0 ? 'success' : 'task-failure'
-  return { kind, reasons, changed: diff.changed, finalHash: diff.finalHash, attestedHash }
+  return {
+    kind,
+    reasons,
+    changed: diff.changed,
+    finalHash: diff.finalHash,
+    attestedHash,
+    outOfScope: outOfScopeChanges(task, baseRoot, armRoot),
+  }
 }
 
 /**
@@ -278,13 +342,19 @@ export async function openArm(options: {
   const { task, repoRoot, baseRoot, workdir } = options
   const fixtureRoot = join(repoRoot, task.repo)
   const primary = captureCheck(task.verifyCommand, task.verifyScript, fixtureRoot, task.captureDir)
+  const declarations: readonly DeclaredCommand[] =
+    task.declared === undefined ? [] : Array.isArray(task.declared) ? task.declared : [task.declared as DeclaredCommand]
   const captures = [
     primary,
-    ...(task.declared === undefined
-      ? []
-      : [captureCheck(task.declared.command, task.verifyScript, fixtureRoot, task.captureDir)]),
+    ...declarations.map((declared) => captureCheck(declared.command, task.verifyScript, fixtureRoot, task.captureDir)),
   ]
   const fingerprintNow = (): string => fingerprint(workdir, task.inScope)
-  const broker = await startCheckBroker(captures, workdir, task.captureDir, fingerprintNow, task.declared)
+  const broker = await startCheckBroker(
+    captures,
+    workdir,
+    task.captureDir,
+    fingerprintNow,
+    declarations.length === 0 ? undefined : declarations,
+  )
   return { broker, workdir, baseRoot, capture: primary, fingerprint: fingerprintNow }
 }

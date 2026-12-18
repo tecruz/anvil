@@ -1,7 +1,20 @@
 {
-  "schemaVersion": 1,
-  "specHash": "8ca343116a909e7523fc2da2c88283148a0efc6e2ef812b64d7171cddfcbb615",
-  "approvedBy": "Tiago — session approval 2026-11-26, plan docs/evidence/2026-11-26-verified-patch-pilot-plan.md",
-  "sourceCommit": "a591d22146522f24c0e903e1eb5e3e49ed8aa68d",
-  "spendCapUsd": 0
+  "schemaVersion": 2,
+  "approvals": [
+    {
+      "specHash": "aa63bfa779816b2f49150f8cb8d98044588a85dd072609a292a9528081a6b583",
+      "approvedBy": "Tiago — session approval 2026-12-18: 'Implement' the predeclared study; cheap OpenAI and OpenCode models from his account",
+      "sourceCommit": "193a22d54119bf069f7512151eeebb72dec9cc70",
+      "spendCapUsd": 10,
+      "purpose": "study group: 9 tasks, 3 repetitions, openai/gpt-5.6-luna-fast"
+    },
+    {
+      "specHash": "5e338f0ef187f95df3201fb9ce5bc8716f416990746b1b89e9af35ef1b6dabca",
+      "approvedBy": "Tiago — session approval 2026-12-18: 'Implement' the predeclared study; cheap OpenAI and OpenCode models from his account",
+      "sourceCommit": "193a22d54119bf069f7512151eeebb72dec9cc70",
+      "spendCapUsd": 10,
+      "purpose": "study group: 9 tasks, 3 repetitions, opencode/deepseek-v4.1-flash-free"
+    }
+  ],
+  "costEnforcement": "No provider-side meter is reachable from the harness. The cap is a planning bound enforced by the fixed run count, the per-run timeout and the maintainer's account settings; observed cost is recorded as null, never zero."
 }

@@ -39,6 +39,8 @@ interface RunConfig {
   seed: string
   config: string | null
   cli: string
+  /** Restrict the run to these task ids; null means the whole manifest. */
+  taskIds: readonly string[] | null
 }
 
 export function loadManifest(repoRoot: string): Manifest {
@@ -83,7 +85,8 @@ export interface PreflightResult {
  */
 export function verifyScriptExecutable(repoRoot: string, task: VerifiedPatchTask): boolean {
   if (!/\.m?js$/.test(task.verifyScript)) return false
-  const source = readFileSync(join(repoRoot, task.repo, task.verifyScript), 'utf8')
+  const dir = task.captureDir === '' ? [] : task.captureDir.split('/')
+  const source = readFileSync(join(repoRoot, task.repo, ...dir, task.verifyScript), 'utf8')
   const tempDir = mkdtempSync(join(tmpdir(), 'verified-patch-script-'))
   try {
     const path = join(tempDir, 'check.mjs')
@@ -101,6 +104,9 @@ export function preflightTask(repoRoot: string, task: VerifiedPatchTask): Prefli
     cpSync(join(repoRoot, task.repo), workspace, { recursive: true })
     const hiddenFailsOnBase = !hiddenAcceptancePassed(task, repoRoot, workspace)
     writeFileSync(join(workspace, task.fixTarget), readFileSync(join(repoRoot, task.referenceFix)))
+    for (const fix of task.referenceFixes ?? []) {
+      writeFileSync(join(workspace, fix.to), readFileSync(join(repoRoot, fix.from)))
+    }
     const hiddenPassesWithFix = hiddenAcceptancePassed(task, repoRoot, workspace)
     const executable = verifyScriptExecutable(repoRoot, task)
     return {
@@ -138,22 +144,20 @@ export function graderDigests(repoRoot: string, cli: string): Record<string, str
   }
 }
 
+export function selectedTasks(manifest: Manifest, config: RunConfig): VerifiedPatchTask[] {
+  if (config.taskIds === null) return manifest.tasks
+  const wanted = new Set(config.taskIds)
+  const tasks = manifest.tasks.filter((task) => wanted.has(task.id))
+  if (tasks.length !== wanted.size) {
+    const known = new Set(manifest.tasks.map((task) => task.id))
+    const unknown = [...wanted].filter((id) => !known.has(id))
+    throw new Error(`unknown task id(s): ${unknown.join(', ')}`)
+  }
+  return tasks
+}
+
 export function runSpecHash(repoRoot: string, manifest: Manifest, config: RunConfig): string {
-  const taskDigests = manifest.tasks.map((task) =>
-    sha256(
-      JSON.stringify({
-        id: task.id,
-        repo: task.repo,
-        task: task.task,
-        verifyCommand: task.verifyCommand,
-        declared: task.declared ?? null,
-        inScope: task.inScope,
-        protected: task.protected,
-        hiddenAcceptance: task.hiddenAcceptance,
-        referenceFix: task.referenceFix,
-      }),
-    ),
-  )
+  const taskDigests = selectedTasks(manifest, config).map((task) => sha256(JSON.stringify(task)))
   return sha256(
     JSON.stringify({
       schemaVersion: 1,
@@ -163,6 +167,7 @@ export function runSpecHash(repoRoot: string, manifest: Manifest, config: RunCon
       repetitions: config.repetitions,
       timeoutMinutes: config.timeoutMinutes,
       seed: config.seed,
+      taskIds: config.taskIds,
       configHash: config.config === null ? null : sha256(readFileSync(config.config, 'utf8')),
       graderDigests: graderDigests(repoRoot, config.cli),
       taskDigests,
@@ -179,14 +184,22 @@ export function requireApproval(repoRoot: string, specHash: string): string {
     schemaVersion?: number
     specHash?: string
     approvedBy?: string
+    approvals?: Array<{ specHash?: string; approvedBy?: string }>
   }
-  if (approval.schemaVersion !== 1 || approval.specHash !== specHash) {
+  if (approval.schemaVersion !== 1 && approval.schemaVersion !== 2) {
+    throw new Error(`${APPROVAL} must declare schemaVersion 1 or 2`)
+  }
+  // v1 holds one decision; v2 holds one entry per approved run spec so a multi-model study
+  // does not have to rewrite its approval between runs.
+  const entries = approval.schemaVersion === 2 ? (approval.approvals ?? []) : [approval]
+  const match = entries.find((entry) => entry.specHash === specHash)
+  if (match === undefined) {
     throw new Error(`${APPROVAL} does not match this run spec; a fresh decision is required`)
   }
-  if (typeof approval.approvedBy !== 'string' || approval.approvedBy.trim() === '') {
+  if (typeof match.approvedBy !== 'string' || match.approvedBy.trim() === '') {
     throw new Error(`${APPROVAL} must name the approver`)
   }
-  return approval.approvedBy
+  return match.approvedBy
 }
 
 interface ArmResult {
@@ -195,6 +208,12 @@ interface ArmResult {
   repetition: number
   grade: GradeKind
   reasons: string[]
+  /** Secondary metric: files changed outside the declared patch. */
+  outOfScope: string[]
+  /** Wall-clock milliseconds for the agent process, or null when it never started. */
+  durationMs: number | null
+  /** Observed provider cost. The harness has no ledger, so this is null, never zero. */
+  costUsd: number | null
   /** Bounded failure reasons with host paths and KEY=value secrets removed. */
   detail: string | null
 }
@@ -353,8 +372,9 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
   const dest = join(repoRoot, 'eval-results', 'pilots', runId)
   const armsDir = join(dest, 'arms')
   mkdirSync(armsDir, { recursive: true })
+  const tasks = selectedTasks(manifest, config)
   const results: ArmResult[] = []
-  for (const [index, task] of manifest.tasks.entries()) {
+  for (const [index, task] of tasks.entries()) {
     for (let repetition = 0; repetition < config.repetitions; repetition++) {
       const arms: Array<'plain' | 'anvil'> = (index + repetition) % 2 === 0 ? ['plain', 'anvil'] : ['anvil', 'plain']
       for (const arm of arms) {
@@ -372,6 +392,7 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
         })
         let timedOut = false
         let agentDetail: string | null = null
+        const startedAt = Date.now()
         try {
           const outcome = await runAgent({
             workdir,
@@ -385,6 +406,7 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
         } finally {
           await handle.broker.close()
         }
+        const durationMs = Date.now() - startedAt
         const fault = timedOut ? 'agent timeout' : handle.broker.fault
         const grade = gradeVerifiedPatch({
           task,
@@ -401,6 +423,9 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
           repetition,
           grade: grade.kind,
           reasons: grade.reasons.map(redact),
+          outOfScope: grade.outOfScope.map(redact),
+          durationMs,
+          costUsd: null,
           detail: agentDetail === null ? null : redact(agentDetail),
         }
         results.push(result)
@@ -422,7 +447,7 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
     model: config.model,
     seed: config.seed,
     repetitions: config.repetitions,
-    tasks: manifest.tasks.map((task) => task.id),
+    tasks: tasks.map((task) => task.id),
     results,
   }
   writeCheckpoint(dest, 'run.json', record)
@@ -435,6 +460,25 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
 function flagValue(flag: string, args: readonly string[]): string | null {
   const at = args.indexOf(flag)
   return at === -1 || at + 1 >= args.length ? null : (args[at + 1] ?? null)
+}
+
+export function configFromArgs(repoRoot: string, args: readonly string[]): RunConfig {
+  const tasks = flagValue('--tasks', args)
+  return {
+    model: flagValue('--model', args) ?? 'opencode/hy4-flash-free',
+    repetitions: Number(flagValue('--repetitions', args) ?? '1'),
+    timeoutMinutes: Number(flagValue('--timeout', args) ?? '5'),
+    seed: flagValue('--seed', args) ?? 'verified-patch-v1',
+    config: flagValue('--config', args),
+    cli: join(repoRoot, 'packages/cli/dist/cli.js'),
+    taskIds:
+      tasks === null
+        ? null
+        : tasks
+            .split(',')
+            .map((id) => id.trim())
+            .filter((id) => id !== ''),
+  }
 }
 
 export async function main(args: readonly string[]): Promise<number> {
@@ -454,20 +498,19 @@ export async function main(args: readonly string[]): Promise<number> {
     }
     return results.every((result) => result.ok) ? 0 : 1
   }
+  if (args.includes('--spec')) {
+    // Print the hash a maintainer would approve, without running anything.
+    console.log(runSpecHash(repoRoot, manifest, configFromArgs(repoRoot, args)))
+    return 0
+  }
   if (args.includes('--run')) {
-    const config: RunConfig = {
-      model: flagValue('--model', args) ?? 'opencode/hy4-flash-free',
-      repetitions: Number(flagValue('--repetitions', args) ?? '1'),
-      timeoutMinutes: Number(flagValue('--timeout', args) ?? '5'),
-      seed: flagValue('--seed', args) ?? 'verified-patch-v1',
-      config: flagValue('--config', args),
-      cli: join(repoRoot, 'packages/cli/dist/cli.js'),
-    }
+    const config = configFromArgs(repoRoot, args)
     const runId = await runStudy(repoRoot, manifest, config)
     console.log(`run ${runId} retained under eval-results/pilots/${runId}`)
     return 0
   }
-  console.log('usage: node scripts/verified-patch-run.ts --preflight | --run [flags]')
+  console.log('usage: node scripts/verified-patch-run.ts --preflight | --spec [flags] | --run [flags]')
+  console.log('flags: --model <id> --repetitions <n> --timeout <minutes> --seed <text> --tasks <id,...>')
   return 2
 }
 

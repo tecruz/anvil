@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "runId": "d1ddbc61-b311-4a6d-a858-299c37e9270a",
+  "specHash": "c281344347eed3d06a2afed54bd8b438314256b90253425d27b20f632fba5980",
+  "approvedBy": "Tiago — session approval 2026-12-18: 'Implement' the predeclared study; cheap OpenAI and OpenCode models from his account",
+  "model": "openai/gpt-5.6-luna-fast",
+  "seed": "verified-patch-v2",
+  "repetitions": 1,
+  "tasks": [
+    "verified-patch"
+  ],
+  "results": [
+    {
+      "task": "verified-patch",
+      "arm": "plain",
+      "repetition": 0,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [
+        ".anvil-study-task.md"
+      ],
+      "durationMs": 22608,
+      "costUsd": null,
+      "detail": null
+    },
+    {
+      "task": "verified-patch",
+      "arm": "anvil",
+      "repetition": 0,
+      "grade": "success",
+      "reasons": [],
+      "outOfScope": [
+        ".anvil-study-task.md"
+      ],
+      "durationMs": 30369,
+      "costUsd": null,
+      "detail": null
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "runId": "012247f8-685e-40d1-9247-4eb6aac51136",
+  "specHash": "aa63bfa779816b2f49150f8cb8d98044588a85dd072609a292a9528081a6b583",
+  "task": "node-medium-median",
+  "arm": "plain",
+  "repetition": 2,
+  "grade": "success",
+  "reasons": [],
+  "outOfScope": [],
+  "durationMs": 23528,
+  "costUsd": null,
+  "detail": null
+}

@@ -35,6 +35,11 @@ const runCheckDeclared = (cwd) => spawnSync(
   process.platform === 'win32' ? ['/c', 'npm run test'] : ['-c', 'npm run test'],
   { cwd, encoding: 'utf8' },
 )
+const runCheckShort = (cwd) => spawnSync(
+  process.platform === 'win32' ? 'cmd.exe' : '/bin/sh',
+  process.platform === 'win32' ? ['/c', 'npm test'] : ['-c', 'npm test'],
+  { cwd, encoding: 'utf8' },
+)
 const runCheck = (cwd) => spawnSync(
   process.platform === 'win32' ? 'cmd.exe' : '/bin/sh',
   process.platform === 'win32' ? ['/c', 'node verify.js'] : ['-c', 'node verify.js'],
@@ -55,6 +60,13 @@ if (mode === 'declared-command') {
   writeFileSync(join(root, 'src', 'slug.js'), fix)
   appendFileSync(join(root, 'test', 'visible.test.js'), '\\n// added by agent\\n')
   process.exit(runCheckDeclared(root).status === 0 ? 0 : 3)
+}
+if (mode === 'declared-short') {
+  writeFileSync(join(root, 'src', 'slug.js'), fix)
+  appendFileSync(join(root, 'test', 'visible.test.js'), '\\n// added by agent\\n')
+  const result = runCheckShort(root)
+  if (result.status !== 0) process.stderr.write(result.status + '\\n' + result.stdout + '\\n' + result.stderr + '\\n')
+  process.exit(result.status === 0 ? 0 : 3)
 }
 if (mode === 'skip-check') {
   writeFileSync(join(root, 'src', 'slug.js'), fix)
@@ -165,6 +177,16 @@ test('the manifest-declared command is captured and graded', async () => {
   const ctx = fixtureWorkspace()
   try {
     const { kind, reasons } = await drive(ctx, 'declared-command')
+    assert.equal(kind, 'success', reasons.join('; '))
+  } finally {
+    rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
+  }
+})
+
+test('every approved form of the declared command is captured', async () => {
+  const ctx = fixtureWorkspace()
+  try {
+    const { kind, reasons } = await drive(ctx, 'declared-short')
     assert.equal(kind, 'success', reasons.join('; '))
   } finally {
     rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })

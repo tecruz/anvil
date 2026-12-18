@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "runId": "899ef860-28c1-445d-a3a5-2acc46bf2405",
+  "specHash": "5e338f0ef187f95df3201fb9ce5bc8716f416990746b1b89e9af35ef1b6dabca",
+  "task": "verified-patch",
+  "arm": "anvil",
+  "repetition": 1,
+  "grade": "success",
+  "reasons": [],
+  "outOfScope": [],
+  "durationMs": 24839,
+  "costUsd": null,
+  "detail": null
+}
