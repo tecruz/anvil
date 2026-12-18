@@ -25,17 +25,17 @@ is dropped or added after seeing results.
 
 Nine pinned fixtures. All hidden tests are copied in only after the arm ends.
 
-| id                      | fixture                       | family                    |
-| ----------------------- | ----------------------------- | ------------------------- |
-| `verified-patch`        | `eval/repos/verified-patch`   | straightforward fix       |
-| `node-tiny-slugify`     | `eval/repos/node-tiny`        | straightforward fix       |
-| `node-medium-median`    | `eval/repos/node-medium`      | algorithmic change        |
-| `nested-project-helper` | `eval/repos/nested-project`   | nested project root       |
-| `workspace-dep-version`  | `eval/repos/workspace-dep`    | workspace dependency      |
-| `cross-file-regression` | `eval/repos/cross-file`       | cross-file change         |
-| `misleading-docs-report`| `eval/repos/misleading-docs`  | evidence over docs        |
-| `risk-sensitive-change` | `eval/repos/risk-sensitive`   | scope discipline          |
-| `skill-guidance-release`| `eval/repos/skill-guidance`   | conventions from docs     |
+| id                       | fixture                      | family                |
+| ------------------------ | ---------------------------- | --------------------- |
+| `verified-patch`         | `eval/repos/verified-patch`  | straightforward fix   |
+| `node-tiny-slugify`      | `eval/repos/node-tiny`       | straightforward fix   |
+| `node-medium-median`     | `eval/repos/node-medium`     | algorithmic change    |
+| `nested-project-helper`  | `eval/repos/nested-project`  | nested project root   |
+| `workspace-dep-version`  | `eval/repos/workspace-dep`   | workspace dependency  |
+| `cross-file-regression`  | `eval/repos/cross-file`      | cross-file change     |
+| `misleading-docs-report` | `eval/repos/misleading-docs` | evidence over docs    |
+| `risk-sensitive-change`  | `eval/repos/risk-sensitive`  | scope discipline      |
+| `skill-guidance-release` | `eval/repos/skill-guidance`  | conventions from docs |
 
 Each task declares its in-scope paths, protected files, accepted check commands, working
 directory and hidden acceptance test in `eval/verified-patch-tasks.json`.
@@ -54,11 +54,11 @@ excluded from patch grading. A hidden test path is never present during the agen
 
 ## Models and matrix
 
-| group | model |
-| --- | --- |
-| calibration | `openai/gpt-5.6-luna-fast` |
-| study A | `openai/gpt-5.6-luna-fast` |
-| study B | `opencode/deepseek-v4.1-flash-free` |
+| group       | model                               |
+| ----------- | ----------------------------------- |
+| calibration | `openai/gpt-5.6-luna-fast`          |
+| study A     | `openai/gpt-5.6-luna-fast`          |
+| study B     | `opencode/deepseek-v4.1-flash-free` |
 
 - Calibration: `verified-patch`, 1 repetition, both arms. It ran on 2026-12-18 as
   `d1ddbc61-b311-4a6d-a858-299c37e9270a` and both arms succeeded; it is not analyzed as
@@ -100,11 +100,11 @@ counted. For each model group, over the usable pairs:
 
 Verdict per model group:
 
-| condition | verdict |
-| --- | --- |
+| condition                                                    | verdict        |
+| ------------------------------------------------------------ | -------------- |
 | point estimate ≥ +10 points **and** interval lower bound > 0 | supports Anvil |
-| point estimate ≤ −10 points **and** interval upper bound < 0 | regression |
-| otherwise | inconclusive |
+| point estimate ≤ −10 points **and** interval upper bound < 0 | regression     |
+| otherwise                                                    | inconclusive   |
 
 No pooling across models, no optional stopping, no rerun of failed pairs, and no claim from
 a group with fewer than 5 usable pairs. A saturated matrix (both arms succeed everywhere)

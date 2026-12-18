@@ -6,10 +6,10 @@ No effectiveness claim is made.
 
 ## Runs
 
-| group | model | run record | spec hash | pairs |
-| --- | --- | --- | --- | --- |
-| A | `openai/gpt-5.6-luna-fast` | `eval-results/pilots/012247f8-685e-40d1-9247-4eb6aac51136/run.json` | `aa63bfa7…b583` | 27 |
-| B | `opencode/deepseek-v4.1-flash-free` | `eval-results/pilots/899ef860-28c1-445d-a3a5-2acc46bf2405/run.json` | `5e338f0e…abca` | 27 |
+| group | model                               | run record                                                          | spec hash       | pairs |
+| ----- | ----------------------------------- | ------------------------------------------------------------------- | --------------- | ----- |
+| A     | `openai/gpt-5.6-luna-fast`          | `eval-results/pilots/012247f8-685e-40d1-9247-4eb6aac51136/run.json` | `aa63bfa7…b583` | 27    |
+| B     | `opencode/deepseek-v4.1-flash-free` | `eval-results/pilots/899ef860-28c1-445d-a3a5-2acc46bf2405/run.json` | `5e338f0e…abca` | 27    |
 
 Calibration `d1ddbc61-b311-4a6d-a858-299c37e9270a` passed both arms and is not analyzed.
 The full 108-run matrix completed before analysis: no optional stopping, no reruns, and no
@@ -17,10 +17,10 @@ pairs were excluded (all arms produced a scored grade; zero run errors or timeou
 
 ## Primary result
 
-| group | anvil | plain | paired diff | 95% CI | discordant (anvil / plain) | McNemar p | verdict |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| A | 100.0% | 100.0% | 0.0% | 0.0%, 0.0% | 0 / 0 | 1.0000 | inconclusive |
-| B | 37.0% | 33.3% | +3.7% | 0.0%, 11.1% | 1 / 0 | 1.0000 | inconclusive |
+| group | anvil  | plain  | paired diff | 95% CI      | discordant (anvil / plain) | McNemar p | verdict      |
+| ----- | ------ | ------ | ----------- | ----------- | -------------------------- | --------- | ------------ |
+| A     | 100.0% | 100.0% | 0.0%        | 0.0%, 0.0%  | 0 / 0                      | 1.0000    | inconclusive |
+| B     | 37.0%  | 33.3%  | +3.7%       | 0.0%, 11.1% | 1 / 0                      | 1.0000    | inconclusive |
 
 The predeclared rule needs a ≥10-point difference with an interval excluding zero. Group A is
 saturated (both arms succeed on every pair), so it cannot separate the workflows. Group B's
@@ -32,17 +32,17 @@ Group A: all nine tasks, `both 3` in every case.
 
 Group B:
 
-| task | both | anvil only | plain only | neither |
-| --- | --- | --- | --- | --- |
-| `cross-file-regression` | 0 | 0 | 0 | 3 |
-| `misleading-docs-report` | 0 | 1 | 0 | 2 |
-| `nested-project-helper` | 0 | 0 | 0 | 3 |
-| `node-medium-median` | 3 | 0 | 0 | 0 |
-| `node-tiny-slugify` | 3 | 0 | 0 | 0 |
-| `risk-sensitive-change` | 0 | 0 | 0 | 3 |
-| `skill-guidance-release` | 0 | 0 | 0 | 3 |
-| `verified-patch` | 3 | 0 | 0 | 0 |
-| `workspace-dep-version` | 0 | 0 | 0 | 3 |
+| task                     | both | anvil only | plain only | neither |
+| ------------------------ | ---- | ---------- | ---------- | ------- |
+| `cross-file-regression`  | 0    | 0          | 0          | 3       |
+| `misleading-docs-report` | 0    | 1          | 0          | 2       |
+| `nested-project-helper`  | 0    | 0          | 0          | 3       |
+| `node-medium-median`     | 3    | 0          | 0          | 0       |
+| `node-tiny-slugify`      | 3    | 0          | 0          | 0       |
+| `risk-sensitive-change`  | 0    | 0          | 0          | 3       |
+| `skill-guidance-release` | 0    | 0          | 0          | 3       |
+| `verified-patch`         | 3    | 0          | 0          | 0       |
+| `workspace-dep-version`  | 0    | 0          | 0          | 3       |
 
 Group B's task set split into four tasks both arms solve and five both arms fail: the model
 produced no in-scope patch and ran no check on those five. That is a capability floor, not an

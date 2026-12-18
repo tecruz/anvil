@@ -24,6 +24,7 @@
       "!**/packages/playbooks/src/generated.ts",
       "!**/registry",
       "!**/eval",
+      "!**/eval-results",
       "!**/.github/workflows",
       "!**/.agents",
       "!**/.opencode/commands"
