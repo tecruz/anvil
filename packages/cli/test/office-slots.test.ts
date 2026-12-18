@@ -5,7 +5,12 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { loadOfficeSnapshot, type OfficeSlotName, type OfficeSlotValidation } from '@anvil/dashboard'
 import { type GitRunner, git as realGit } from '@anvil/git'
-import { createOfficeSlotManager, matchesGithubIdentity, sameCanonicalPath } from '../src/office/slots.ts'
+import {
+  createOfficeSlotManager,
+  matchesGithubIdentity,
+  type OfficeSlotConfig,
+  sameCanonicalPath,
+} from '../src/office/slots.ts'
 import { createOfficeGitFixture, type OfficeGitFixture } from './helpers/office-git.ts'
 
 const roots: string[] = []
@@ -38,6 +43,18 @@ function makeRepo(git: OfficeGitFixture['git'], directory: string, origin: strin
 function originFor(repo: string): string {
   return `https://github.com/tecruz/${repo}`
 }
+
+/**
+ * Configured slots from a root map.
+ *
+ * `repos` names the expected identity per id; an id without one is detected from origin.
+ * Most fixtures use the legacy identities so an origin mismatch is still a refusal.
+ */
+function slots(entries: Record<string, string>, repos: Record<string, string> = {}): OfficeSlotConfig[] {
+  return Object.entries(entries).map(([id, root]) => ({ id, root, repo: repos[id] ?? null }))
+}
+
+const LEGACY = { anvil: 'tecruz/anvil', CountryTracker: 'tecruz/CountryTracker', 'cannon-clash': 'tecruz/cannon-clash' }
 
 /**
  * A valid main worktree whose metadata lives outside the checkout, created with
@@ -148,7 +165,7 @@ describe('office slot identity grammar', () => {
 })
 
 describe('office slots', () => {
-  test('office slots validate only the fixed configured roots', async () => {
+  test('office slots validate only the configured roots', async () => {
     const { env, git } = isolated()
     const root = temp('anvil-office-fixed-')
     const anvil = makeRepo(git, join(root, 'anvil'), originFor('anvil'))
@@ -162,14 +179,8 @@ describe('office slots', () => {
       return realGit(args, options)
     }
     const manager = createOfficeSlotManager({ runGit, env })
-    const allRoots: Record<string, string> = {
-      anvil,
-      CountryTracker: tracker,
-      'cannon-clash': clash,
-      fourth,
-    }
     const results = await manager.validate({
-      roots: allRoots as Partial<Record<OfficeSlotName, string>>,
+      slots: slots({ anvil, CountryTracker: tracker, 'cannon-clash': clash }, LEGACY),
       youthAcademy: [],
     })
 
@@ -198,7 +209,7 @@ describe('office slots', () => {
     }
     const manager = createOfficeSlotManager({ runGit, env })
     const results = await manager.validate({
-      roots: { anvil: missing, CountryTracker: tracker },
+      slots: slots({ anvil: missing, CountryTracker: tracker }, LEGACY),
       youthAcademy: [],
     })
 
@@ -228,7 +239,7 @@ describe('office slots', () => {
     git(main, 'worktree', 'add', '-b', 'linked-slot', linked)
 
     const manager = createOfficeSlotManager({ env })
-    const results = await manager.validate({ roots: { anvil: linked }, youthAcademy: [] })
+    const results = await manager.validate({ slots: slots({ anvil: linked }, LEGACY), youthAcademy: [] })
     const anvil = byName(results, 'anvil')
     assert.equal(anvil.status, 'unavailable')
     assert.match(anvil.reason ?? '', /linked worktree/)
@@ -251,7 +262,7 @@ describe('office slots', () => {
     )
 
     const manager = createOfficeSlotManager({ env })
-    const results = await manager.validate({ roots: { anvil: checkout }, youthAcademy: [] })
+    const results = await manager.validate({ slots: slots({ anvil: checkout }, LEGACY), youthAcademy: [] })
     const anvil = byName(results, 'anvil')
     assert.equal(anvil.status, 'validated', anvil.reason ?? undefined)
     assert.equal(anvil.canonicalRoot, realpathSync.native(checkout))
@@ -272,7 +283,7 @@ describe('office slots', () => {
     git(checkout, 'worktree', 'add', '-b', 'linked-slot', linked)
 
     const manager = createOfficeSlotManager({ env })
-    const results = await manager.validate({ roots: { anvil: linked }, youthAcademy: [] })
+    const results = await manager.validate({ slots: slots({ anvil: linked }, LEGACY), youthAcademy: [] })
     const anvil = byName(results, 'anvil')
     assert.equal(anvil.status, 'unavailable')
     assert.match(anvil.reason ?? '', /linked worktree/)
@@ -287,7 +298,7 @@ describe('office slots', () => {
     git(root, 'init', '--bare', bare)
 
     const manager = createOfficeSlotManager({ env })
-    const results = await manager.validate({ roots: { anvil: bare }, youthAcademy: [] })
+    const results = await manager.validate({ slots: slots({ anvil: bare }, LEGACY), youthAcademy: [] })
     const anvil = byName(results, 'anvil')
     assert.equal(anvil.status, 'unavailable')
     assert.match(anvil.reason ?? '', /not a Git checkout/)
@@ -306,7 +317,7 @@ describe('office slots', () => {
 
     for (const configured of [subdirectory, wrongOrigin]) {
       const manager = createOfficeSlotManager({ env })
-      const results = await manager.validate({ roots: { anvil: configured }, youthAcademy: [] })
+      const results = await manager.validate({ slots: slots({ anvil: configured }, LEGACY), youthAcademy: [] })
       const anvil = byName(results, 'anvil')
       assert.equal(anvil.status, 'identity-mismatch', configured)
       assert.match(anvil.reason ?? '', /identity mismatch/)
@@ -334,7 +345,7 @@ describe('office slots', () => {
     assert.equal(git(repo, 'ls-remote', '--get-url', 'origin').trim(), 'https://github.com/evil/anvil.git')
 
     const manager = createOfficeSlotManager({ env })
-    const results = await manager.validate({ roots: { anvil: repo }, youthAcademy: [] })
+    const results = await manager.validate({ slots: slots({ anvil: repo }, LEGACY), youthAcademy: [] })
     const anvil = byName(results, 'anvil')
     assert.equal(anvil.status, 'identity-mismatch')
     assert.match(anvil.reason ?? '', /effective origin/)
@@ -370,7 +381,7 @@ describe('office slots', () => {
     }
 
     const manager = createOfficeSlotManager({ runGit, env })
-    const results = await manager.validate({ roots: { anvil: desired }, youthAcademy: [] })
+    const results = await manager.validate({ slots: slots({ anvil: desired }, LEGACY), youthAcademy: [] })
     const anvil = byName(results, 'anvil')
     assert.equal(anvil.status, 'validated', anvil.reason ?? undefined)
     assert.equal(anvil.canonicalRoot, realpathSync.native(desired))
@@ -401,12 +412,12 @@ describe('office slots', () => {
     const checkout = join(root, 'anvil')
     const manager = createOfficeSlotManager({ env })
 
-    const first = await manager.validate({ roots: { anvil: checkout }, youthAcademy: [] })
+    const first = await manager.validate({ slots: slots({ anvil: checkout }, LEGACY), youthAcademy: [] })
     assert.equal(byName(first, 'anvil').status, 'unavailable')
     assert.equal(byName(first, 'anvil').pinnedRoot, null)
 
     makeRepo(git, checkout, originFor('anvil'))
-    const second = await manager.validate({ roots: { anvil: checkout }, youthAcademy: [] })
+    const second = await manager.validate({ slots: slots({ anvil: checkout }, LEGACY), youthAcademy: [] })
     const anvil = byName(second, 'anvil')
     assert.equal(anvil.status, 'validated', anvil.reason ?? undefined)
     assert.equal(anvil.canonicalRoot, realpathSync.native(checkout))
@@ -420,11 +431,11 @@ describe('office slots', () => {
     const secondRepo = makeRepo(git, join(root, 'second'), originFor('anvil'))
     const manager = createOfficeSlotManager({ env })
 
-    const first = await manager.validate({ roots: { anvil: firstRepo }, youthAcademy: [] })
+    const first = await manager.validate({ slots: slots({ anvil: firstRepo }, LEGACY), youthAcademy: [] })
     const firstCanonical = realpathSync.native(firstRepo)
     assert.equal(byName(first, 'anvil').canonicalRoot, firstCanonical)
 
-    const second = await manager.validate({ roots: { anvil: secondRepo }, youthAcademy: [] })
+    const second = await manager.validate({ slots: slots({ anvil: secondRepo }, LEGACY), youthAcademy: [] })
     const pinned = byName(second, 'anvil')
     assert.equal(pinned.status, 'validated', pinned.reason ?? undefined)
     assert.equal(pinned.configuredRoot, secondRepo)
@@ -432,7 +443,7 @@ describe('office slots', () => {
     assert.equal(pinned.pinnedRoot, firstCanonical)
 
     rmSync(firstRepo, { recursive: true, force: true })
-    const third = await manager.validate({ roots: { anvil: secondRepo }, youthAcademy: [] })
+    const third = await manager.validate({ slots: slots({ anvil: secondRepo }, LEGACY), youthAcademy: [] })
     const stillPinned = byName(third, 'anvil')
     assert.equal(stillPinned.status, 'unavailable')
     assert.equal(stillPinned.canonicalRoot, null)

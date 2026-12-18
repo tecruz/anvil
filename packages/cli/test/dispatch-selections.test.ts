@@ -62,6 +62,7 @@ function snapshot(crew: unknown[], crewSource: Record<string, unknown> = {}, roo
         canonicalRoot: root,
         reason: null,
         youthAcademy: false,
+        identity: { owner: 'tecruz', repo: 'anvil', source: 'configured' },
         sources: {
           doctor: { status: 'ok', data: {}, error: null, argv: [], cwd: '/repo', snapshotAt: AT },
           plan: { status: 'ok', data: {}, error: null, argv: [], cwd: '/repo', snapshotAt: AT },

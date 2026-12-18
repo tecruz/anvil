@@ -197,7 +197,7 @@ describe('office snapshot', () => {
     }
   })
 
-  test('office snapshot keeps fixed slot order and one injected timestamp', async () => {
+  test('office snapshot keeps the configured slot order and one injected timestamp', async () => {
     let clockCalls = 0
     const invoke: DashboardInvoke = async (args, cwd) => {
       const delay = cwd.includes('anvil') ? 30 : cwd.includes('CountryTracker') ? 10 : 0
@@ -215,9 +215,10 @@ describe('office snapshot', () => {
     })
 
     assert.equal(clockCalls, 1)
+    // The configured order, not completion order (the delays differ) and not a constant.
     assert.deepEqual(
       snapshot.slots.map((slot) => slot.name),
-      [...OFFICE_SLOT_NAMES],
+      ['cannon-clash', 'CountryTracker', 'anvil'],
     )
     assert.equal(snapshot.snapshotAt, '2026-12-01T10:00:00.000Z')
     for (const slot of snapshot.slots) {
@@ -305,6 +306,7 @@ describe('office snapshot', () => {
 
     assert.equal(snapshot.themeId, 'club-2')
     assert.deepEqual(snapshot.notices, ['office.json theme ignored'])
-    assert.equal(snapshot.slots.length, 3)
+    // Exactly the configured slots: the loader no longer pads to a constant three.
+    assert.equal(snapshot.slots.length, 1)
   })
 })

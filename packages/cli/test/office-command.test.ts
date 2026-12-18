@@ -330,9 +330,9 @@ describe('the Office command flags', () => {
         message: /slot repeated/i,
       },
       {
-        label: 'unknown slot',
-        args: ['--office', '--office-slot', `fourth=${cwd}`],
-        message: /Unknown Office slot/,
+        label: 'invalid slot id',
+        args: ['--office', '--office-slot', `bad id=${cwd}`],
+        message: /Invalid Office slot id/,
       },
       {
         label: 'missing equals',
@@ -376,7 +376,7 @@ describe('the Office command flags', () => {
       'office-slot': { type: 'string', multiple: true },
     })
     const options = parseOfficeOptions(args)
-    assert.equal(options.slots.anvil, join(root, 'repo=with=equals'))
+    assert.equal(options.slots.find((slot) => slot.id === 'anvil')?.root, join(root, 'repo=with=equals'))
   })
 })
 
@@ -397,10 +397,8 @@ describe('the Office command startup', () => {
     try {
       const { snapshot } = await officeSession(outside.url)
       assert.equal(slotByName(snapshot, 'anvil').status, 'validated')
-      assert.deepEqual(
-        snapshot.slots.filter((slot) => slot.name !== 'anvil').map((slot) => slot.status),
-        ['not-configured', 'not-configured'],
-      )
+      // A flags-only launch has exactly the one slot it named, not a padded fixed board.
+      assert.equal(snapshot.slots.length, 1)
     } finally {
       await stop(outside.child)
     }
@@ -445,12 +443,17 @@ describe('the Office command startup', () => {
     try {
       const envelope = JSON.parse(json.stdout().trim()) as {
         ok: boolean
-        data: { url: string; office: boolean; slots: Record<string, string>; themeId: string | null }
+        data: {
+          url: string
+          office: boolean
+          slots: Array<{ id: string; root: string | null }>
+          themeId: string | null
+        }
       }
       assert.equal(envelope.ok, true)
       assert.equal(envelope.data.office, true)
       assert.equal(envelope.data.url, json.url)
-      assert.equal(envelope.data.slots.anvil, anvil)
+      assert.equal(envelope.data.slots.find((slot) => slot.id === 'anvil')?.root, anvil)
       assert.equal(envelope.data.themeId, null)
       const { snapshot } = await officeSession(json.url)
       assert.equal(slotByName(snapshot, 'anvil').status, 'validated')
@@ -617,11 +620,11 @@ describe('the Office opt-in main view (ADR-0032)', () => {
     try {
       const envelope = JSON.parse(started.stdout().trim()) as {
         ok: boolean
-        data: { url: string; office: boolean; slots: Record<string, string> }
+        data: { url: string; office: boolean; slots: Array<{ id: string; root: string | null }> }
       }
       assert.equal(envelope.ok, true)
       assert.equal(envelope.data.office, true)
-      assert.equal(envelope.data.slots.anvil, anvil)
+      assert.equal(envelope.data.slots.find((slot) => slot.id === 'anvil')?.root, anvil)
       const { snapshot } = await officeSession(started.url)
       assert.equal(slotByName(snapshot, 'anvil').status, 'validated')
     } finally {
@@ -705,10 +708,10 @@ describe('the Office opt-in main view (ADR-0032)', () => {
     const forced = await startCommand(root, ['--json', '--office', '--office-slot', `anvil=${anvil}`], env)
     try {
       const envelope = JSON.parse(forced.stdout().trim()) as {
-        data: { office: boolean; slots: Record<string, string> }
+        data: { office: boolean; slots: Array<{ id: string; root: string | null }> }
       }
       assert.equal(envelope.data.office, true)
-      assert.equal(envelope.data.slots.anvil, anvil)
+      assert.equal(envelope.data.slots.find((slot) => slot.id === 'anvil')?.root, anvil)
     } finally {
       await stop(forced.child)
     }
@@ -721,17 +724,17 @@ describe('the Office opt-in main view (ADR-0032)', () => {
     )
     try {
       const envelope = JSON.parse(preferred.stdout().trim()) as {
-        data: { office: boolean; slots: Record<string, string>; themeId: string | null }
+        data: { office: boolean; slots: Array<{ id: string; root: string | null }>; themeId: string | null }
       }
       assert.equal(envelope.data.office, true)
-      assert.equal(envelope.data.slots.anvil, flagAnvil)
+      assert.equal(envelope.data.slots.find((slot) => slot.id === 'anvil')?.root, flagAnvil)
       assert.equal(envelope.data.themeId, 'harbour')
     } finally {
       await stop(preferred.child)
     }
   })
 
-  test('defaultView office with no slots starts with three not-configured cards', {
+  test('defaultView office with no slots starts with an empty board and says how to fill it', {
     timeout: 120_000,
   }, async () => {
     const fixture = isolated()
@@ -741,12 +744,15 @@ describe('the Office opt-in main view (ADR-0032)', () => {
 
     const started = await startCommand(temp('anvil-office-optin-empty-'), ['--json'], env)
     try {
-      const envelope = JSON.parse(started.stdout().trim()) as { data: { office: boolean } }
+      const envelope = JSON.parse(started.stdout().trim()) as {
+        data: { office: boolean; notices: string[] }
+      }
       assert.equal(envelope.data.office, true)
+      assert.match(envelope.data.notices.join(' '), /No Office slots are configured/)
       const { snapshot } = await officeSession(started.url)
       assert.deepEqual(
         snapshot.slots.map((slot) => slot.status),
-        ['not-configured', 'not-configured', 'not-configured'],
+        [],
       )
     } finally {
       await stop(started.child)
@@ -999,7 +1005,7 @@ describe('Office config and theme selection', () => {
     let reads = 0
     const launched = await startOffice({
       configHome,
-      slots: { anvil: flagAnvil },
+      slots: [{ id: 'anvil', root: flagAnvil }],
       env: fixture.env,
       installSignalHandlers: false,
       invoke: fakeInvoke,
@@ -1010,8 +1016,9 @@ describe('Office config and theme selection', () => {
     })
     try {
       assert.equal(reads, 1)
-      assert.equal(launched.config.slots.anvil, flagAnvil)
-      assert.equal(launched.config.slots.CountryTracker, country)
+      const byId = (id: string) => launched.config.slots.find((slot) => slot.id === id)
+      assert.equal(byId('anvil')?.root, flagAnvil)
+      assert.equal(byId('CountryTracker')?.root, country)
       assert.deepEqual(launched.config.youthAcademy, ['CountryTracker'])
       assert.equal(launched.theme.themeId, 'file-theme')
       assert.equal(slotByName(launched.snapshot, 'anvil').canonicalRoot, flagAnvil)
@@ -1038,7 +1045,7 @@ describe('Office config and theme selection', () => {
 
     const flag = await startOffice({
       configHome,
-      slots: {},
+      slots: [],
       themeId: 'flag-theme',
       env: fixture.env,
       installSignalHandlers: false,
@@ -1062,7 +1069,7 @@ describe('Office config and theme selection', () => {
 
     const rejected = await startOffice({
       configHome,
-      slots: {},
+      slots: [],
       themeId: 'missing-theme',
       env: fixture.env,
       installSignalHandlers: false,
@@ -1099,7 +1106,7 @@ describe('Office config and theme selection', () => {
 
     const launched = await startOffice({
       configHome,
-      slots: {},
+      slots: [],
       env: fixture.env,
       installSignalHandlers: false,
       invoke: fakeInvoke,
@@ -1108,7 +1115,7 @@ describe('Office config and theme selection', () => {
       assert.equal(launched.theme.themeId, null)
       assert.equal(launched.theme.source, 'default')
       assert.match([...launched.configNotices, ...launched.theme.notices].join(' '), /theme ignored/)
-      assert.equal(launched.config.slots.anvil, anvil)
+      assert.equal(launched.config.slots.find((slot) => slot.id === 'anvil')?.root, anvil)
       assert.deepEqual(launched.config.youthAcademy, ['anvil'])
       assert.equal(slotByName(launched.snapshot, 'anvil').status, 'validated')
     } finally {

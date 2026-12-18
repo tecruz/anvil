@@ -240,7 +240,7 @@ export const dashboardCommand: Command = {
         schemaVersion: 1,
         url: launched.server.url,
         office: true,
-        slots: { ...configuredSlots },
+        slots: configuredSlots,
         themeId: launched.theme.themeId,
         themeSource: launched.theme.source,
         configFileState: launched.configFileState,
@@ -263,9 +263,10 @@ export const dashboardCommand: Command = {
   },
 }
 
-function renderOfficeSlots(slots: Partial<Record<string, string>>): string {
-  const entries = Object.entries(slots)
-  return entries.length === 0 ? 'none configured' : entries.map(([name, root]) => `${name}=${root}`).join(', ')
+function renderOfficeSlots(slots: readonly { id: string; root: string | null }[]): string {
+  return slots.length === 0
+    ? 'none configured'
+    : slots.map((slot) => `${slot.id}=${slot.root ?? '(root not configured)'}`).join(', ')
 }
 
 async function runSingleRepoDashboard(

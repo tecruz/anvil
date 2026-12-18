@@ -37,7 +37,7 @@ import {
   officeSpriteClass,
   officeTileClass,
 } from './office-client-model.ts'
-import { OFFICE_SLOT_NAMES, type OfficeSlotName, type OfficeSnapshot } from './office-snapshot.ts'
+import type { OfficeSlotName, OfficeSnapshot } from './office-snapshot.ts'
 
 interface OfficeClientElement {
   className: string
@@ -452,10 +452,9 @@ function startOfficeClient(): void {
     const questionId = questionSelect === null ? OFFICE_QUESTIONS[0].id : questionSelect.value
     let scope: OfficeQuestionScope = 'all'
     if (scopeSelect !== null) {
-      for (const name of OFFICE_SLOT_NAMES) {
-        if (name === scopeSelect.value) scope = name
-      }
-      if (scopeSelect.value === 'all') scope = 'all'
+      // Only a scope this snapshot actually has can narrow the answer; an unknown value
+      // falls back to all rather than producing an empty, misleading answer.
+      if (state.snapshot.slots.some((slot) => slot.name === scopeSelect.value)) scope = scopeSelect.value
     }
     renderQuestionAnswer(answerOfficeQuestion(state.snapshot, questionId, scope))
   }
@@ -467,11 +466,50 @@ function startOfficeClient(): void {
 
   function selectedHandoffSlot(): OfficeSlotName | null {
     const select = document.getElementById('office-handoff-slot')
-    if (select === null) return null
-    for (const name of OFFICE_SLOT_NAMES) {
-      if (name === select.value) return name
+    if (select === null || state.snapshot === null) return null
+    const selected = select.value
+    return state.snapshot.slots.some((slot) => slot.name === selected) ? selected : null
+  }
+
+  /**
+   * Fill the slot pickers from the snapshot.
+   *
+   * The page is served before any snapshot exists, so the options cannot be static HTML
+   * any more: the configured ids are only known at runtime (ADR-0034). Values are set on
+   * option nodes, never interpolated into markup, so a hostile id stays inert text.
+   */
+  function populateSlotSelects(): void {
+    const slots = state.snapshot?.slots ?? []
+    const handoff = document.getElementById('office-handoff-slot')
+    if (handoff !== null) {
+      const previous = handoff.value
+      const nodes: OfficeClientElement[] = slots.map((slot) => {
+        const node = make('option', null, slot.name)
+        node.value = slot.name
+        return node
+      })
+      if (nodes.length === 0) {
+        const placeholder = make('option', null, 'No Office slot is configured.')
+        placeholder.value = ''
+        nodes.push(placeholder)
+      }
+      handoff.replaceChildren(...nodes)
+      handoff.value = slots.some((slot) => slot.name === previous) ? previous : (slots[0]?.name ?? '')
     }
-    return null
+    const scope = document.getElementById('office-question-scope')
+    if (scope !== null) {
+      const previous = scope.value
+      const all = make('option', null, 'All slots')
+      all.value = 'all'
+      const nodes: OfficeClientElement[] = [all]
+      for (const slot of slots) {
+        const node = make('option', null, slot.name)
+        node.value = slot.name
+        nodes.push(node)
+      }
+      scope.replaceChildren(...nodes)
+      scope.value = previous === 'all' || slots.some((slot) => slot.name === previous) ? previous : 'all'
+    }
   }
 
   // The status line lives inside the preview popover, so opening the preview (which also
@@ -529,7 +567,7 @@ function startOfficeClient(): void {
     } else {
       const slot = selectedHandoffSlot()
       if (slot === null) {
-        message = 'Choose one of the three fixed Office slots.'
+        message = 'Choose an Office slot from this snapshot.'
       } else {
         const decision = officeHandoffDecision(state.snapshot, slot, claimSelect?.value ?? '')
         if (!decision.eligible) message = decision.reason ?? 'The hand-off is disabled.'
@@ -951,6 +989,7 @@ function startOfficeClient(): void {
       // A preview belongs to one snapshot generation. A successful load clears it; a failed
       // refresh keeps the last good snapshot above and therefore keeps its preview.
       clearHandoffPreview()
+      populateSlotSelects()
       populateHandoffClaims()
       updateHandoffEligibility()
       paint()

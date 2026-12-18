@@ -3,26 +3,30 @@
  *
  * The dashboard command owns the public surface; this module keeps the Office-specific
  * validation in one place so the command adapter and its tests agree on what a valid slot
- * assignment is. Slot roots are absolute paths on the host. A leading `~` is deliberately
- * not expanded: the value reaches the CLI as one argv token, so treating it as a home
- * directory would make the command depend on the invoking shell.
+ * assignment is. Slot ids are operator-chosen labels (ADR-0034), so any id matching the
+ * shared grammar is accepted here; whether it is added or overridden is decided when the
+ * flags are merged with `office.json`. Slot roots are absolute paths on the host. A leading
+ * `~` is deliberately not expanded: the value reaches the CLI as one argv token, so treating
+ * it as a home directory would make the command depend on the invoking shell.
  */
 
 import { isAbsolute } from 'node:path'
 import { AnvilError, ErrorCode, type ParsedArgs } from '@anvil/core'
-import { OFFICE_SLOT_NAMES, type OfficeSlotName } from '@anvil/dashboard'
+import { OFFICE_SLOT_ID } from './config.ts'
+
+/** One `--office-slot <id>=<root>` assignment. */
+export interface OfficeSlotFlag {
+  id: string
+  root: string
+}
 
 export interface OfficeOptions {
-  /** Roots supplied by repeatable `--office-slot <slot>=<root>` flags. */
-  slots: Partial<Record<OfficeSlotName, string>>
+  /** Roots supplied by repeatable `--office-slot <slot>=<root>` flags, in argv order. */
+  slots: OfficeSlotFlag[]
   /** The flag value when `--theme` was given; null means "use office.json". */
   themeId: string | null
   /** The session-only dispatch opt-in. Off unless `--dispatch` was passed. */
   dispatch: boolean
-}
-
-function isOfficeSlotName(value: string): value is OfficeSlotName {
-  return (OFFICE_SLOT_NAMES as readonly string[]).includes(value)
 }
 
 function usage(message: string, hint: string): AnvilError {
@@ -50,7 +54,8 @@ export function parseOfficeOptions(args: ParsedArgs): OfficeOptions {
     )
   }
 
-  const slots: Partial<Record<OfficeSlotName, string>> = {}
+  const slots: OfficeSlotFlag[] = []
+  const seen = new Set<string>()
   for (const assignment of slotAssignments(args.values['office-slot'])) {
     const separator = assignment.indexOf('=')
     if (separator <= 0) {
@@ -61,13 +66,16 @@ export function parseOfficeOptions(args: ParsedArgs): OfficeOptions {
     }
     const slot = assignment.slice(0, separator)
     const root = assignment.slice(separator + 1)
-    if (!isOfficeSlotName(slot)) {
-      throw usage(`Unknown Office slot: ${slot}`, `The fixed slots are ${OFFICE_SLOT_NAMES.join(', ')}.`)
+    if (!OFFICE_SLOT_ID.test(slot)) {
+      throw usage(
+        `Invalid Office slot id: ${slot}`,
+        'A slot id is 1-32 letters, digits, "_" or "-", starting with a letter or digit.',
+      )
     }
     if (root === '') {
       throw usage(`Invalid --office-slot for ${slot}: the root is empty`, 'Pass an absolute path.')
     }
-    if (slots[slot] !== undefined) {
+    if (seen.has(slot)) {
       throw usage(`Office slot repeated: ${slot}`, `Give --office-slot ${slot}=<root> at most once.`)
     }
     if (!isAbsolute(root)) {
@@ -76,7 +84,8 @@ export function parseOfficeOptions(args: ParsedArgs): OfficeOptions {
         'Pass an absolute path. --office-slot does not expand ~ or resolve a relative path.',
       )
     }
-    slots[slot] = root
+    seen.add(slot)
+    slots.push({ id: slot, root })
   }
 
   const theme = args.values.theme

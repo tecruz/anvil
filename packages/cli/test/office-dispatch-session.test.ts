@@ -53,6 +53,7 @@ function snapshot(): OfficeSnapshot {
         canonicalRoot: process.cwd(),
         reason: null,
         youthAcademy: false,
+        identity: { owner: 'tecruz', repo: 'anvil', source: 'configured' },
         sources: {
           doctor: { status: 'ok', data: {}, error: null, argv: [], cwd: '/repo', snapshotAt: at },
           plan: { status: 'ok', data: {}, error: null, argv: [], cwd: '/repo', snapshotAt: at },

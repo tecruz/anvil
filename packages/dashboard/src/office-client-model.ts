@@ -6,8 +6,7 @@
  * the page runs. That also means a function here must not capture a module binding that is
  * not itself serialized -- `office-client.ts` owns that assembly and the DOM glue.
  */
-import type { OfficeSlotName, OfficeSnapshot, OfficeSnapshotSlot } from './office-snapshot.ts'
-import { OFFICE_SLOT_NAMES } from './office-snapshot.ts'
+import type { OfficeSlotIdentity, OfficeSlotName, OfficeSnapshot, OfficeSnapshotSlot } from './office-snapshot.ts'
 import type { OfficeThemeLabelKey } from './theme.ts'
 
 export type OfficeRoomKey = OfficeThemeLabelKey
@@ -21,21 +20,6 @@ export const OFFICE_ROOM_LABELS: Readonly<Record<OfficeRoomKey, string>> = Objec
   dressingRoom: 'Dressing room',
   medical: 'Medical department',
   youthAcademy: 'Youth academy',
-})
-
-/**
- * The fixed slot to GitHub owner/repo table used to display a hand-off repository.
- *
- * This intentionally repeats `SLOT_IDENTITIES` from `packages/cli/src/office/slots.ts`
- * because the dashboard package does not depend on the CLI; a test asserts the two tables
- * are equal. A slot only appears as `validated` after the CLI has checked its configured
- * root and origin against that identity. The table is therefore a display name for the
- * already-validated slot, never ownership inferred from a claim key or issue text.
- */
-export const OFFICE_SLOT_IDENTITIES: Readonly<Record<OfficeSlotName, { owner: string; repo: string }>> = Object.freeze({
-  anvil: { owner: 'tecruz', repo: 'anvil' },
-  CountryTracker: { owner: 'tecruz', repo: 'CountryTracker' },
-  'cannon-clash': { owner: 'tecruz', repo: 'cannon-clash' },
 })
 
 /**
@@ -1018,14 +1002,13 @@ function officeHandoffIssueRef(value: unknown): OfficeHandoffIssueRef | null {
  * Any other provider (for example `jira`) is unsupported, which disables the hand-off
  * with a reason rather than guessing an owner.
  */
-function officeHandoffOwnershipReason(ref: OfficeHandoffIssueRef, slotName: OfficeSlotName): string | null {
+function officeHandoffOwnershipReason(ref: OfficeHandoffIssueRef, identity: OfficeSlotIdentity): string | null {
   if (ref.provider === 'github') {
     if (!/^\d+$/.test(ref.id)) return 'The GitHub issue id is not numeric, so ownership cannot be verified.'
     if (ref.key !== `gh-${ref.id}`) {
       return 'The GitHub issue key does not match its id, so ownership cannot be verified.'
     }
     if (typeof ref.repository === 'string') {
-      const identity = OFFICE_SLOT_IDENTITIES[slotName]
       const expected = `${identity.owner}/${identity.repo}`
       if (ref.repository.toLowerCase() !== expected.toLowerCase()) {
         return `The issue belongs to another repository (${ref.repository}), so the hand-off is disabled.`
@@ -1078,7 +1061,11 @@ export function officeHandoffDecision(
 ): OfficeHandoffDecision {
   const refuse = (reason: string): OfficeHandoffDecision => ({ eligible: false, reason, target: null })
   const slot = snapshot.slots.find((candidate) => candidate.name === slotName)
-  if (slot === undefined) return refuse('That slot is not one of the three fixed Office slots.')
+  if (slot === undefined) return refuse('That slot is not in this Office snapshot.')
+  const identity = slot.identity ?? null
+  if (identity === null) {
+    return refuse('The slot has no GitHub identity, so the hand-off is disabled.')
+  }
   if (slot.status !== 'validated') {
     return refuse(`The slot is not validated (${officeSlotStatusText(slot.status)}): ${officeSlotReason(slot)}`)
   }
@@ -1127,9 +1114,8 @@ export function officeHandoffDecision(
   if (ticket === null) {
     return refuse('The selected claim has no readable issue reference, so ownership cannot be verified.')
   }
-  const ownership = officeHandoffOwnershipReason(ticket, slotName)
+  const ownership = officeHandoffOwnershipReason(ticket, identity)
   if (ownership !== null) return refuse(ownership)
-  const identity = OFFICE_SLOT_IDENTITIES[slotName]
   return {
     eligible: true,
     reason: null,
@@ -1246,15 +1232,14 @@ function officeItem(
   }
 }
 
-/** Fixed board order even if a caller supplied the slots in another order. */
+/**
+ * Board order, which is the snapshot's order (ADR-0034).
+ *
+ * The CLI emits at most three slots in configured order, so the page never reorders or
+ * filters them against a constant list: a name it did not expect is still a real slot.
+ */
 function officeOrderedSlots(snapshot: OfficeSnapshot): OfficeSnapshotSlot[] {
-  const byName = new Map(snapshot.slots.map((slot) => [slot.name, slot]))
-  const ordered: OfficeSnapshotSlot[] = []
-  for (const name of OFFICE_SLOT_NAMES) {
-    const slot = byName.get(name)
-    if (slot !== undefined) ordered.push(slot)
-  }
-  return ordered
+  return [...snapshot.slots]
 }
 
 /** The closed Phase A question catalogue. There is deliberately no free-text question. */
@@ -2083,8 +2068,6 @@ export const OFFICE_CLIENT_FUNCTIONS = [
   officeCardsForRoom,
 ]
 export const OFFICE_CLIENT_CONSTANTS = [
-  `const OFFICE_SLOT_NAMES = ${JSON.stringify(OFFICE_SLOT_NAMES)};`,
-  `const OFFICE_SLOT_IDENTITIES = ${JSON.stringify(OFFICE_SLOT_IDENTITIES)};`,
   `const OFFICE_HANDOFF_REF_MAX = ${JSON.stringify(OFFICE_HANDOFF_REF_MAX)};`,
   `const OFFICE_HANDOFF_PATH_MAX = ${JSON.stringify(OFFICE_HANDOFF_PATH_MAX)};`,
   `const OFFICE_QUESTIONS = ${JSON.stringify(OFFICE_QUESTIONS)};`,

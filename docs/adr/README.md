@@ -42,7 +42,7 @@ that supersedes it. The status line at the top is the source of truth.
 | [0031](0031-windows-job-object-shepherd.md)              | Windows cancellation uses a job-object shepherd, replacing the 2026-11-30 status-quo decision in #122 | accepted                                                                                             |
 | [0032](0032-office-optin-main-view.md)                   | The Office is the maintainer's opt-in main view, and every card renders once                          | accepted                                                                                             |
 | [0033](0033-enabling-office-dispatch.md)                 | Office dispatch is enabled per platform only behind demonstrated containment, with fixed values       | accepted                                                                                             |
-| [0034](0034-office-slots-are-configured.md)              | Office slots are configured ids and identities, not three hard-coded repositories                     | proposed                                                                                             |
+| [0034](0034-office-slots-are-configured.md)              | Office slots are configured ids and identities, not three hard-coded repositories                     | accepted                                                                                             |
 
 The [architecture document](../ARCHITECTURE.md) describes the system as it is today; these
 describe the decisions that shaped it.

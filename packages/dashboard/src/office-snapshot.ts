@@ -1,19 +1,41 @@
 /**
  * The Office snapshot contract.
  *
- * The board always shows the same three slots in the same order. Each slot keeps its own
- * validation state, and each source keeps its own result: a failing `plan` must not erase a
- * successful `doctor`, and one broken slot must not hide the others. Payloads are stored
- * exactly as the CLI returned them, so grades, degradation, warning order and unknown
- * liveness are never recalculated here.
+ * The board shows up to three configured slots in board order (ADR-0034). Each slot keeps
+ * its own validation state, and each source keeps its own result: a failing `plan` must
+ * not erase a successful `doctor`, and one broken slot must not hide the others. Payloads
+ * are stored exactly as the CLI returned them, so grades, degradation, warning order and
+ * unknown liveness are never recalculated here.
  *
  * This module runs only the three fixed read-only commands. It has no CI field or query.
  */
 
 import type { DashboardInvoke, DashboardInvokeResult } from './snapshot.ts'
 
+/**
+ * The legacy version 1 board order.
+ *
+ * Only an `office.json` version 1 document uses it; a configured Office names its own
+ * slots. It stays exported because the v1 compatibility layer and the theme fixtures
+ * speak in these names.
+ */
 export const OFFICE_SLOT_NAMES = ['anvil', 'CountryTracker', 'cannon-clash'] as const
-export type OfficeSlotName = (typeof OFFICE_SLOT_NAMES)[number]
+
+/** A slot id is operator-chosen, so it is a validated string rather than a closed union. */
+export type OfficeSlotName = string
+
+/**
+ * The GitHub identity of a slot.
+ *
+ * `configured` means the operator named it and both origin URLs were checked against it.
+ * `detected` means it was read from the checkout's own origin: a description, useful for
+ * display and dispatch, but not a trust anchor the operator declared.
+ */
+export interface OfficeSlotIdentity {
+  owner: string
+  repo: string
+  source: 'configured' | 'detected'
+}
 
 export type OfficeSlotStatus = 'not-configured' | 'unavailable' | 'identity-mismatch' | 'validated'
 
@@ -36,6 +58,8 @@ export interface OfficeSlotValidation {
   pinnedRoot: string | null
   reason: string | null
   youthAcademy: boolean
+  /** The GitHub identity this slot is, or null when the checkout has none. Additive. */
+  identity?: OfficeSlotIdentity | null
 }
 
 export interface OfficeSnapshotSlot {
@@ -45,6 +69,7 @@ export interface OfficeSnapshotSlot {
   canonicalRoot: string | null
   reason: string | null
   youthAcademy: boolean
+  identity?: OfficeSlotIdentity | null
   sources: {
     doctor: OfficeSourceResult
     plan: OfficeSourceResult
@@ -55,7 +80,7 @@ export interface OfficeSnapshotSlot {
 export interface OfficeSnapshot {
   schemaVersion: 1
   snapshotAt: string
-  slots: OfficeSnapshotSlot[] // always fixed board order
+  slots: OfficeSnapshotSlot[] // configured board order, at most three
   themeId: string | null
   notices: string[]
 }
@@ -158,32 +183,20 @@ function emptySources(snapshotAt: string): OfficeSnapshotSlot['sources'] {
   }
 }
 
-function fallbackValidation(name: OfficeSlotName): OfficeSlotValidation {
-  return {
-    name,
-    status: 'not-configured',
-    configuredRoot: null,
-    canonicalRoot: null,
-    pinnedRoot: null,
-    reason: null,
-    youthAcademy: false,
-  }
-}
-
 /**
- * Load one snapshot, sampling the clock once and preserving fixed board order.
+ * Load one snapshot, sampling the clock once and preserving the configured board order.
  *
  * Sources run only for a `validated` slot with a canonical root. Every invocation is caught
  * independently; an unvalidated slot gets three explicit `not-run` results rather than empty
- * payloads or inferred success.
+ * payloads or inferred success. The validations are the board: this function never adds a
+ * slot the operator did not configure.
  */
 export async function loadOfficeSnapshot(options: LoadOfficeSnapshotOptions): Promise<OfficeSnapshot> {
   const now = options.now ?? (() => new Date())
   const snapshotAt = now().toISOString()
 
   const slots = await Promise.all(
-    OFFICE_SLOT_NAMES.map(async (name): Promise<OfficeSnapshotSlot> => {
-      const validation = options.slots.find((slot) => slot.name === name) ?? fallbackValidation(name)
+    options.slots.map(async (validation): Promise<OfficeSnapshotSlot> => {
       const canonicalRoot = validation.canonicalRoot
       const runnable = validation.status === 'validated' && canonicalRoot !== null
 
@@ -198,12 +211,13 @@ export async function loadOfficeSnapshot(options: LoadOfficeSnapshotOptions): Pr
       }
 
       return {
-        name,
+        name: validation.name,
         status: validation.status,
         configuredRoot: validation.configuredRoot,
         canonicalRoot: canonicalRoot,
         reason: validation.reason,
         youthAcademy: validation.youthAcademy === true,
+        identity: validation.identity ?? null,
         sources,
       }
     }),
