@@ -134,11 +134,13 @@ export const MIN_USABLE_PAIRS = 5
 export const MIN_TASKS = 5
 
 /**
- * The predeclared rule: at least five usable pairs from at least five tasks, a 10-point
- * effect, and a 95% interval excluding zero. Fewer is inconclusive no matter the estimate.
+ * The predeclared rule: at least five usable pairs from at least five tasks, an exact
+ * McNemar p below 0.05, a 10-point effect, and a 95% interval excluding zero. The p-value
+ * condition keeps a handful of one-sided wins from being read as a direction.
  */
-export function verdict(interval: Interval): Verdict {
+export function verdict(interval: Interval, mcnemarP: number): Verdict {
   if (interval.usable < MIN_USABLE_PAIRS || interval.tasks < MIN_TASKS) return 'inconclusive'
+  if (mcnemarP >= 0.05) return 'inconclusive'
   if (interval.point >= 0.1 && interval.lower > 0) return 'supports-anvil'
   if (interval.point <= -0.1 && interval.upper < 0) return 'regression'
   return 'inconclusive'
@@ -193,6 +195,7 @@ export function summarize(model: string, results: readonly ArmRecord[], seed = 1
   const outOfScope = (arm: 'plain' | 'anvil'): number =>
     results.filter((result) => result.arm === arm).reduce((sum, result) => sum + (result.outOfScope?.length ?? 0), 0)
   const interval = clusterBootstrap(pairs, seed)
+  const mcnemarP = mcnemarExact(anvilOnly, plainOnly)
   return {
     model,
     pairs: pairs.length,
@@ -205,8 +208,8 @@ export function summarize(model: string, results: readonly ArmRecord[], seed = 1
     anvilRate: usable.length === 0 ? 0 : (both + anvilOnly) / usable.length,
     plainRate: usable.length === 0 ? 0 : (both + plainOnly) / usable.length,
     difference: interval,
-    mcnemarP: mcnemarExact(anvilOnly, plainOnly),
-    verdict: verdict(interval),
+    mcnemarP,
+    verdict: verdict(interval, mcnemarP),
     perTask: tasks.map((task) => {
       const own = pairs.filter((pair) => pair.task === task)
       const tally = (outcome: PairOutcome): number => own.filter((pair) => pair.outcome === outcome).length

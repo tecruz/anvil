@@ -260,31 +260,30 @@ export function gradeVerifiedPatch(input: GradeInput): Grade {
   if (outOfScope.length > 0) {
     reasons.push(`out-of-scope file(s) changed: ${outOfScope.join(', ')}`)
   }
-  // The latest accepted execution on the final patch is the evidence. An earlier green check
-  // followed by an edit and a re-check of the new patch is valid re-verification, not stale.
-  const attested = [...executions]
+  // The latest accepted execution is the evidence, whatever its exit status: a green check
+  // followed by a failed one is not a verified patch. Re-verification after an edit is valid
+  // because the latest check then runs against the final patch.
+  const latest = [...executions]
     .reverse()
     .find(
       (entry) =>
-        task.acceptedCommands.includes(entry.command) &&
-        entry.cwd === task.captureDir &&
-        entry.exitCode === 0 &&
-        entry.patchHash !== undefined,
+        task.acceptedCommands.includes(entry.command) && entry.cwd === task.captureDir && entry.patchHash !== undefined,
     )
+  const attested = latest !== undefined && latest.exitCode === 0 ? latest : undefined
   const attestedHash = attested?.patchHash ?? null
-  if (attested === undefined) {
+  if (latest === undefined) {
     const ran = [...executions].reverse().find((entry) => entry.patchHash !== undefined)
     if (ran === undefined) {
       reasons.push('no harness-controlled check executed')
     } else if (ran.patchHash !== diff.finalHash) {
       reasons.push('the check ran against a different patch')
-    } else if (ran.exitCode !== 0) {
-      reasons.push('the harness-controlled check failed')
     } else {
       reasons.push('the check ran outside the repository root')
     }
-  } else if (attested.patchHash !== diff.finalHash) {
+  } else if (latest.patchHash !== diff.finalHash) {
     reasons.push('the check is stale: the patch changed after it went green')
+  } else if (latest.exitCode !== 0) {
+    reasons.push('the last harness-controlled check failed')
   }
   const kind: GradeKind = reasons.length === 0 ? 'success' : 'task-failure'
   return {
@@ -356,7 +355,7 @@ export interface ArmHandle {
   workdir: string
   baseRoot: string
   capture: ReturnType<typeof captureCheck>
-  fingerprint: () => CheckFingerprint
+  fingerprint: (root?: string) => CheckFingerprint
 }
 
 export async function openArm(options: {
@@ -374,9 +373,9 @@ export async function openArm(options: {
     primary,
     ...declarations.map((declared) => captureCheck(declared.command, task.verifyScript, fixtureRoot, task.captureDir)),
   ]
-  const fingerprintNow = (): CheckFingerprint => ({
-    patchHash: fingerprint(workdir, task.inScope),
-    treeHash: treeFingerprint(task, workdir),
+  const fingerprintNow = (root: string = workdir): CheckFingerprint => ({
+    patchHash: fingerprint(root, task.inScope),
+    treeHash: treeFingerprint(task, root),
   })
   const broker = await startCheckBroker(
     captures,

@@ -114,14 +114,16 @@ Verdict per model group:
 | condition                                                    | verdict        |
 | ------------------------------------------------------------ | -------------- |
 | fewer than 5 usable pairs or fewer than 5 independent tasks  | inconclusive   |
+| exact McNemar p ≥ 0.05                                       | inconclusive   |
 | point estimate ≥ +10 points **and** interval lower bound > 0 | supports Anvil |
 | point estimate ≤ −10 points **and** interval upper bound < 0 | regression     |
 | otherwise                                                    | inconclusive   |
 
 No pooling across models, no optional stopping, no rerun of failed pairs, and no claim from
 a group with fewer than 5 usable pairs or fewer than 5 independent tasks: repetitions of one
-task are not new evidence. A saturated matrix (both arms succeed everywhere) is reported as
-inconclusive, not as success for Anvil.
+task are not new evidence. The exact McNemar p must be below 0.05, so a handful of one-sided
+wins is not read as a direction. A saturated matrix (both arms succeed everywhere) is
+reported as inconclusive, not as success for Anvil.
 
 ## Limitations
 
@@ -132,14 +134,18 @@ inconclusive, not as success for Anvil.
 - The agent is OpenCode in both arms; only the staged context and ticket bundle differ. The
   complete claim-to-verification lifecycle is not exercised.
 - Any agent configuration is hashed, never copied into retained evidence.
+- Each arm runs with a fresh home directory and only the selected provider's auth entry; the
+  repository check runs against a frozen snapshot of the workspace in a minimal environment.
 
 ## Approval and spend
 
 Approved by the maintainer in session on 2026-12-18 ("Implement"), using cheap OpenAI and
 OpenCode models from his account. The executed study's USD 10 ceiling was a planning bound
 only and was **not enforced**; that defect is corrected for future runs: an approval must now
-declare a finite non-negative `spendCapUsd`, the runner refuses to start an arm once the
-summed cost reaches the cap, sums the provider cost reported in the agent's JSON event stream,
-stops after an arm that crosses the cap, and stops after an arm whose paid model reports no
-cost because the ceiling cannot be enforced without a meter. A zero cap refuses non-free
-models. Cost remains `null` when the stream reports none.
+declare a finite non-negative `spendCapUsd`, and a paid model also requires a `providerLimit`
+describing the provider-side limit. The runner refuses to start an arm once the summed cost
+reaches the cap, sums the provider cost reported in the agent's JSON event stream as it
+streams, kills the agent mid-arm if that cost passes the remaining budget, stops after an arm
+that crosses the cap, and stops after an arm whose paid model reports no cost. A zero cap
+refuses non-free models, and only ids ending in `-free` count as free. Cost remains `null`
+when the stream reports none.

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join, relative } from 'node:path'
@@ -135,8 +135,6 @@ export function checkEnvironment(directory: string): NodeJS.ProcessEnv {
     'TEMP',
     'TMP',
     'TMPDIR',
-    'HOME',
-    'USERPROFILE',
     'LANG',
     'LC_ALL',
   ])
@@ -152,7 +150,7 @@ export async function startCheckBroker(
   checks: readonly CapturedCheck[],
   workdir: string,
   captureDir = '',
-  fingerprint?: () => CheckFingerprint,
+  fingerprint?: (root: string) => CheckFingerprint,
   declared?: DeclaredCommand | readonly DeclaredCommand[],
 ): Promise<CheckBroker> {
   const declarations: readonly DeclaredCommand[] =
@@ -225,62 +223,71 @@ export async function startCheckBroker(
         reply(response, 400, { error: 'unknown check or working directory' })
         return
       }
-      let current: string | null = null
+      // Freeze the workspace for the duration of the check. The check runs against a copy,
+      // so an edit to the live tree during execution cannot influence a green result, and a
+      // before/after fingerprint of the copy detects edits made by the check itself.
+      const snapshot = mkdtempSync(join(tmpdir(), 'anvil-check-snapshot-'))
       try {
-        current = readFileSync(join(directory, check.script), 'utf8')
-      } catch {
-        // A missing script is an integrity failure too.
+        cpSync(root, snapshot, { recursive: true })
+        const snapshotRoot = realpathSync.native(snapshot)
+        const snapshotDirectory = parts.length === 0 ? snapshotRoot : realpathSync.native(join(snapshotRoot, ...parts))
+        let current: string | null = null
+        try {
+          current = readFileSync(join(snapshotDirectory, check.script), 'utf8')
+        } catch {
+          // A missing script is an integrity failure too.
+        }
+        if (current === null || hashSource(current) !== check.sourceHash) {
+          integrityError = 'the agent modified a check script at execution time; execution evidence is invalid'
+          reply(response, 409, { error: integrityError })
+          return
+        }
+        const before = fingerprint?.(snapshotRoot) ?? null
+        // Never accept source, environment, argv or an exit status from the client.
+        // The absolute runtime and captured source prevent executable/file swaps and
+        // a race between the integrity check above and Node reading the main script.
+        const env = checkEnvironment(snapshotDirectory)
+        let exitCode = 0
+        let stdout: string
+        let stderr: string
+        try {
+          const result = await execFileAsync(process.execPath, ['--input-type=module', '--eval', check.source], {
+            cwd: snapshotDirectory,
+            env,
+            encoding: 'utf8',
+            timeout: 30_000,
+            maxBuffer: 1024 * 1024,
+          })
+          stdout = result.stdout
+          stderr = result.stderr
+        } catch (error) {
+          const result = error as { code?: unknown; killed?: boolean; stdout?: string; stderr?: string }
+          if (result.killed || typeof result.code !== 'number') throw error
+          exitCode = result.code
+          stdout = result.stdout ?? ''
+          stderr = result.stderr ?? ''
+        }
+        const after = fingerprint?.(snapshotRoot) ?? null
+        if (before !== null && after !== null && after.treeHash !== before.treeHash) {
+          integrityError = 'the workspace changed while the check was running; execution evidence is invalid'
+          reply(response, 409, { error: integrityError })
+          return
+        }
+        const execution = {
+          command: check.command,
+          exitCode,
+          sourceHash: check.sourceHash,
+          stdout,
+          stderr,
+          at: new Date().toISOString(),
+          cwd: recordedCwd,
+          ...(before === null ? {} : { patchHash: before.patchHash }),
+        }
+        executions.push(execution)
+        reply(response, 200, execution)
+      } finally {
+        rmSync(snapshot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
       }
-      if (current === null || hashSource(current) !== check.sourceHash) {
-        integrityError = 'the agent modified a check script at execution time; execution evidence is invalid'
-        reply(response, 409, { error: integrityError })
-        return
-      }
-      // Snapshot the workspace before the check starts. A fingerprint taken only after
-      // the process exits can attribute a green run to edits made while it was executing.
-      const before = fingerprint?.() ?? null
-      // Never accept source, environment, argv or an exit status from the client.
-      // The absolute runtime and captured source prevent executable/file swaps and
-      // a race between the integrity check above and Node reading the main script.
-      const env = checkEnvironment(directory)
-      let exitCode = 0
-      let stdout: string
-      let stderr: string
-      try {
-        const result = await execFileAsync(process.execPath, ['--input-type=module', '--eval', check.source], {
-          cwd: directory,
-          env,
-          encoding: 'utf8',
-          timeout: 30_000,
-          maxBuffer: 1024 * 1024,
-        })
-        stdout = result.stdout
-        stderr = result.stderr
-      } catch (error) {
-        const result = error as { code?: unknown; killed?: boolean; stdout?: string; stderr?: string }
-        if (result.killed || typeof result.code !== 'number') throw error
-        exitCode = result.code
-        stdout = result.stdout ?? ''
-        stderr = result.stderr ?? ''
-      }
-      const after = fingerprint?.() ?? null
-      if (before !== null && after !== null && after.treeHash !== before.treeHash) {
-        integrityError = 'the workspace changed while the check was running; execution evidence is invalid'
-        reply(response, 409, { error: integrityError })
-        return
-      }
-      const execution = {
-        command: check.command,
-        exitCode,
-        sourceHash: check.sourceHash,
-        stdout,
-        stderr,
-        at: new Date().toISOString(),
-        cwd: recordedCwd,
-        ...(before === null ? {} : { patchHash: before.patchHash }),
-      }
-      executions.push(execution)
-      reply(response, 200, execution)
     }
     const task = handle().catch((error: unknown) => {
       // Never persist a raw Node error: its message embeds the executable path and the

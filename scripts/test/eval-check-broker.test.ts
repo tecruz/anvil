@@ -211,8 +211,12 @@ test('a client can request execution but cannot submit source or attest to an ex
 })
 
 test('a file swap after execution starts cannot change the source Node executes', { timeout: 30_000 }, async (t) => {
+  // The check runs against a frozen snapshot, so its marker has to land outside the
+  // workspace: watching the live tree would never see a write made in the copy.
+  const markerDir = mkdtempSync(join(tmpdir(), 'anvil-check-swap-'))
+  const marker = join(markerDir, 'started')
   const source = `import { writeFileSync } from 'node:fs'
-writeFileSync('started', 'yes')
+writeFileSync(${JSON.stringify(marker)}, 'yes')
 await new Promise((resolve) => setTimeout(resolve, 200))
 console.error('original-check')
 process.exit(1)
@@ -222,8 +226,8 @@ process.exit(1)
   const started = new Promise<void>((resolvePromise) => {
     notify = resolvePromise
   })
-  const watcher = watch(workdir, () => {
-    if (existsSync(join(workdir, 'started'))) notify()
+  const watcher = watch(markerDir, () => {
+    if (existsSync(marker)) notify()
   })
   try {
     const execution = launch(broker, workdir, ['run-check.js'])
@@ -236,6 +240,7 @@ process.exit(1)
     assert.equal(broker.executions[0]?.sourceHash, check.sourceHash)
   } finally {
     watcher.close()
+    rmSync(markerDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 

@@ -219,7 +219,7 @@ test('observed cost sums reported step costs and stays unknown when unreported',
   assert.equal(parseObservedCostUsd('{"type":"text","part":{"text":"hi"}}\n'), null)
 })
 
-test('signal termination, stderr rate limits and nested provider errors are run faults', () => {
+test('signal termination, stderr rate limits, bare errors and empty output are run faults', () => {
   const terminated = classifyAgentRun({
     timedOut: false,
     exitCode: null,
@@ -234,11 +234,31 @@ test('signal termination, stderr rate limits and nested provider errors are run 
     timedOut: false,
     exitCode: 0,
     stdout: '',
-    stderr: 'Error: 429 Too Many Requests\n',
+    stderr: '429 Too Many Requests\n',
     spawnError: null,
     timeoutMinutes: 5,
   })
   assert.equal(rateLimited.fault, 'agent/provider error')
+
+  const bareError = classifyAgentRun({
+    timedOut: false,
+    exitCode: 0,
+    stdout: '{"type":"error"}\n',
+    stderr: '',
+    spawnError: null,
+    timeoutMinutes: 5,
+  })
+  assert.equal(bareError.fault, 'agent/provider error')
+
+  const silent = classifyAgentRun({
+    timedOut: false,
+    exitCode: 0,
+    stdout: '',
+    stderr: '',
+    spawnError: null,
+    timeoutMinutes: 5,
+  })
+  assert.equal(silent.fault, 'the agent produced no output')
 
   const nested = classifyAgentRun({
     timedOut: false,
@@ -273,10 +293,11 @@ test('spend stops the study when the cap is crossed or a paid arm reports no cos
 
 test('retained details redact bearer tokens, provider keys and secret assignments', () => {
   const text = redact(
-    'HTTP 401 Bearer abc.def sk-proj-1234567890 ghp_abcdefgh12345678 api_key="top-secret" password: hunter2',
+    'HTTP 401 Bearer abc.def Basic dXNlcjpwYXNz sk-proj-1234567890 ghp_abcdefgh12345678 api_key="top-secret" password: hunter2',
   )
-  assert.doesNotMatch(text, /abc\.def|sk-proj-1234567890|ghp_abcdefgh12345678|top-secret|hunter2/)
+  assert.doesNotMatch(text, /abc\.def|dXNlcjpwYXNz|sk-proj-1234567890|ghp_abcdefgh12345678|top-secret|hunter2/)
   assert.match(text, /Bearer <redacted>/)
+  assert.match(text, /Basic <redacted>/)
 })
 
 test('an approval without an enforceable spend cap is refused, and a valid cap is returned', () => {
@@ -289,7 +310,16 @@ test('an approval without an enforceable spend cap is refused, and a valid cap i
       approval,
       `${JSON.stringify({ schemaVersion: 1, specHash: 'spec-x', approvedBy: 'test', spendCapUsd: 3 })}\n`,
     )
-    assert.deepEqual(requireApproval(repoRoot, 'spec-x'), { approvedBy: 'test', spendCapUsd: 3 })
+    assert.deepEqual(requireApproval(repoRoot, 'spec-x'), {
+      approvedBy: 'test',
+      spendCapUsd: 3,
+      providerLimit: null,
+    })
+    writeFileSync(
+      approval,
+      `${JSON.stringify({ schemaVersion: 1, specHash: 'spec-x', approvedBy: 'test', spendCapUsd: 3, providerLimit: 'account monthly limit' })}\n`,
+    )
+    assert.equal(requireApproval(repoRoot, 'spec-x').providerLimit, 'account monthly limit')
   } finally {
     writeFileSync(approval, previous)
   }

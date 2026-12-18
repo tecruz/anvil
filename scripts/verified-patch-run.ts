@@ -236,6 +236,8 @@ export function runSpecHash(repoRoot: string, manifest: Manifest, config: RunCon
 export interface Approval {
   approvedBy: string
   spendCapUsd: number
+  /** How the provider-side spend limit is enforced, required for a paid model. */
+  providerLimit: string | null
 }
 
 /**
@@ -253,7 +255,13 @@ export function requireApproval(repoRoot: string, specHash: string): Approval {
     specHash?: string
     approvedBy?: string
     spendCapUsd?: number
-    approvals?: Array<{ specHash?: string; approvedBy?: string; spendCapUsd?: number }>
+    approvals?: Array<{
+      specHash?: string
+      approvedBy?: string
+      spendCapUsd?: number
+      providerLimit?: string
+    }>
+    providerLimit?: string
   }
   if (approval.schemaVersion !== 1 && approval.schemaVersion !== 2) {
     throw new Error(`${APPROVAL} must declare schemaVersion 1 or 2`)
@@ -271,7 +279,12 @@ export function requireApproval(repoRoot: string, specHash: string): Approval {
   if (typeof match.spendCapUsd !== 'number' || !Number.isFinite(match.spendCapUsd) || match.spendCapUsd < 0) {
     throw new Error(`${APPROVAL} must declare a finite non-negative spendCapUsd for this run spec`)
   }
-  return { approvedBy: match.approvedBy, spendCapUsd: match.spendCapUsd }
+  return {
+    approvedBy: match.approvedBy,
+    spendCapUsd: match.spendCapUsd,
+    providerLimit:
+      typeof match.providerLimit === 'string' && match.providerLimit.trim() !== '' ? match.providerLimit : null,
+  }
 }
 
 interface ArmResult {
@@ -286,6 +299,14 @@ interface ArmResult {
   durationMs: number | null
   /** Provider cost parsed from the agent's JSON event stream, or null when unreported (never zero). */
   costUsd: number | null
+  /** The agent process exit code, or null when it was killed. */
+  agentExitCode: number | null
+  /** Fingerprint of the final in-scope patch. */
+  finalPatchHash: string
+  /** Patch fingerprint of the latest accepted check, or null when none ran. */
+  attestedPatchHash: string | null
+  /** Every harness-controlled check the broker attested, in order. */
+  checks: Array<{ command: string; exitCode: number; cwd: string; patchHash: string | null }>
   /** Bounded failure reasons with host paths and KEY=value secrets removed. */
   detail: string | null
 }
@@ -296,6 +317,7 @@ export function redact(value: string): string {
   out = out.replace(/[A-Za-z]:\\Users\\[^\\\s]+/g, '<home>')
   out = out.replace(/\b([A-Z][A-Z0-9_]{2,}=)[^\s]+/g, '$1<redacted>')
   out = out.replace(/\bBearer\s+[^\s"',;]+/gi, 'Bearer <redacted>')
+  out = out.replace(/\bBasic\s+[A-Za-z0-9+/=]+/gi, 'Basic <redacted>')
   out = out.replace(/\b(sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, '<redacted>')
   out = out.replace(/\b(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{8,}/g, '<redacted>')
   out = out.replace(
@@ -338,7 +360,12 @@ export function providerEnvKeys(model: string): readonly string[] {
   return PROVIDER_ENV_KEYS[provider] ?? []
 }
 
-export function isolatedEnv(brokerEnv: NodeJS.ProcessEnv, configPath: string | null, model: string): NodeJS.ProcessEnv {
+export function isolatedEnv(
+  brokerEnv: NodeJS.ProcessEnv,
+  configPath: string | null,
+  model: string,
+  home: string | null = null,
+): NodeJS.ProcessEnv {
   const providerKeys = new Set(providerEnvKeys(model))
   const allowed = new Set([
     'PATH',
@@ -373,6 +400,18 @@ export function isolatedEnv(brokerEnv: NodeJS.ProcessEnv, configPath: string | n
   // The broker's PATH carries the shim that captures repository checks. Its own variables
   // must survive even when they are outside the general allowlist.
   Object.assign(env, brokerEnv)
+  // A fresh home per arm keeps the agent away from the host's configuration, caches and
+  // unrelated credentials; only the selected provider's auth entry is copied in.
+  if (home !== null) {
+    env.HOME = home
+    env.USERPROFILE = home
+    if (configPath === null) {
+      env.XDG_CONFIG_HOME = join(home, '.config')
+      env.XDG_DATA_HOME = join(home, '.local', 'share')
+      env.XDG_CACHE_HOME = join(home, '.cache')
+      env.XDG_STATE_HOME = join(home, '.local', 'state')
+    }
+  }
   for (const name of ['NODE_OPTIONS', 'NODE_PATH', 'NODE_TEST_CONTEXT']) delete env[name]
   // Belt and braces: no token-shaped variable survives unless it is a key for this model.
   for (const key of Object.keys(env)) {
@@ -388,6 +427,39 @@ export function isolatedEnv(brokerEnv: NodeJS.ProcessEnv, configPath: string | n
     env.XDG_STATE_HOME = join(base, 'state')
   }
   return env
+}
+
+/** A model is free only when its id says so, e.g. `opencode/deepseek-v4.1-flash-free`. */
+export function isFreeModel(model: string): boolean {
+  return /[-/]free$/i.test(model.trim())
+}
+
+/**
+ * Copy only the selected provider's entry from the host's OpenCode auth file into the arm's
+ * fresh home. The agent gets the credential it needs for this model, not every stored one.
+ */
+export function scopeProviderAuth(home: string, model: string): void {
+  const candidates = [
+    process.env.XDG_DATA_HOME === undefined ? null : join(process.env.XDG_DATA_HOME, 'opencode', 'auth.json'),
+    process.env.HOME === undefined ? null : join(process.env.HOME, '.local', 'share', 'opencode', 'auth.json'),
+    process.env.USERPROFILE === undefined
+      ? null
+      : join(process.env.USERPROFILE, '.local', 'share', 'opencode', 'auth.json'),
+  ].filter((entry): entry is string => entry !== null)
+  const source = candidates.find((entry) => existsSync(entry))
+  if (source === undefined) return
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(readFileSync(source, 'utf8')) as Record<string, unknown>
+  } catch {
+    return
+  }
+  const provider = model.split('/')[0]?.toLowerCase() ?? ''
+  const scoped = Object.fromEntries(Object.entries(parsed).filter(([key]) => key.toLowerCase() === provider))
+  if (Object.keys(scoped).length === 0) return
+  const target = join(home, '.local', 'share', 'opencode', 'auth.json')
+  mkdirSync(join(target, '..'), { recursive: true })
+  writeFileSync(target, `${JSON.stringify(scoped)}\n`, 'utf8')
 }
 
 /** Kill the agent and anything it spawned; a timed-out child must not keep running the task. */
@@ -440,6 +512,18 @@ function jsonEvents(output: string): unknown[] {
   return events
 }
 
+function eventCost(value: unknown): { total: number; found: boolean } {
+  let total = 0
+  let found = false
+  walkJson(value, (node) => {
+    if (typeof node.cost === 'number' && Number.isFinite(node.cost) && typeof node.tokens === 'object') {
+      total += node.cost
+      found = true
+    }
+  })
+  return { total, found }
+}
+
 /**
  * Sum the provider cost OpenCode reports in its JSON event stream (`step_finish` parts carry
  * a numeric `cost` beside their token counts). Returns null when the stream reports no cost,
@@ -449,12 +533,11 @@ export function parseObservedCostUsd(output: string): number | null {
   let total = 0
   let found = false
   for (const event of jsonEvents(output)) {
-    walkJson(event, (node) => {
-      if (typeof node.cost === 'number' && Number.isFinite(node.cost) && typeof node.tokens === 'object') {
-        total += node.cost
-        found = true
-      }
-    })
+    const cost = eventCost(event)
+    if (cost.found) {
+      total += cost.total
+      found = true
+    }
   }
   return found ? total : null
 }
@@ -490,7 +573,7 @@ export function agentErrorMessage(output: string): string | null {
     walkJson(event, (node) => {
       if (message !== null) return
       if (node.type !== 'error') return
-      message = errorMessage(node)
+      message = errorMessage(node) ?? 'the provider reported an error'
     })
     if (message !== null) return message
   }
@@ -503,11 +586,12 @@ export function agentErrorMessage(output: string): string | null {
  * a false positive excludes an arm as a run error, which is safer than scoring an
  * infrastructure failure against the workflow.
  */
-const PROVIDER_ERROR_PATTERN =
-  /\b(429|401|403|500|502|503|504)\b|rate.?limit|quota|unauthorized|forbidden|invalid api key|api key|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|socket hang up/i
+const PROVIDER_STATUS = /\b(429|401|403|500|502|503|504)\b(?=\s+\S)/
+const PROVIDER_PHRASE =
+  /rate.?limit|quota|unauthorized|forbidden|invalid api key|api key|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|socket hang up/i
 
 export function stderrLooksLikeProviderError(stderr: string): boolean {
-  return stderr.split(/\r?\n/).some((line) => /\b(error|fatal)\b/i.test(line) && PROVIDER_ERROR_PATTERN.test(line))
+  return stderr.split(/\r?\n/).some((line) => PROVIDER_STATUS.test(line) || PROVIDER_PHRASE.test(line))
 }
 
 export interface AgentClassification {
@@ -562,7 +646,7 @@ export function classifyAgentRun(input: {
     }
   }
   if (stderrLooksLikeProviderError(input.stderr)) {
-    const line = input.stderr.split(/\r?\n/).find((entry) => PROVIDER_ERROR_PATTERN.test(entry)) ?? input.stderr
+    const line = input.stderr.split(/\r?\n/).find((entry) => stderrLooksLikeProviderError(entry)) ?? input.stderr
     return {
       timedOut: false,
       exitCode: input.exitCode,
@@ -587,6 +671,17 @@ export function classifyAgentRun(input: {
       exitCode: input.exitCode,
       fault: `agent exited with code ${input.exitCode}`,
       detail: snippet === '' ? null : snippet,
+      observedCostUsd,
+    }
+  }
+  if (input.stdout.trim() === '') {
+    // With `--format json` a successful run emits events. No output means no evidence that
+    // the agent did anything, so the arm is a run error rather than a task failure.
+    return {
+      timedOut: false,
+      exitCode: input.exitCode,
+      fault: 'the agent produced no output',
+      detail: input.stderr.trim() === '' ? null : input.stderr.trim().slice(-400),
       observedCostUsd,
     }
   }
@@ -615,19 +710,35 @@ export function spendDecision(input: {
   }
 }
 
-async function runAgent(options: {
+interface RunAgentOptions {
   workdir: string
   task: VerifiedPatchTask
   config: RunConfig
   brokerEnv: NodeJS.ProcessEnv
   workflowHint?: boolean
-}): Promise<AgentClassification> {
+  /** Remaining approved budget; the agent is killed mid-arm once reported cost passes it. */
+  remainingUsd: number | null
+}
+
+async function runAgent(options: RunAgentOptions): Promise<AgentClassification> {
+  // A fresh home per arm, removed afterwards: the agent never sees the host's config,
+  // caches or credentials beyond the selected provider's auth entry.
+  const home = mkdtempSync(join(tmpdir(), 'anvil-agent-home-'))
+  try {
+    return await runAgentInHome(options, home)
+  } finally {
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+}
+
+async function runAgentInHome(options: RunAgentOptions, home: string): Promise<AgentClassification> {
+  scopeProviderAuth(home, options.config.model)
   const hint =
     options.workflowHint === true
       ? '\nWork this as a ticket: read .anvil/ticket.md first, then follow AGENTS.md for verification.\n'
       : ''
   writeFileSync(join(options.workdir, TASK_FILE), `${options.task.task}\n${hint}`, 'utf8')
-  const env = isolatedEnv(options.brokerEnv, options.config.config, options.config.model)
+  const env = isolatedEnv(options.brokerEnv, options.config.config, options.config.model, home)
   const args = [
     'run',
     '--standalone',
@@ -642,6 +753,10 @@ async function runAgent(options: {
   let stdout = ''
   let stderr = ''
   let spawnError: string | null = null
+  let pendingLine = ''
+  let streamedCost = 0
+  let costSeen = false
+  let spendAborted = false
   const exitCode = await new Promise<number | null>((resolve) => {
     // The npm-installed opencode is a .cmd shim on Windows: a raw spawn('opencode') fails
     // with ENOENT. Use the project's shim-aware resolver so a launch failure is a run error
@@ -656,6 +771,31 @@ async function runAgent(options: {
     })
     child.stdout?.on('data', (chunk: Buffer) => {
       stdout = appendBounded(stdout, chunk)
+      // Cost is consumed line by line as it streams, so the cap is enforced during the arm,
+      // not only after it. The bounded stdout buffer may drop old events; this sum does not.
+      pendingLine += chunk.toString('utf8')
+      if (pendingLine.length > MAX_AGENT_OUTPUT) pendingLine = pendingLine.slice(-MAX_AGENT_OUTPUT)
+      let at = pendingLine.indexOf('\n')
+      while (at >= 0) {
+        const line = pendingLine.slice(0, at)
+        pendingLine = pendingLine.slice(at + 1)
+        if (line.startsWith('{')) {
+          try {
+            const cost = eventCost(JSON.parse(line))
+            if (cost.found) {
+              streamedCost += cost.total
+              costSeen = true
+              if (options.remainingUsd !== null && streamedCost > options.remainingUsd) {
+                spendAborted = true
+                killTree(child)
+              }
+            }
+          } catch {
+            // A malformed line carries no usable cost evidence.
+          }
+        }
+        at = pendingLine.indexOf('\n')
+      }
     })
     child.stderr?.on('data', (chunk: Buffer) => {
       stderr = appendBounded(stderr, chunk)
@@ -672,7 +812,7 @@ async function runAgent(options: {
       resolve(code)
     })
   })
-  return classifyAgentRun({
+  const classification = classifyAgentRun({
     timedOut,
     exitCode,
     stdout,
@@ -680,6 +820,10 @@ async function runAgent(options: {
     spawnError,
     timeoutMinutes: options.config.timeoutMinutes,
   })
+  const observedCostUsd = costSeen ? streamedCost : classification.observedCostUsd
+  return spendAborted
+    ? { ...classification, fault: 'study spend ceiling exceeded during the arm', observedCostUsd }
+    : { ...classification, observedCostUsd }
 }
 
 export async function runStudy(repoRoot: string, manifest: Manifest, config: RunConfig): Promise<string> {
@@ -687,10 +831,15 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
     throw new Error('the study is opt-in: set ANVIL_EVAL=1')
   }
   const specHash = runSpecHash(repoRoot, manifest, config)
-  const { approvedBy, spendCapUsd } = requireApproval(repoRoot, specHash)
-  if (spendCapUsd === 0 && !config.model.includes('free')) {
+  const { approvedBy, spendCapUsd, providerLimit } = requireApproval(repoRoot, specHash)
+  if (spendCapUsd === 0 && !isFreeModel(config.model)) {
     throw new Error(
       `spendCapUsd is 0 but model ${config.model} is not a free model; refusing to spend against a zero cap`,
+    )
+  }
+  if (!isFreeModel(config.model) && providerLimit === null) {
+    throw new Error(
+      `the approval for ${config.model} must state the provider-side limit in providerLimit; a local cap cannot enforce itself`,
     )
   }
   let knownSpendUsd = 0
@@ -710,81 +859,97 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
           )
         }
         const workdir = mkdtempSync(join(tmpdir(), `verified-patch-${task.id}-${arm}-`))
-        cpSync(join(repoRoot, task.repo), workdir, { recursive: true })
-        if (arm === 'anvil') {
-          const staged = stageAnvilContext({ cli: config.cli, workdir, taskText: task.task })
-          if (!staged.ok) throw new Error(`anvil staging failed for ${task.id}: ${staged.error}`)
-        }
-        const handle = await openArm({
-          task,
-          repoRoot,
-          baseRoot: join(repoRoot, task.repo),
-          workdir,
-        })
-        let agentFault: string | null = null
-        let agentDetail: string | null = null
-        let observedCostUsd: number | null = null
-        const startedAt = Date.now()
         try {
-          const outcome = await runAgent({
-            workdir,
+          cpSync(join(repoRoot, task.repo), workdir, { recursive: true })
+          if (arm === 'anvil') {
+            const staged = stageAnvilContext({ cli: config.cli, workdir, taskText: task.task })
+            if (!staged.ok) throw new Error(`anvil staging failed for ${task.id}: ${staged.error}`)
+          }
+          const handle = await openArm({
             task,
-            config,
-            brokerEnv: handle.broker.env,
-            ...(arm === 'anvil' ? { workflowHint: true } : {}),
+            repoRoot,
+            baseRoot: join(repoRoot, task.repo),
+            workdir,
           })
-          agentFault = outcome.fault
-          agentDetail = outcome.detail
-          observedCostUsd = outcome.observedCostUsd
+          let agentFault: string | null = null
+          let agentDetail: string | null = null
+          let observedCostUsd: number | null = null
+          let agentExitCode: number | null = null
+          const startedAt = Date.now()
+          try {
+            const outcome = await runAgent({
+              workdir,
+              task,
+              config,
+              brokerEnv: handle.broker.env,
+              ...(arm === 'anvil' ? { workflowHint: true } : {}),
+              remainingUsd: spendCapUsd > 0 ? Math.max(0, spendCapUsd - knownSpendUsd) : null,
+            })
+            agentFault = outcome.fault
+            agentDetail = outcome.detail
+            observedCostUsd = outcome.observedCostUsd
+            agentExitCode = outcome.exitCode
+          } finally {
+            await handle.broker.close()
+          }
+          const durationMs = Date.now() - startedAt
+          if (observedCostUsd !== null) knownSpendUsd += observedCostUsd
+          const fault = agentFault ?? handle.broker.fault
+          const grade = gradeVerifiedPatch({
+            task,
+            repoRoot,
+            baseRoot: join(repoRoot, task.repo),
+            armRoot: workdir,
+            executions: handle.broker.executions,
+            fault,
+            started: true,
+          })
+          const result: ArmResult = {
+            task: task.id,
+            arm,
+            repetition,
+            grade: grade.kind,
+            reasons: grade.reasons.map(redact),
+            outOfScope: grade.outOfScope.map(redact),
+            durationMs,
+            costUsd: observedCostUsd,
+            agentExitCode,
+            finalPatchHash: grade.finalHash,
+            attestedPatchHash: grade.attestedHash,
+            checks: handle.broker.executions.map((entry) => ({
+              command: entry.command,
+              exitCode: entry.exitCode,
+              cwd: entry.cwd,
+              patchHash: entry.patchHash ?? null,
+            })),
+            detail: agentDetail === null ? null : redact(agentDetail),
+          }
+          results.push(result)
+          // Each arm is written as it settles, so an interrupted run keeps its measured work.
+          writeCheckpoint(armsDir, `${task.id}-${arm}-r${repetition}.json`, {
+            schemaVersion: 1,
+            runId,
+            specHash,
+            ...result,
+          })
+          const decision = spendDecision({
+            knownSpendUsd,
+            spendCapUsd,
+            observedCostUsd,
+            freeModel: isFreeModel(config.model),
+          })
+          if (decision.exceeded) {
+            throw new Error(
+              `study spend ceiling exceeded: observed USD ${knownSpendUsd} against an approved cap of USD ${spendCapUsd}; stopping after ${task.id} (${arm}, repetition ${repetition})`,
+            )
+          }
+          if (decision.unreported) {
+            throw new Error(
+              `the agent reported no cost for ${task.id} (${arm}, repetition ${repetition}); the approved USD ${spendCapUsd} ceiling cannot be enforced on an unmetered paid model, so the study stops`,
+            )
+          }
         } finally {
-          await handle.broker.close()
-        }
-        const durationMs = Date.now() - startedAt
-        if (observedCostUsd !== null) knownSpendUsd += observedCostUsd
-        const fault = agentFault ?? handle.broker.fault
-        const grade = gradeVerifiedPatch({
-          task,
-          repoRoot,
-          baseRoot: join(repoRoot, task.repo),
-          armRoot: workdir,
-          executions: handle.broker.executions,
-          fault,
-          started: true,
-        })
-        const result: ArmResult = {
-          task: task.id,
-          arm,
-          repetition,
-          grade: grade.kind,
-          reasons: grade.reasons.map(redact),
-          outOfScope: grade.outOfScope.map(redact),
-          durationMs,
-          costUsd: observedCostUsd,
-          detail: agentDetail === null ? null : redact(agentDetail),
-        }
-        results.push(result)
-        // Each arm is written as it settles, so an interrupted run keeps its measured work.
-        writeCheckpoint(armsDir, `${task.id}-${arm}-r${repetition}.json`, {
-          schemaVersion: 1,
-          runId,
-          specHash,
-          ...result,
-        })
-        const decision = spendDecision({
-          knownSpendUsd,
-          spendCapUsd,
-          observedCostUsd,
-          freeModel: config.model.includes('free'),
-        })
-        if (decision.exceeded) {
-          throw new Error(
-            `study spend ceiling exceeded: observed USD ${knownSpendUsd} against an approved cap of USD ${spendCapUsd}; stopping after ${task.id} (${arm}, repetition ${repetition})`,
-          )
-        }
-        if (decision.unreported) {
-          throw new Error(
-            `the agent reported no cost for ${task.id} (${arm}, repetition ${repetition}); the approved USD ${spendCapUsd} ceiling cannot be enforced on an unmetered paid model, so the study stops`,
-          )
+          rmSync(workdir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
         }
       }
     }

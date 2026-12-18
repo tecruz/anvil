@@ -59,13 +59,15 @@ test('the task-clustered bootstrap is deterministic and reports the paired diffe
   assert.ok(first.lower <= first.point && first.point <= first.upper)
 })
 
-test('the verdict requires a ten-point effect and an interval excluding zero', () => {
+test('the verdict requires a ten-point effect, a significant exact test and enough tasks', () => {
   const interval = { point: 0.2, lower: 0.01, upper: 0.4, usable: 10, tasks: 5 }
-  assert.equal(verdict(interval), 'supports-anvil')
-  assert.equal(verdict({ ...interval, point: -0.2, lower: -0.4, upper: -0.01 }), 'regression')
-  assert.equal(verdict({ ...interval, lower: -0.01 }), 'inconclusive')
-  assert.equal(verdict({ ...interval, point: 0.05 }), 'inconclusive')
-  assert.equal(verdict({ ...interval, usable: 4 }), 'inconclusive')
+  assert.equal(verdict(interval, 0.01), 'supports-anvil')
+  assert.equal(verdict({ ...interval, point: -0.2, lower: -0.4, upper: -0.01 }, 0.01), 'regression')
+  assert.equal(verdict({ ...interval, lower: -0.01 }, 0.01), 'inconclusive')
+  assert.equal(verdict({ ...interval, point: 0.05 }, 0.01), 'inconclusive')
+  assert.equal(verdict({ ...interval, usable: 4 }, 0.01), 'inconclusive')
+  assert.equal(verdict({ ...interval, tasks: 4 }, 0.01), 'inconclusive')
+  assert.equal(verdict(interval, 0.0625), 'inconclusive')
 })
 
 test('one usable pair is insufficient evidence whatever the point estimate', () => {
@@ -88,14 +90,23 @@ test('many repetitions of one task are still one independent task', () => {
   assert.equal(summary.verdict, 'inconclusive')
 })
 
-test('the same five wins spread over five tasks support Anvil', () => {
+test('five wins over five tasks are still inconclusive at p = 0.0625', () => {
   const results = ['a', 'b', 'c', 'd', 'e'].flatMap((task) => [
     record(task, 'plain', 0, 'task-failure'),
     record(task, 'anvil', 0, 'success'),
   ])
   const summary = summarize('model/x', results)
   assert.equal(summary.difference.tasks, 5)
-  assert.equal(summary.verdict, 'supports-anvil')
+  assert.equal(summary.mcnemarP, 0.0625)
+  assert.equal(summary.verdict, 'inconclusive')
+})
+
+test('six wins over six tasks clear the rule', () => {
+  const results = ['a', 'b', 'c', 'd', 'e', 'f'].flatMap((task) => [
+    record(task, 'plain', 0, 'task-failure'),
+    record(task, 'anvil', 0, 'success'),
+  ])
+  assert.equal(summarize('model/x', results).verdict, 'supports-anvil')
 })
 
 test('duplicate arm records are refused instead of silently overwriting', () => {

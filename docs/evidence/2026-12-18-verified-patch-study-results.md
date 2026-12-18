@@ -101,9 +101,11 @@ it shows the workflow can still leave verification undone.
   the retained run records are bound to the pre-format bytes.
 - All four scripts' offline controls pass after the pass: 34 tests, 0 failures; typecheck clean.
 - Post-review fixes (not part of the executed runs): the manifest now accepts every captured
-  command form, the latest attested check is used, out-of-scope changes fail grading, agent
-  output is captured and classified, approvals require an enforced spend cap that stops the
-  study on overspend or an unmetered paid arm, the agent environment is scoped to the chosen
-  model's provider key, check and hidden-test processes run without host credentials, the
-  approval hash binds fixture trees, hidden tests and reference fixes, verdicts require five
-  independent tasks, and the workspace fingerprint covers the whole tree during checks.
+  command form, the latest attested check is used and a later failure invalidates it,
+  out-of-scope changes fail grading, agent output is captured and classified, approvals require
+  an enforced spend cap with a provider-side limit for paid models, cost is summed as it
+  streams and can abort an arm, the agent runs in a fresh home with only its provider's auth
+  entry, check and hidden-test processes run against a frozen workspace snapshot without host
+  credentials, the approval hash binds fixture trees, hidden tests and reference fixes, verdicts
+  require five independent tasks and a McNemar p below 0.05, and every arm records its exit
+  code, final and attested patch hashes and check executions.
