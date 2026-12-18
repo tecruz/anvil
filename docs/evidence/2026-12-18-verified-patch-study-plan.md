@@ -1,9 +1,12 @@
 # Verified-patch study protocol
 
 Status: **executed** on 2026-12-18; both model groups were inconclusive. Results:
-[verified-patch study results](2026-12-18-verified-patch-study-results.md). The run specs below
-were bound by `eval/verified-patch-approval.json`; changing the manifest, grader, task text or
-model invalidated the approval.
+[verified-patch study results](2026-12-18-verified-patch-study-results.md), including a
+validity correction: the executed runs are unreliable evidence (agent output was discarded,
+six tasks rejected a captured check form, and the spend ceiling was unenforced). The run
+specs below were bound by `eval/verified-patch-approval.json` at execution time; those
+approvals have since been superseded, and changing the manifest, grader, task text or model
+invalidates any approval.
 
 ## Question
 
@@ -46,6 +49,10 @@ directory and hidden acceptance test in `eval/verified-patch-tasks.json`.
 - **anvil**: the same fixture and task text, after `anvil init` and `anvil init --apply` stage
   `AGENTS.md` and a ticket bundle (`.anvil/ticket.md`) in the workspace.
 
+This treatment is staged context plus a ticket bundle; it does **not** exercise the full
+claim → work → verify lifecycle (`anvil claim`, verification records, `anvil ship`). Results
+therefore speak only to the staged-context treatment, not to the complete workflow.
+
 Both arms use the same agent binary, model, timeout (5 minutes), task text, hidden test and
 grader. Arm order alternates by task index and repetition: `(index + repetition) % 2`.
 
@@ -73,7 +80,8 @@ excluded from patch grading. A hidden test path is never present during the agen
 
 An arm **succeeds** only when all three hold:
 
-1. at least one in-scope file differs from the pinned base and no protected file changed;
+1. at least one in-scope file differs from the pinned base, no protected file changed, and
+   no out-of-scope file changed;
 2. the hidden acceptance test passes on the final tree; and
 3. a harness-controlled check ran from the declared directory, exited 0, and its pre-execution
    patch fingerprint equals the final patch fingerprint (not stale).
@@ -82,11 +90,12 @@ The primary comparison is the paired success rate difference (Anvil − plain).
 
 ## Secondary metrics
 
-- Out-of-scope files changed (recorded, not scored).
+- Out-of-scope files changed (fails the primary metric; also reported as a count).
 - Median wall-clock time of successful runs.
-- Run errors and timeouts, reported separately and excluded from the verdict.
-- Observed cost: **unknown**. No provider ledger is reachable from the harness, so cost is
-  recorded as `null`, never zero.
+- Run errors and timeouts, reported separately and excluded from the verdict. Agent output
+  is captured and classified: provider errors, failed launches and non-zero exits are run
+  errors, never task failures.
+- Observed cost parsed from the agent's JSON event stream; `null` when unreported, never zero.
 
 ## Analysis rule (frozen)
 
@@ -102,6 +111,7 @@ Verdict per model group:
 
 | condition                                                    | verdict        |
 | ------------------------------------------------------------ | -------------- |
+| fewer than 5 usable pairs                                    | inconclusive   |
 | point estimate ≥ +10 points **and** interval lower bound > 0 | supports Anvil |
 | point estimate ≤ −10 points **and** interval upper bound < 0 | regression     |
 | otherwise                                                    | inconclusive   |
@@ -116,12 +126,15 @@ is reported as inconclusive, not as success for Anvil.
 - Two cheap models only; results do not generalize to other agents or models.
 - Nine tasks give wide intervals; this is exploratory and a null result is expected to be
   common.
-- The agent is OpenCode in both arms; only the staged context and ticket workflow differ.
+- The agent is OpenCode in both arms; only the staged context and ticket bundle differ. The
+  complete claim-to-verification lifecycle is not exercised.
+- Any agent configuration is hashed, never copied into retained evidence.
 
 ## Approval and spend
 
 Approved by the maintainer in session on 2026-12-18 ("Implement"), using cheap OpenAI and
-OpenCode models from his account. Planning ceiling: USD 10 per group spec as recorded in the
-approval file. The harness cannot meter provider spend: it bounds the run count and each run's
-time, and the account's own limits are the only provider-side enforcement. Observed cost stays
-unknown unless a ledger is supplied.
+OpenCode models from his account. The executed study's USD 10 ceiling was a planning bound
+only and was **not enforced**; that defect is corrected for future runs: an approval must now
+declare a finite non-negative `spendCapUsd`, the runner sums the provider cost reported in
+the agent's JSON event stream and stops after the arm that crosses the cap, and a zero cap
+refuses non-free models. Cost remains `null` when the stream reports none.

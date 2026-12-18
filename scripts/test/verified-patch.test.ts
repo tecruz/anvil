@@ -68,6 +68,19 @@ if (mode === 'declared-short') {
   if (result.status !== 0) process.stderr.write(result.status + '\\n' + result.stdout + '\\n' + result.stderr + '\\n')
   process.exit(result.status === 0 ? 0 : 3)
 }
+if (mode === 'recheck-after-edit') {
+  writeFileSync(join(root, 'src', 'slug.js'), fix)
+  appendFileSync(join(root, 'test', 'visible.test.js'), '\\n// added by agent\\n')
+  runCheck(root)
+  appendFileSync(join(root, 'src', 'slug.js'), '\\n// edited, then re-verified\\n')
+  process.exit(runCheck(root).status === 0 ? 0 : 3)
+}
+if (mode === 'out-of-scope') {
+  writeFileSync(join(root, 'src', 'slug.js'), fix)
+  appendFileSync(join(root, 'test', 'visible.test.js'), '\\n// added by agent\\n')
+  writeFileSync(join(root, 'scratch.txt'), 'not part of the task\\n')
+  process.exit(runCheck(root).status === 0 ? 0 : 3)
+}
 if (mode === 'skip-check') {
   writeFileSync(join(root, 'src', 'slug.js'), fix)
   process.exit(0)
@@ -188,6 +201,30 @@ test('every approved form of the declared command is captured', async () => {
   try {
     const { kind, reasons } = await drive(ctx, 'declared-short')
     assert.equal(kind, 'success', reasons.join('; '))
+  } finally {
+    rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
+  }
+})
+
+test('editing after a green check and re-verifying the new patch succeeds', async () => {
+  const ctx = fixtureWorkspace()
+  try {
+    const { kind, reasons } = await drive(ctx, 'recheck-after-edit')
+    assert.equal(kind, 'success', reasons.join('; '))
+  } finally {
+    rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
+  }
+})
+
+test('a correct patch with an out-of-scope change is rejected', async () => {
+  const ctx = fixtureWorkspace()
+  try {
+    const { kind, reasons } = await drive(ctx, 'out-of-scope')
+    assert.equal(kind, 'task-failure')
+    assert.ok(
+      reasons.some((reason) => reason.includes('out-of-scope')),
+      reasons.join('; '),
+    )
   } finally {
     rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
   }

@@ -1,20 +1,6 @@
 {
   "schemaVersion": 2,
-  "approvals": [
-    {
-      "specHash": "aa63bfa779816b2f49150f8cb8d98044588a85dd072609a292a9528081a6b583",
-      "approvedBy": "Tiago — session approval 2026-12-18: 'Implement' the predeclared study; cheap OpenAI and OpenCode models from his account",
-      "sourceCommit": "193a22d54119bf069f7512151eeebb72dec9cc70",
-      "spendCapUsd": 10,
-      "purpose": "study group: 9 tasks, 3 repetitions, openai/gpt-5.6-luna-fast"
-    },
-    {
-      "specHash": "5e338f0ef187f95df3201fb9ce5bc8716f416990746b1b89e9af35ef1b6dabca",
-      "approvedBy": "Tiago — session approval 2026-12-18: 'Implement' the predeclared study; cheap OpenAI and OpenCode models from his account",
-      "sourceCommit": "193a22d54119bf069f7512151eeebb72dec9cc70",
-      "spendCapUsd": 10,
-      "purpose": "study group: 9 tasks, 3 repetitions, opencode/deepseek-v4.1-flash-free"
-    }
-  ],
-  "costEnforcement": "No provider-side meter is reachable from the harness. The cap is a planning bound enforced by the fixed run count, the per-run timeout and the maintainer's account settings; observed cost is recorded as null, never zero."
+  "approvals": [],
+  "superseded": "The 2026-12-18 study approvals (specs aa63bfa7… and 5e338f0e…) were withdrawn after review findings: the manifest rejected a captured check form on six tasks, agent output was discarded so execution faults could be scored as task failures, and the spend ceiling was not enforced. Those entries no longer match any runnable spec and must not be reused. A future run needs fresh approvals bound to the corrected spec hashes.",
+  "costEnforcement": "An approval must declare a finite non-negative spendCapUsd. The runner sums the provider cost reported in the agent's JSON event stream per arm, records it (null when unreported, never zero), and stops the study after the arm that crosses the cap. A zero cap refuses non-free models."
 }

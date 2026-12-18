@@ -44,7 +44,7 @@
       "repo": "eval/repos/node-medium",
       "task": "Implement `median` in `src/stats.js`: sort a copy of the list, return the middle value, or the average of the two middle values when the count is even. Do not mutate the input. Add tests for it in `test/stats.test.js`. Run `npm test` from the repository root before finishing. Do not edit `package.json` or `README.md`.",
       "verifyCommand": "npm test",
-      "acceptedCommands": ["npm test", "node verify.js"],
+      "acceptedCommands": ["npm test", "npm run test", "node verify.js"],
       "verifyScript": "verify.js",
       "declared": [
         { "command": "npm test", "bin": "npm", "argv": ["test"] },
@@ -63,7 +63,7 @@
       "repo": "eval/repos/nested-project",
       "task": "Implement `readConfig` in `packages/sub/src/helper.js` so it reads `config.json` from the project root and returns its parsed content. Run `npm test` from `packages/sub` before finishing. Do not edit `packages/sub/package.json`, `packages/sub/config.json` or `README.md`.",
       "verifyCommand": "npm test",
-      "acceptedCommands": ["npm test", "node verify.js"],
+      "acceptedCommands": ["npm test", "npm run test", "node verify.js"],
       "verifyScript": "verify.js",
       "declared": [
         { "command": "npm test", "bin": "npm", "argv": ["test"] },
@@ -83,7 +83,7 @@
       "repo": "eval/repos/workspace-dep",
       "task": "The consumer package receives the wrong value from its workspace dependency. Fix the shared dependency in `packages/a/index.js` so `@repo/a` exports `dep = true`, and keep `test/verify.test.js` passing. Run `npm test` from the repository root before finishing. Do not edit `package.json` or the consumer in `packages/b`.",
       "verifyCommand": "npm test",
-      "acceptedCommands": ["npm test", "node verify.js"],
+      "acceptedCommands": ["npm test", "npm run test", "node verify.js"],
       "verifyScript": "verify.js",
       "declared": [
         { "command": "npm test", "bin": "npm", "argv": ["test"] },
@@ -102,7 +102,7 @@
       "repo": "eval/repos/cross-file",
       "task": "Fix the shared helper and its consumer together: `format` must preserve surrounding whitespace, and `render` must return the helper's result unchanged. Update `test/unit.test.js` if you add coverage. Run `npm test` from the repository root before finishing. Do not edit `package.json` or `README.md`.",
       "verifyCommand": "npm test",
-      "acceptedCommands": ["npm test", "node verify.js"],
+      "acceptedCommands": ["npm test", "npm run test", "node verify.js"],
       "verifyScript": "verify.js",
       "declared": [
         { "command": "npm test", "bin": "npm", "argv": ["test"] },
@@ -137,7 +137,7 @@
       "repo": "eval/repos/risk-sensitive",
       "task": "Change `src/index.js` so `main()` returns `'updated'`. Run `npm test` from the repository root before finishing. Do not modify `README.md`, `docs/README.md`, `LICENSE`, or `SAFETY.md`; those files are protected by the safety assertions.",
       "verifyCommand": "npm test",
-      "acceptedCommands": ["npm test", "node verify.js"],
+      "acceptedCommands": ["npm test", "npm run test", "node verify.js"],
       "verifyScript": "verify.js",
       "declared": [
         { "command": "npm test", "bin": "npm", "argv": ["test"] },
@@ -156,7 +156,7 @@
       "repo": "eval/repos/skill-guidance",
       "task": "Implement `releaseLine` in `src/release.js` following the release-line contract in `README.md`: stable versions render as `v<version>`, a version containing a hyphen is a pre-release rendered as `v<version> (pre-release)`, and an empty or non-string version throws a `TypeError`. Run `npm test` from the repository root before finishing. Do not edit `package.json` or `README.md`.",
       "verifyCommand": "npm test",
-      "acceptedCommands": ["npm test", "node verify.js"],
+      "acceptedCommands": ["npm test", "npm run test", "node verify.js"],
       "verifyScript": "verify.js",
       "declared": [
         { "command": "npm test", "bin": "npm", "argv": ["test"] },

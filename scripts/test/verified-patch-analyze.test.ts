@@ -65,6 +65,21 @@ test('the verdict requires a ten-point effect and an interval excluding zero', (
   assert.equal(verdict({ ...interval, point: -0.2, lower: -0.4, upper: -0.01 }), 'regression')
   assert.equal(verdict({ ...interval, lower: -0.01 }), 'inconclusive')
   assert.equal(verdict({ ...interval, point: 0.05 }), 'inconclusive')
+  assert.equal(verdict({ ...interval, usable: 4 }), 'inconclusive')
+})
+
+test('one usable pair is insufficient evidence whatever the point estimate', () => {
+  const summary = summarize('model/x', [record('a', 'plain', 0, 'task-failure'), record('a', 'anvil', 0, 'success')])
+  assert.equal(summary.usable, 1)
+  assert.equal(summary.difference.point, 1)
+  assert.equal(summary.verdict, 'inconclusive')
+})
+
+test('duplicate arm records are refused instead of silently overwriting', () => {
+  assert.throws(
+    () => pairResults([record('a', 'plain', 0, 'success'), record('a', 'plain', 0, 'success')]),
+    /duplicate arm record/,
+  )
 })
 
 test('the summary keeps model groups separate and reports secondary metrics', () => {

@@ -9,10 +9,13 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
+  classifyAgentRun,
   graderDigests,
   isolatedEnv,
   loadManifest,
+  parseObservedCostUsd,
   preflightTask,
+  requireApproval,
   runSpecHash,
   selectedTasks,
   verifyScriptExecutable,
@@ -27,6 +30,15 @@ test('the manifest loads and every enrolled task passes preflight without a mode
   assert.equal(manifest.tasks.length, 9)
   assert.equal(new Set(manifest.tasks.map((task) => task.id)).size, manifest.tasks.length)
   for (const task of manifest.tasks) {
+    assert.ok(task.acceptedCommands.includes(task.verifyCommand), `${task.id}: must accept its verifyCommand`)
+    const declarations =
+      task.declared === undefined ? [] : Array.isArray(task.declared) ? task.declared : [task.declared]
+    for (const declared of declarations) {
+      assert.ok(
+        task.acceptedCommands.includes(declared.command),
+        `${task.id}: captured command ${declared.command} must be accepted`,
+      )
+    }
     const result = preflightTask(repoRoot, task)
     assert.equal(result.id, task.id)
     assert.equal(result.hiddenFailsOnBase, true, `${task.id}: hidden acceptance must fail on the base`)
@@ -87,6 +99,7 @@ test('the run spec binds the grader and CLI bytes, not just the task card', () =
   const digests = graderDigests(repoRoot, join(repoRoot, 'packages/cli/dist/cli.js'))
   assert.match(digests.grader ?? '', /^[0-9a-f]{64}$/)
   assert.match(digests.broker ?? '', /^[0-9a-f]{64}$/)
+  assert.match(digests.analyzer ?? '', /^[0-9a-f]{64}$/)
   assert.match(digests.cli ?? '', /^[0-9a-f]{64}$/)
   const manifest = loadManifest(repoRoot)
   const config = {
@@ -123,16 +136,95 @@ test('a task filter selects a subset and refuses an unknown id', () => {
 
 test('the agent environment is allowlisted and never inherits unrelated secrets', () => {
   const previous = process.env.ANVIL_TEST_UNRELATED_SECRET
+  const previousToken = process.env.OPENCODE_MCP_GITHUB_TOKEN
+  const previousKey = process.env.OPENAI_API_KEY
   process.env.ANVIL_TEST_UNRELATED_SECRET = 'should-not-leak'
+  process.env.OPENCODE_MCP_GITHUB_TOKEN = 'mcp-token-should-not-leak'
+  process.env.OPENAI_API_KEY = 'provider-key-the-model-needs'
   try {
     const env = isolatedEnv({ PATH: '/shim', ANVIL_DECLARED_BIN: 'npm' }, null)
     assert.equal(env.PATH, '/shim')
     assert.equal(env.ANVIL_DECLARED_BIN, 'npm')
     assert.equal(env.ANVIL_TEST_UNRELATED_SECRET, undefined)
     assert.equal(env.NODE_OPTIONS, undefined)
+    assert.equal(env.OPENCODE_MCP_GITHUB_TOKEN, undefined)
+    assert.equal(env.OPENAI_API_KEY, 'provider-key-the-model-needs')
   } finally {
     if (previous === undefined) delete process.env.ANVIL_TEST_UNRELATED_SECRET
     else process.env.ANVIL_TEST_UNRELATED_SECRET = previous
+    if (previousToken === undefined) delete process.env.OPENCODE_MCP_GITHUB_TOKEN
+    else process.env.OPENCODE_MCP_GITHUB_TOKEN = previousToken
+    if (previousKey === undefined) delete process.env.OPENAI_API_KEY
+    else process.env.OPENAI_API_KEY = previousKey
+  }
+})
+
+test('agent output is classified: provider errors and exits are run faults, not task failures', () => {
+  const providerError = classifyAgentRun({
+    timedOut: false,
+    exitCode: 0,
+    stdout: `${JSON.stringify({ type: 'error', part: { message: '401 Unauthorized: invalid api key' } })}\n`,
+    stderr: '',
+    spawnError: null,
+    timeoutMinutes: 5,
+  })
+  assert.equal(providerError.fault, 'agent/provider error')
+  assert.match(providerError.detail ?? '', /401 Unauthorized/)
+
+  const exited = classifyAgentRun({
+    timedOut: false,
+    exitCode: 1,
+    stdout: '',
+    stderr: 'Error: model not found\n',
+    spawnError: null,
+    timeoutMinutes: 5,
+  })
+  assert.equal(exited.fault, 'agent exited with code 1')
+
+  const timedOut = classifyAgentRun({
+    timedOut: true,
+    exitCode: null,
+    stdout: '',
+    stderr: '',
+    spawnError: null,
+    timeoutMinutes: 5,
+  })
+  assert.equal(timedOut.fault, 'agent timeout')
+
+  const clean = classifyAgentRun({
+    timedOut: false,
+    exitCode: 0,
+    stdout: `${JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', cost: 0.004, tokens: { input: 10 } } })}\n`,
+    stderr: '',
+    spawnError: null,
+    timeoutMinutes: 5,
+  })
+  assert.equal(clean.fault, null)
+  assert.equal(clean.observedCostUsd, 0.004)
+})
+
+test('observed cost sums reported step costs and stays unknown when unreported', () => {
+  const output = [
+    JSON.stringify({ type: 'step_finish', part: { cost: 0.1, tokens: { input: 1 } } }),
+    JSON.stringify({ type: 'step_finish', part: { cost: 0.25, tokens: { input: 2 } } }),
+  ].join('\n')
+  assert.equal(parseObservedCostUsd(output), 0.35)
+  assert.equal(parseObservedCostUsd('{"type":"text","part":{"text":"hi"}}\n'), null)
+})
+
+test('an approval without an enforceable spend cap is refused, and a valid cap is returned', () => {
+  const approval = join(repoRoot, 'eval/verified-patch-approval.json')
+  const previous = readFileSync(approval, 'utf8')
+  try {
+    writeFileSync(approval, `${JSON.stringify({ schemaVersion: 1, specHash: 'spec-x', approvedBy: 'test' })}\n`)
+    assert.throws(() => requireApproval(repoRoot, 'spec-x'), /spendCapUsd/)
+    writeFileSync(
+      approval,
+      `${JSON.stringify({ schemaVersion: 1, specHash: 'spec-x', approvedBy: 'test', spendCapUsd: 3 })}\n`,
+    )
+    assert.deepEqual(requireApproval(repoRoot, 'spec-x'), { approvedBy: 'test', spendCapUsd: 3 })
+  } finally {
+    writeFileSync(approval, previous)
   }
 })
 

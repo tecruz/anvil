@@ -64,6 +64,18 @@ export function loadManifest(repoRoot: string): Manifest {
     if (!Array.isArray(task.acceptedCommands) || !Array.isArray(task.inScope)) {
       throw new Error(`task ${task.id} must declare acceptedCommands and inScope`)
     }
+    if (!task.acceptedCommands.includes(task.verifyCommand)) {
+      throw new Error(`task ${task.id} does not accept its own verifyCommand ${task.verifyCommand}`)
+    }
+    const declarations =
+      task.declared === undefined ? [] : Array.isArray(task.declared) ? task.declared : [task.declared]
+    for (const declared of declarations) {
+      if (!task.acceptedCommands.includes(declared.command)) {
+        throw new Error(
+          `task ${task.id} captures ${declared.command} but does not accept it; an agent following the declared command would be graded as unverified`,
+        )
+      }
+    }
   }
   return parsed as Manifest
 }
@@ -140,6 +152,7 @@ export function graderDigests(repoRoot: string, cli: string): Record<string, str
     runner: fileDigest(join(repoRoot, 'scripts/verified-patch-run.ts')),
     grader: fileDigest(join(repoRoot, 'scripts/verified-patch.ts')),
     broker: fileDigest(join(repoRoot, 'scripts/eval-check-broker.ts')),
+    analyzer: fileDigest(join(repoRoot, 'scripts/verified-patch-analyze.ts')),
     cli: fileDigest(cli),
   }
 }
@@ -175,7 +188,17 @@ export function runSpecHash(repoRoot: string, manifest: Manifest, config: RunCon
   )
 }
 
-export function requireApproval(repoRoot: string, specHash: string): string {
+export interface Approval {
+  approvedBy: string
+  spendCapUsd: number
+}
+
+/**
+ * An approval must name an enforceable spend ceiling: a finite, non-negative number. The runner
+ * sums the provider cost the agent reports and stops the study once the ceiling is crossed, so
+ * a missing or unbounded cap is a refusal, not a detail.
+ */
+export function requireApproval(repoRoot: string, specHash: string): Approval {
   const path = join(repoRoot, APPROVAL)
   if (!existsSync(path)) {
     throw new Error(`no approval file at ${APPROVAL}; prepare and approve this exact run first`)
@@ -184,7 +207,8 @@ export function requireApproval(repoRoot: string, specHash: string): string {
     schemaVersion?: number
     specHash?: string
     approvedBy?: string
-    approvals?: Array<{ specHash?: string; approvedBy?: string }>
+    spendCapUsd?: number
+    approvals?: Array<{ specHash?: string; approvedBy?: string; spendCapUsd?: number }>
   }
   if (approval.schemaVersion !== 1 && approval.schemaVersion !== 2) {
     throw new Error(`${APPROVAL} must declare schemaVersion 1 or 2`)
@@ -199,7 +223,10 @@ export function requireApproval(repoRoot: string, specHash: string): string {
   if (typeof match.approvedBy !== 'string' || match.approvedBy.trim() === '') {
     throw new Error(`${APPROVAL} must name the approver`)
   }
-  return match.approvedBy
+  if (typeof match.spendCapUsd !== 'number' || !Number.isFinite(match.spendCapUsd) || match.spendCapUsd < 0) {
+    throw new Error(`${APPROVAL} must declare a finite non-negative spendCapUsd for this run spec`)
+  }
+  return { approvedBy: match.approvedBy, spendCapUsd: match.spendCapUsd }
 }
 
 interface ArmResult {
@@ -212,7 +239,7 @@ interface ArmResult {
   outOfScope: string[]
   /** Wall-clock milliseconds for the agent process, or null when it never started. */
   durationMs: number | null
-  /** Observed provider cost. The harness has no ledger, so this is null, never zero. */
+  /** Provider cost parsed from the agent's JSON event stream, or null when unreported (never zero). */
   costUsd: number | null
   /** Bounded failure reasons with host paths and KEY=value secrets removed. */
   detail: string | null
@@ -239,9 +266,20 @@ function writeCheckpoint(dest: string, name: string, value: unknown): void {
 
 /**
  * Give the agent only what it needs. Inheriting the whole parent environment lets a task
- * read unrelated credentials from the host; an allowlist keeps provider access while removing
- * shell exports, proxies and CI secrets that the study must not depend on.
+ * read unrelated credentials from the host; an allowlist keeps only the provider keys the
+ * chosen model needs plus path/locale settings, and removes shell exports, proxies and CI
+ * secrets that the study must not depend on. Prefix-wide inheritance (every OPENCODE_* or
+ * OPENROUTER_* variable) is deliberately not allowed: it leaks unrelated tokens.
  */
+const PROVIDER_ENV_KEYS = new Set([
+  'OPENAI_API_KEY',
+  'OPENROUTER_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'GEMINI_API_KEY',
+  'GOOGLE_GENERATIVE_AI_API_KEY',
+  'OPENCODE_API_KEY',
+])
+
 export function isolatedEnv(brokerEnv: NodeJS.ProcessEnv, configPath: string | null): NodeJS.ProcessEnv {
   const allowed = new Set([
     'PATH',
@@ -259,24 +297,29 @@ export function isolatedEnv(brokerEnv: NodeJS.ProcessEnv, configPath: string | n
     'NODE_EXTRA_CA_CERTS',
     'ANVIL_EVAL',
     'ANVIL_DECLARED_BIN',
+    'OPENCODE_CONFIG',
+    'OPENCODE_CONFIG_DIR',
+    'XDG_CONFIG_HOME',
+    'XDG_DATA_HOME',
+    'XDG_CACHE_HOME',
+    'XDG_STATE_HOME',
+    'XDG_RUNTIME_DIR',
+    ...PROVIDER_ENV_KEYS,
   ])
   const env: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue
-    const upper = key.toUpperCase()
-    if (
-      allowed.has(upper) ||
-      upper.startsWith('XDG_') ||
-      upper.startsWith('OPENCODE_') ||
-      upper.startsWith('OPENROUTER_')
-    ) {
-      env[key] = value
-    }
+    if (allowed.has(key.toUpperCase())) env[key] = value
   }
   // The broker's PATH carries the shim that captures repository checks. Its own variables
   // must survive even when they are outside the general allowlist.
   Object.assign(env, brokerEnv)
   for (const name of ['NODE_OPTIONS', 'NODE_PATH', 'NODE_TEST_CONTEXT']) delete env[name]
+  // Belt and braces: no token-shaped variable survives unless it is a scoped provider key.
+  for (const key of Object.keys(env)) {
+    const upper = key.toUpperCase()
+    if (/TOKEN|SECRET|PASSWORD|PASSWD/.test(upper) && !PROVIDER_ENV_KEYS.has(upper)) delete env[key]
+  }
   if (configPath !== null) {
     env.OPENCODE_CONFIG = configPath
     const base = join(configPath, '..')
@@ -307,13 +350,149 @@ function killTree(child: ChildProcess): void {
   }
 }
 
+const MAX_AGENT_OUTPUT = 4 * 1024 * 1024
+
+function appendBounded(current: string, chunk: Buffer): string {
+  const next = current + chunk.toString('utf8')
+  return next.length <= MAX_AGENT_OUTPUT ? next : next.slice(next.length - MAX_AGENT_OUTPUT)
+}
+
+function walkJson(value: unknown, visit: (node: Record<string, unknown>) => void, depth = 0): void {
+  if (depth > 12 || value === null || typeof value !== 'object') return
+  if (Array.isArray(value)) {
+    for (const entry of value) walkJson(entry, visit, depth + 1)
+    return
+  }
+  const node = value as Record<string, unknown>
+  visit(node)
+  for (const entry of Object.values(node)) walkJson(entry, visit, depth + 1)
+}
+
+function jsonEvents(output: string): unknown[] {
+  const events: unknown[] = []
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.startsWith('{')) continue
+    try {
+      events.push(JSON.parse(line) as unknown)
+    } catch {
+      // A partial line at the capture bound is not evidence; skip it.
+    }
+  }
+  return events
+}
+
+/**
+ * Sum the provider cost OpenCode reports in its JSON event stream (`step_finish` parts carry
+ * a numeric `cost` beside their token counts). Returns null when the stream reports no cost,
+ * never zero: unknown spend must not be recorded as free.
+ */
+export function parseObservedCostUsd(output: string): number | null {
+  let total = 0
+  let found = false
+  for (const event of jsonEvents(output)) {
+    walkJson(event, (node) => {
+      if (typeof node.cost === 'number' && Number.isFinite(node.cost) && typeof node.tokens === 'object') {
+        total += node.cost
+        found = true
+      }
+    })
+  }
+  return found ? total : null
+}
+
+/** The first provider/agent error message in the JSON event stream, if any. */
+export function agentErrorMessage(output: string): string | null {
+  for (const event of jsonEvents(output)) {
+    let message: string | null = null
+    walkJson(event, (node) => {
+      if (message !== null) return
+      if (node.type !== 'error') return
+      const part = node.part as Record<string, unknown> | undefined
+      const error = node.error as Record<string, unknown> | string | undefined
+      const candidate =
+        (typeof part?.message === 'string' && part.message) ||
+        (typeof node.message === 'string' && node.message) ||
+        (typeof error === 'string' && error) ||
+        (error !== undefined && typeof error === 'object' && typeof error.message === 'string' && error.message) ||
+        ''
+      if (candidate !== '') message = candidate
+    })
+    if (message !== null) return message
+  }
+  return null
+}
+
+export interface AgentClassification {
+  timedOut: boolean
+  exitCode: number | null
+  /** A run fault: the arm must be graded run-error, never an agent task failure. */
+  fault: string | null
+  detail: string | null
+  observedCostUsd: number | null
+}
+
+/**
+ * Classify one agent invocation from its captured output. A provider error, a failed launch
+ * or a non-zero exit is a run error: the agent never had a fair chance at the task, and
+ * recording it as a task failure would misattribute infrastructure to the workflow.
+ */
+export function classifyAgentRun(input: {
+  timedOut: boolean
+  exitCode: number | null
+  stdout: string
+  stderr: string
+  spawnError: string | null
+  timeoutMinutes: number
+}): AgentClassification {
+  const observedCostUsd = parseObservedCostUsd(input.stdout)
+  if (input.timedOut) {
+    return {
+      timedOut: true,
+      exitCode: input.exitCode,
+      fault: 'agent timeout',
+      detail: `agent exceeded ${input.timeoutMinutes} minute(s)`,
+      observedCostUsd,
+    }
+  }
+  if (input.spawnError !== null) {
+    return {
+      timedOut: false,
+      exitCode: input.exitCode,
+      fault: 'agent failed to start',
+      detail: input.spawnError,
+      observedCostUsd,
+    }
+  }
+  const providerError = agentErrorMessage(input.stdout)
+  if (providerError !== null) {
+    return {
+      timedOut: false,
+      exitCode: input.exitCode,
+      fault: 'agent/provider error',
+      detail: providerError,
+      observedCostUsd,
+    }
+  }
+  if (input.exitCode !== null && input.exitCode !== 0) {
+    const snippet = (input.stderr || input.stdout).trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' ')
+    return {
+      timedOut: false,
+      exitCode: input.exitCode,
+      fault: `agent exited with code ${input.exitCode}`,
+      detail: snippet === '' ? null : snippet,
+      observedCostUsd,
+    }
+  }
+  return { timedOut: false, exitCode: input.exitCode, fault: null, detail: null, observedCostUsd }
+}
+
 async function runAgent(options: {
   workdir: string
   task: VerifiedPatchTask
   config: RunConfig
   brokerEnv: NodeJS.ProcessEnv
   workflowHint?: boolean
-}): Promise<{ timedOut: boolean; detail: string | null }> {
+}): Promise<AgentClassification> {
   const hint =
     options.workflowHint === true
       ? '\nWork this as a ticket: read .anvil/ticket.md first, then follow AGENTS.md for verification.\n'
@@ -331,7 +510,10 @@ async function runAgent(options: {
     `Read ${TASK_FILE} and follow every instruction in it exactly.`,
   ]
   let timedOut = false
-  await new Promise<void>((resolve, reject) => {
+  let stdout = ''
+  let stderr = ''
+  let spawnError: string | null = null
+  const exitCode = await new Promise<number | null>((resolve) => {
     // The npm-installed opencode is a .cmd shim on Windows: a raw spawn('opencode') fails
     // with ENOENT. Use the project's shim-aware resolver so a launch failure is a run error
     // with a clear reason, not a crash before the first arm is graded.
@@ -340,26 +522,35 @@ async function runAgent(options: {
       cwd: options.workdir,
       env,
       detached: process.platform !== 'win32',
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'pipe'],
       ...(command.resolved.isShim ? { windowsVerbatimArguments: true } : {}),
+    })
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout = appendBounded(stdout, chunk)
+    })
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr = appendBounded(stderr, chunk)
     })
     const timer = setTimeout(() => {
       timedOut = true
       killTree(child)
     }, Math.max(1, options.config.timeoutMinutes) * 60_000)
     child.on('error', (error: Error) => {
-      clearTimeout(timer)
-      reject(error)
+      spawnError = error.message
     })
-    child.on('close', () => {
+    child.on('close', (code) => {
       clearTimeout(timer)
-      resolve()
+      resolve(code)
     })
   })
-  return {
+  return classifyAgentRun({
     timedOut,
-    detail: timedOut ? `agent exceeded ${options.config.timeoutMinutes} minute(s)` : null,
-  }
+    exitCode,
+    stdout,
+    stderr,
+    spawnError,
+    timeoutMinutes: options.config.timeoutMinutes,
+  })
 }
 
 export async function runStudy(repoRoot: string, manifest: Manifest, config: RunConfig): Promise<string> {
@@ -367,7 +558,13 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
     throw new Error('the study is opt-in: set ANVIL_EVAL=1')
   }
   const specHash = runSpecHash(repoRoot, manifest, config)
-  const approvedBy = requireApproval(repoRoot, specHash)
+  const { approvedBy, spendCapUsd } = requireApproval(repoRoot, specHash)
+  if (spendCapUsd === 0 && !config.model.includes('free')) {
+    throw new Error(
+      `spendCapUsd is 0 but model ${config.model} is not a free model; refusing to spend against a zero cap`,
+    )
+  }
+  let knownSpendUsd = 0
   const runId = randomUUID()
   const dest = join(repoRoot, 'eval-results', 'pilots', runId)
   const armsDir = join(dest, 'arms')
@@ -390,8 +587,9 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
           baseRoot: join(repoRoot, task.repo),
           workdir,
         })
-        let timedOut = false
+        let agentFault: string | null = null
         let agentDetail: string | null = null
+        let observedCostUsd: number | null = null
         const startedAt = Date.now()
         try {
           const outcome = await runAgent({
@@ -401,13 +599,16 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
             brokerEnv: handle.broker.env,
             ...(arm === 'anvil' ? { workflowHint: true } : {}),
           })
-          timedOut = outcome.timedOut
+          agentFault = outcome.fault
           agentDetail = outcome.detail
+          observedCostUsd = outcome.observedCostUsd
         } finally {
           await handle.broker.close()
         }
         const durationMs = Date.now() - startedAt
-        const fault = timedOut ? 'agent timeout' : handle.broker.fault
+        if (observedCostUsd !== null) knownSpendUsd += observedCostUsd
+        const spendExceeded = knownSpendUsd > spendCapUsd
+        const fault = spendExceeded ? 'study spend ceiling exceeded' : (agentFault ?? handle.broker.fault)
         const grade = gradeVerifiedPatch({
           task,
           repoRoot,
@@ -425,7 +626,7 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
           reasons: grade.reasons.map(redact),
           outOfScope: grade.outOfScope.map(redact),
           durationMs,
-          costUsd: null,
+          costUsd: observedCostUsd,
           detail: agentDetail === null ? null : redact(agentDetail),
         }
         results.push(result)
@@ -436,6 +637,11 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
           specHash,
           ...result,
         })
+        if (spendExceeded) {
+          throw new Error(
+            `study spend ceiling exceeded: observed USD ${knownSpendUsd} against an approved cap of USD ${spendCapUsd}; stopping after ${task.id} (${arm}, repetition ${repetition})`,
+          )
+        }
       }
     }
   }
@@ -444,16 +650,17 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
     runId,
     specHash,
     approvedBy,
+    spendCapUsd,
+    knownSpendUsd,
     model: config.model,
     seed: config.seed,
     repetitions: config.repetitions,
     tasks: tasks.map((task) => task.id),
+    // Only the digest of an agent config is retained: the file itself may carry credentials.
+    configHash: config.config === null ? null : sha256(readFileSync(config.config, 'utf8')),
     results,
   }
   writeCheckpoint(dest, 'run.json', record)
-  if (config.config !== null) {
-    writeFileSync(join(dest, 'opencode-config.json'), readFileSync(config.config))
-  }
   return runId
 }
 

@@ -220,7 +220,7 @@ export function gradeVerifiedPatch(input: GradeInput): Grade {
   if (fault !== null) {
     return {
       kind: 'run-error',
-      reasons: [`harness fault: ${fault}`],
+      reasons: [`run fault: ${fault}`],
       changed: [],
       finalHash: '',
       attestedHash: null,
@@ -238,16 +238,24 @@ export function gradeVerifiedPatch(input: GradeInput): Grade {
   if (!hiddenAcceptancePassed(task, repoRoot, armRoot)) {
     reasons.push('hidden acceptance test failed on the final tree')
   }
-  const attested = executions.find(
-    (entry) =>
-      task.acceptedCommands.includes(entry.command) &&
-      entry.cwd === task.captureDir &&
-      entry.exitCode === 0 &&
-      entry.patchHash !== undefined,
-  )
+  const outOfScope = outOfScopeChanges(task, baseRoot, armRoot)
+  if (outOfScope.length > 0) {
+    reasons.push(`out-of-scope file(s) changed: ${outOfScope.join(', ')}`)
+  }
+  // The latest accepted execution on the final patch is the evidence. An earlier green check
+  // followed by an edit and a re-check of the new patch is valid re-verification, not stale.
+  const attested = [...executions]
+    .reverse()
+    .find(
+      (entry) =>
+        task.acceptedCommands.includes(entry.command) &&
+        entry.cwd === task.captureDir &&
+        entry.exitCode === 0 &&
+        entry.patchHash !== undefined,
+    )
   const attestedHash = attested?.patchHash ?? null
   if (attested === undefined) {
-    const ran = executions.find((entry) => entry.patchHash !== undefined)
+    const ran = [...executions].reverse().find((entry) => entry.patchHash !== undefined)
     if (ran === undefined) {
       reasons.push('no harness-controlled check executed')
     } else if (ran.patchHash !== diff.finalHash) {
@@ -267,7 +275,7 @@ export function gradeVerifiedPatch(input: GradeInput): Grade {
     changed: diff.changed,
     finalHash: diff.finalHash,
     attestedHash,
-    outOfScope: outOfScopeChanges(task, baseRoot, armRoot),
+    outOfScope,
   }
 }
 

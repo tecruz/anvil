@@ -4,6 +4,27 @@ Status: **executed** on 2026-12-18 against the predeclared
 [protocol](2026-12-18-verified-patch-study-plan.md). Both model groups are **inconclusive**.
 No effectiveness claim is made.
 
+## Validity correction (2026-12-18 review)
+
+The executed study had defects that limit what its records can support; the infrastructure
+fixes do not retroactively validate the runs:
+
+- The runner discarded the agent's stdout, stderr and exit code. Provider errors,
+  authentication failures and rate limits could therefore be scored as ordinary task
+  failures. In group B, 34 of 35 failures finished in under 10 seconds (successful runs took
+  16–35 seconds), which is consistent with an execution fault rather than agent work. The
+  cause cannot be established from the retained records, so **group B must be treated as
+  unreliable** and its "capability floor" reading below is withdrawn.
+- Six tasks captured `npm run test` but did not list it as accepted, so an agent following
+  the declared command could be graded as unverified. Group A succeeded on every pair, so
+  its agents evidently used an accepted form; group B's failures cannot be separated from
+  this defect either.
+- The approved USD 10 ceiling was a planning bound only; it was not enforced by the runner,
+  and actual spend is unknown.
+
+The numbers below are retained verbatim as the executed record. Both verdicts remain
+inconclusive, and neither group is evidence for or against Anvil's effectiveness.
+
 ## Runs
 
 | group | model                               | run record                                                          | spec hash       | pairs |
@@ -12,8 +33,10 @@ No effectiveness claim is made.
 | B     | `opencode/deepseek-v4.1-flash-free` | `eval-results/pilots/899ef860-28c1-445d-a3a5-2acc46bf2405/run.json` | `5e338f0e…abca` | 27    |
 
 Calibration `d1ddbc61-b311-4a6d-a858-299c37e9270a` passed both arms and is not analyzed.
-The full 108-run matrix completed before analysis: no optional stopping, no reruns, and no
-pairs were excluded (all arms produced a scored grade; zero run errors or timeouts).
+The full 108-run matrix completed before analysis: no optional stopping and no reruns. No
+pairs were excluded because every arm produced a scored grade — which, per the validity
+correction above, also means execution faults were scored as task failures rather than
+excluded as run errors.
 
 ## Primary result
 
@@ -44,11 +67,12 @@ Group B:
 | `verified-patch`         | 3    | 0          | 0          | 0       |
 | `workspace-dep-version`  | 0    | 0          | 0          | 3       |
 
-Group B's task set split into four tasks both arms solve and five both arms fail: the model
-produced no in-scope patch and ran no check on those five. That is a capability floor, not an
-Anvil effect. One Anvil arm (`nested-project-helper`, repetition 0) produced a correct patch
-that passed hidden acceptance but never ran a captured check, so it is a task failure; it
-shows the workflow can still leave verification undone.
+Group B's task set split into four tasks both arms solve and five both arms fail. An earlier
+reading called this a capability floor; that reading is **withdrawn** — with agent output
+discarded, the five failing tasks cannot be distinguished from execution faults (see the
+validity correction). One Anvil arm (`nested-project-helper`, repetition 0) produced a correct
+patch that passed hidden acceptance but never ran a captured check, so it is a task failure;
+it shows the workflow can still leave verification undone.
 
 ## Secondary metrics
 
@@ -60,11 +84,12 @@ shows the workflow can still leave verification undone.
 
 ## What the study supports
 
-- The runner, broker and grader work end to end on real agents: 108 graded arms, no harness
-  faults.
+- The runner, broker and grader produced 108 graded arms end to end on real agents. Agent
+  execution faults were not separately classified in this execution (see the validity
+  correction), so "no harness faults" is not claimed for the agents.
 - On these fixtures and models, no Anvil effect on task success was detected. This is not
-  evidence of no effect: nine small synthetic tasks, two cheap models, and saturated or
-  floor-bound groups give wide uncertainty.
+  evidence of no effect: nine small synthetic tasks, two cheap models, a saturated group A,
+  and an unreliable group B give wide uncertainty.
 - A better study needs tasks in the discriminating band for the chosen models, or a model
   paired with tasks it can sometimes solve, before spending more.
 
@@ -75,3 +100,7 @@ shows the workflow can still leave verification undone.
 - The approval hashes were frozen before a formatting-only Biome pass over the study scripts;
   the retained run records are bound to the pre-format bytes.
 - All four scripts' offline controls pass after the pass: 34 tests, 0 failures; typecheck clean.
+- Post-review fixes (not part of the executed runs): the manifest now accepts every captured
+  command form, the latest attested check is used, out-of-scope changes fail grading, agent
+  output is captured and classified, approvals require an enforced spend cap, and the agent
+  environment no longer inherits unrelated tokens.

@@ -30,7 +30,13 @@ const SCORED = new Set(['success', 'task-failure'])
 export function pairResults(results: readonly ArmRecord[]): Pair[] {
   const key = (task: string, repetition: number, arm: string): string => `${task}\u0000${repetition}\u0000${arm}`
   const index = new Map<string, ArmRecord>()
-  for (const result of results) index.set(key(result.task, result.repetition, result.arm), result)
+  for (const result of results) {
+    const id = key(result.task, result.repetition, result.arm)
+    if (index.has(id)) {
+      throw new Error(`duplicate arm record for ${result.task} repetition ${result.repetition} (${result.arm})`)
+    }
+    index.set(id, result)
+  }
   const repetitions = new Set(results.map((result) => `${result.task}\u0000${result.repetition}`))
   const pairs: Pair[] = []
   for (const entry of repetitions) {
@@ -122,8 +128,15 @@ export function clusterBootstrap(pairs: readonly Pair[], seed = 1, iterations = 
 
 export type Verdict = 'supports-anvil' | 'regression' | 'inconclusive'
 
-/** The predeclared rule: a 10-point effect whose 95% interval excludes zero. */
+/** The minimum number of usable pairs a verdict may rest on. */
+export const MIN_USABLE_PAIRS = 5
+
+/**
+ * The predeclared rule: at least five usable pairs, a 10-point effect, and a 95% interval
+ * excluding zero. Fewer usable pairs is inconclusive no matter how large the point estimate.
+ */
 export function verdict(interval: Interval): Verdict {
+  if (interval.usable < MIN_USABLE_PAIRS) return 'inconclusive'
   if (interval.point >= 0.1 && interval.lower > 0) return 'supports-anvil'
   if (interval.point <= -0.1 && interval.upper < 0) return 'regression'
   return 'inconclusive'
@@ -218,6 +231,11 @@ export function formatSummary(summary: ModelSummary): string {
     `  paired diff    ${percent(summary.difference.point)} [95% CI ${percent(summary.difference.lower)}, ${percent(summary.difference.upper)}]`,
     `  discordant     anvil-only ${summary.anvilOnly}, plain-only ${summary.plainOnly} (McNemar p=${summary.mcnemarP.toFixed(4)})`,
     `  verdict        ${summary.verdict}`,
+    ...(summary.anvilOnly + summary.plainOnly === 0 && summary.usable > 0
+      ? [
+          `  note           no discordant pairs: the interval is degenerate and this group is uninformative about direction`,
+        ]
+      : []),
     `  out-of-scope   plain ${summary.outOfScope.plain} file(s), anvil ${summary.outOfScope.anvil} file(s)`,
     `  median time    plain ${summary.medianSuccessMs.plain ?? 'unknown'}ms, anvil ${summary.medianSuccessMs.anvil ?? 'unknown'}ms`,
     '  per task',
