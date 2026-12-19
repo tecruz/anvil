@@ -136,14 +136,21 @@ export async function useNoLazyFetch(
   options: { cwd: string; env?: NodeJS.ProcessEnv },
 ): Promise<boolean> {
   if (noLazyFetchSupport === null) {
-    const version = await runProcess('git', ['--version'], gitProcessOptions())
+    let version: RunResult
+    try {
+      version = await runProcess('git', ['--version'], gitProcessOptions())
+    } catch {
+      // Git cannot be started with this environment. Keep the guard (fail closed) and do
+      // not cache the answer: a later call with a usable PATH must be able to probe again.
+      return true
+    }
     const match = /git version (\d+)\.(\d+)/.exec(version.stdout)
     noLazyFetchSupport =
       version.exitCode !== 0 || match === null
         ? true
         : Number(match[1]) > 2 || (Number(match[1]) === 2 && Number(match[2]) >= 45)
   }
-  if (noLazyFetchSupport) return true
+  if (noLazyFetchSupport === true) return true
   let root: string
   try {
     root = realpathSync.native(options.cwd)
@@ -152,9 +159,14 @@ export async function useNoLazyFetch(
   }
   const cached = promisorByRoot.get(root)
   if (cached !== undefined) return cached
-  const promisor = await probePromisorRemote(root, options.env === undefined ? {} : { env: options.env })
-  promisorByRoot.set(root, promisor.present)
-  return promisor.present
+  try {
+    const promisor = await probePromisorRemote(root, options.env === undefined ? {} : { env: options.env })
+    promisorByRoot.set(root, promisor.present)
+    return promisor.present
+  } catch {
+    // An unreadable configuration cannot prove a promisor remote absent.
+    return true
+  }
 }
 
 /** The process options {@link git} runs with. Exported so the timeout policy is testable. */
