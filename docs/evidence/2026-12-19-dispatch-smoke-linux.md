@@ -6,14 +6,14 @@ effectiveness.
 
 ## Environment
 
-| Field | Value |
-| --- | --- |
-| Host | WSL Ubuntu on Windows (Linux kernel) |
-| Git | 2.43.0 |
-| Node | 24.13.0 |
-| OpenCode | `@opencode/cli@2.3.0` installed for Linux |
-| Model | `openrouter/recursive/flint-v1.1:free` (the smoke test's model seam; production keeps the fixed model) |
-| Credential | `OPENROUTER_API_KEY` from the operator's environment; never printed |
+| Field      | Value                                                                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------------ |
+| Host       | WSL Ubuntu on Windows (Linux kernel)                                                                   |
+| Git        | 2.43.0                                                                                                 |
+| Node       | 24.13.0                                                                                                |
+| OpenCode   | `@opencode/cli@2.3.0` installed for Linux                                                              |
+| Model      | `openrouter/recursive/flint-v1.1:free` (the smoke test's model seam; production keeps the fixed model) |
+| Credential | `OPENROUTER_API_KEY` from the operator's environment; never printed                                    |
 
 ## Command
 
