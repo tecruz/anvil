@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import type { OfficeSnapshot } from '@anvil/dashboard'
+import { claimStatuses, writeClaims } from '@anvil/worktrees'
 import { DISPATCH_MODEL_HOST } from '../src/office/dispatch-agent.ts'
 import { createDispatchRuntime } from '../src/office/dispatch-runtime.ts'
 import { buildDispatchSelections } from '../src/office/dispatch-selections.ts'
@@ -45,22 +46,59 @@ function temp(prefix: string): string {
 }
 
 describe('the real dispatch launch', { skip: !enabled }, () => {
-  test('an approved order runs OpenCode v2.3.0 in the sandbox to a recorded outcome', {
+  test('an approved order runs OpenCode v2.3.0 in a linked claim sandbox to a recorded outcome', {
     timeout: 600_000,
   }, async () => {
-    // A real claim worktree: a committed git repository, which is what OpenCode expects.
-    const worktree = join(temp('anvil-smoke-worktree-'), 'wt')
-    mkdirSync(worktree)
-    execFileSync('git', ['init', '--quiet', '--initial-branch=main'], { cwd: worktree })
-    writeFileSync(join(worktree, 'README.md'), '# Smoke fixture\n')
-    execFileSync('git', ['add', '.'], { cwd: worktree })
-    execFileSync(
-      'git',
-      ['-c', 'user.name=Anvil Smoke', '-c', 'user.email=smoke@example.invalid', 'commit', '--quiet', '-m', 'fixture'],
-      { cwd: worktree },
+    // A real main repository and a real linked claim worktree, registered in the claim
+    // store. The selection is built from the membership check the Office itself uses, so
+    // the launch revalidates actual registry and HEAD facts rather than a synthetic row.
+    const base = temp('anvil-smoke-')
+    const mainRepo = join(base, 'repo')
+    const claimWorktree = join(base, 'claim')
+    const git = (cwd: string, ...args: string[]): string =>
+      execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
+    mkdirSync(mainRepo)
+    git(mainRepo, 'init', '--quiet', '--initial-branch=main')
+    writeFileSync(join(mainRepo, 'README.md'), '# Smoke fixture\n')
+    git(mainRepo, 'add', '.')
+    git(
+      mainRepo,
+      '-c',
+      'user.name=Anvil Smoke',
+      '-c',
+      'user.email=smoke@example.invalid',
+      'commit',
+      '--quiet',
+      '-m',
+      'fixture',
     )
+    const key = 'gh-smoke'
+    const branch = `${key}-fix`
+    git(mainRepo, 'worktree', 'add', '--quiet', '-b', branch, claimWorktree)
+    const ticket = { provider: 'github', id: '1', key }
+    writeClaims(mainRepo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key,
+          branch,
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: claimWorktree,
+          worktreeId: git(claimWorktree, 'rev-parse', 'HEAD'),
+          ticket,
+          state: 'active',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    })
+    const statuses = await claimStatuses(mainRepo, { portfolioRead: true })
+    const status = statuses.find((entry) => entry.claim.key === key)
+    assert.ok(status, 'the linked claim must have a status')
+    assert.equal(status.worktreeMembership, 'verified', status.worktreeMembershipReason ?? '')
+
     const orderHome = temp('anvil-smoke-orders-')
-    const store = prepareDispatchStore(worktree, { ANVIL_ORDER_HOME: orderHome })
+    const store = prepareDispatchStore(mainRepo, { ANVIL_ORDER_HOME: orderHome })
 
     const at = '2026-12-17T10:00:00.000Z'
     const snapshot: OfficeSnapshot = {
@@ -70,31 +108,31 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
         {
           name: 'anvil',
           status: 'validated',
-          configuredRoot: process.cwd(),
-          canonicalRoot: process.cwd(),
+          configuredRoot: mainRepo,
+          canonicalRoot: mainRepo,
           reason: null,
           youthAcademy: false,
           identity: { owner: 'tecruz', repo: 'anvil', source: 'configured' },
           sources: {
-            doctor: { status: 'ok', data: {}, error: null, argv: [], cwd: '/repo', snapshotAt: at },
-            plan: { status: 'ok', data: {}, error: null, argv: [], cwd: '/repo', snapshotAt: at },
+            doctor: { status: 'ok', data: {}, error: null, argv: [], cwd: mainRepo, snapshotAt: at },
+            plan: { status: 'ok', data: {}, error: null, argv: [], cwd: mainRepo, snapshotAt: at },
             crewStatus: {
               status: 'ok',
               data: {
                 crew: [
                   {
-                    key: 'gh-smoke',
-                    branch: 'gh-smoke-fix',
-                    worktree,
-                    present: true,
-                    worktreeMembership: 'verified',
-                    ticketRef: { provider: 'github', id: '1', key: 'gh-smoke', repository: 'tecruz/anvil' },
+                    key,
+                    branch,
+                    worktree: status.canonicalWorktreePath ?? claimWorktree,
+                    present: status.present,
+                    worktreeMembership: status.worktreeMembership,
+                    ticketRef: { ...ticket, repository: 'tecruz/anvil' },
                   },
                 ],
               },
               error: null,
               argv: [],
-              cwd: '/repo',
+              cwd: mainRepo,
               snapshotAt: at,
             },
           },
@@ -105,7 +143,7 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
     }
     const built = buildDispatchSelections(snapshot)
     const selection = [...built.selections.values()][0]
-    assert.ok(selection, 'the fixture claim must be selectable')
+    assert.ok(selection, 'the linked claim must be selectable')
 
     const order = createOrder({
       store,
