@@ -1384,11 +1384,13 @@ export async function verifyClaimWorktreeMembership(
   }
 
   // `--no-lazy-fetch` is Git 2.45+; on an older Git it is kept only for a promisor
-  // repository, where failing closed beats an implicit fetch.
+  // repository, where failing closed beats an implicit fetch. The decision is made from
+  // the slot root, whose repository configuration is shared, so nothing is probed from the
+  // candidate before its identity is bracketed.
   const membershipGuard = [
     '--no-pager',
     '--no-optional-locks',
-    ...((await useNoLazyFetch(run, { cwd: canonicalClaim, env })) ? ['--no-lazy-fetch'] : []),
+    ...((await useNoLazyFetch(run, { cwd: canonicalSlot, env })) ? ['--no-lazy-fetch'] : []),
     '-c',
     'core.fsmonitor=false',
   ]

@@ -117,22 +117,26 @@ export function clearGitRepositoryOverrides(env: NodeJS.ProcessEnv = process.env
 }
 
 let noLazyFetchSupport: boolean | null = null
+const promisorByRoot = new Map<string, boolean>()
 
 /**
  * Whether `--no-lazy-fetch` may be passed in this environment.
  *
  * The flag is Git 2.45+. On an older Git an ordinary repository must keep working, so the
  * flag is dropped -- but a configured promisor remote still asks for it: the read then
- * fails closed instead of triggering an implicit fetch. The version answer is cached per
- * process. An injected runner is left alone, because the caller defines its argv.
+ * fails closed instead of triggering an implicit fetch.
+ *
+ * Both probes run through the real Git, never the caller's runner: an injected runner's
+ * argv and call counts are part of its contract (membership brackets every probe), and an
+ * extra call would change what those callers observe. The answers are cached per process
+ * and repository, so a modern Git pays nothing and an older one pays once.
  */
 export async function useNoLazyFetch(
-  run: GitRunner,
+  _run: GitRunner,
   options: { cwd: string; env?: NodeJS.ProcessEnv },
 ): Promise<boolean> {
-  if (run !== git) return true
   if (noLazyFetchSupport === null) {
-    const version = await run(['--version'], options.env === undefined ? {} : { env: options.env })
+    const version = await runProcess('git', ['--version'], gitProcessOptions())
     const match = /git version (\d+)\.(\d+)/.exec(version.stdout)
     noLazyFetchSupport =
       version.exitCode !== 0 || match === null
@@ -140,10 +144,16 @@ export async function useNoLazyFetch(
         : Number(match[1]) > 2 || (Number(match[1]) === 2 && Number(match[2]) >= 45)
   }
   if (noLazyFetchSupport) return true
-  const promisor = await probePromisorRemote(options.cwd, {
-    ...(options.env === undefined ? {} : { env: options.env }),
-    run,
-  })
+  let root: string
+  try {
+    root = realpathSync.native(options.cwd)
+  } catch {
+    root = resolve(options.cwd)
+  }
+  const cached = promisorByRoot.get(root)
+  if (cached !== undefined) return cached
+  const promisor = await probePromisorRemote(root, options.env === undefined ? {} : { env: options.env })
+  promisorByRoot.set(root, promisor.present)
   return promisor.present
 }
 

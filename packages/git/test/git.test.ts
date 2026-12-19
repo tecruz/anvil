@@ -19,6 +19,7 @@ import {
   parseWorktreeListPorcelainZ,
   probePromisorRemote,
   readOnlyGitEnv,
+  useNoLazyFetch,
 } from '@anvil/git'
 
 const roots: string[] = []
@@ -334,10 +335,14 @@ describe('worktree list porcelain -z', () => {
 
     const entries = await listWorktreesPorcelainZ('/repos/main', { env: { PATH: '/bin' }, run })
     assert.deepEqual(entries, [{ path: '/repos/main', branchRef: 'refs/heads/main', prunable: false, locked: false }])
+    // The lazy-fetch guard is Git-version-dependent (2.45+); the rest of the argv is fixed.
+    const lazyGuard = (await useNoLazyFetch(run, { cwd: '/repos/main', env: { PATH: '/bin' } }))
+      ? ['--no-lazy-fetch']
+      : []
     assert.deepEqual(calls[0]?.args, [
       '--no-pager',
       '--no-optional-locks',
-      '--no-lazy-fetch',
+      ...lazyGuard,
       '-c',
       'core.fsmonitor=false',
       'worktree',
