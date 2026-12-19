@@ -12,7 +12,19 @@
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
@@ -138,6 +150,9 @@ function fileListing(root: string): Map<string, string> {
       const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       if (entry.isDirectory()) walk(join(dir, entry.name), rel)
       else if (entry.isFile()) files.set(rel, fileHash(join(root, rel)))
+      // A link is recorded by its target rather than followed: following it would read
+      // files outside the workspace, and ignoring it would hide a changed workspace.
+      else if (entry.isSymbolicLink()) files.set(rel, `symlink:${readlinkSync(join(root, rel))}`)
     }
   }
   walk('', '')
@@ -193,24 +208,37 @@ export interface Grade {
 
 /**
  * Run the hidden acceptance test against the arm's final tree. The test file is copied in
- * only after the agent has finished, so the arm never sees it.
+ * only after the agent has finished, so the arm never sees it, and it runs against a frozen
+ * copy with a hard timeout: a hanging or self-modifying patch cannot stall or edit the
+ * graded tree while the test runs.
  */
 export function hiddenAcceptancePassed(task: VerifiedPatchTask, repoRoot: string, armRoot: string): boolean {
   const target = task.hiddenTarget ?? DEFAULT_HIDDEN_TARGET
-  const destination = join(armRoot, ...target.split('/'))
-  mkdirSync(join(destination, '..'), { recursive: true })
-  copyFileSync(join(repoRoot, task.hiddenAcceptance), destination)
-  // The harness may run this module under `node --test`, which sets NODE_TEST_CONTEXT. A
-  // child that inherits it behaves as a test child and exits green without running the file.
-  // The check environment is intentionally minimal: this executes repository code.
-  const env = checkEnvironment(armRoot)
-  const result = spawnSync(process.execPath, ['--test', target], {
-    cwd: armRoot,
-    encoding: 'utf8',
-    env,
-  })
-  return result.status === 0
+  const snapshot = mkdtempSync(join(tmpdir(), 'anvil-hidden-acceptance-'))
+  try {
+    cpSync(armRoot, snapshot, { recursive: true, dereference: true })
+    const destination = join(snapshot, ...target.split('/'))
+    mkdirSync(join(destination, '..'), { recursive: true })
+    copyFileSync(join(repoRoot, task.hiddenAcceptance), destination)
+    // The harness may run this module under `node --test`, which sets NODE_TEST_CONTEXT. A
+    // child that inherits it behaves as a test child and exits green without running the file.
+    // The check environment is intentionally minimal: this executes repository code.
+    const env = checkEnvironment(snapshot)
+    const result = spawnSync(process.execPath, ['--test', target], {
+      cwd: snapshot,
+      encoding: 'utf8',
+      env,
+      timeout: HIDDEN_ACCEPTANCE_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    })
+    return result.status === 0 && result.error === undefined
+  } finally {
+    rmSync(snapshot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
 }
+
+/** A hidden acceptance test that has not finished by this deadline fails the arm. */
+export const HIDDEN_ACCEPTANCE_TIMEOUT_MS = 120_000
 
 export interface GradeInput {
   task: VerifiedPatchTask

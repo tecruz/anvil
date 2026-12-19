@@ -228,7 +228,9 @@ export async function startCheckBroker(
       // before/after fingerprint of the copy detects edits made by the check itself.
       const snapshot = mkdtempSync(join(tmpdir(), 'anvil-check-snapshot-'))
       try {
-        cpSync(root, snapshot, { recursive: true })
+        // Dereference links: a copied link would let the check read files outside the
+        // workspace that the fingerprint never sees.
+        cpSync(root, snapshot, { recursive: true, dereference: true })
         const snapshotRoot = realpathSync.native(snapshot)
         const snapshotDirectory = parts.length === 0 ? snapshotRoot : realpathSync.native(join(snapshotRoot, ...parts))
         let current: string | null = null

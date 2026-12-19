@@ -133,14 +133,42 @@ export const MIN_USABLE_PAIRS = 5
 /** The minimum number of independent tasks: repetitions of one task are not new evidence. */
 export const MIN_TASKS = 5
 
+/** Exact two-sided binomial tail for `wins` out of `n` trials at p = 0.5. */
+function binomialTwoSided(wins: number, n: number): number {
+  if (n === 0) return 1
+  const smallest = Math.min(wins, n - wins)
+  let tail = 0
+  let choose = 1
+  for (let k = 0; k <= smallest; k++) {
+    if (k > 0) choose = (choose * (n - k + 1)) / k
+    tail += choose * 0.5 ** n
+  }
+  return Math.min(1, 2 * tail)
+}
+
 /**
- * The predeclared rule: at least five usable pairs from at least five tasks, an exact
- * McNemar p below 0.05, a 10-point effect, and a 95% interval excluding zero. The p-value
+ * Task-level exact sign test. Each task contributes one direction: more Anvil-only wins,
+ * more plain-only wins, or a tie. Unlike McNemar over every repetition, repeating one task
+ * cannot manufacture significance, because one task is one observation.
+ */
+export function taskSignP(perTask: ReadonlyArray<{ anvilOnly: number; plainOnly: number }>): number {
+  let anvil = 0
+  let plain = 0
+  for (const task of perTask) {
+    if (task.anvilOnly > task.plainOnly) anvil += 1
+    else if (task.plainOnly > task.anvilOnly) plain += 1
+  }
+  return binomialTwoSided(anvil, anvil + plain)
+}
+
+/**
+ * The predeclared rule: at least five usable pairs from at least five tasks, a task-level
+ * sign-test p below 0.05, a 10-point effect, and a 95% interval excluding zero. The p-value
  * condition keeps a handful of one-sided wins from being read as a direction.
  */
-export function verdict(interval: Interval, mcnemarP: number): Verdict {
+export function verdict(interval: Interval, signP: number): Verdict {
   if (interval.usable < MIN_USABLE_PAIRS || interval.tasks < MIN_TASKS) return 'inconclusive'
-  if (mcnemarP >= 0.05) return 'inconclusive'
+  if (signP >= 0.05) return 'inconclusive'
   if (interval.point >= 0.1 && interval.lower > 0) return 'supports-anvil'
   if (interval.point <= -0.1 && interval.upper < 0) return 'regression'
   return 'inconclusive'
@@ -158,7 +186,10 @@ export interface ModelSummary {
   anvilRate: number
   plainRate: number
   difference: Interval
+  /** Descriptive McNemar p over all repetitions (repetitions are not independent). */
   mcnemarP: number
+  /** The task-level exact sign test that the verdict uses. */
+  taskSignP: number
   verdict: Verdict
   perTask: Array<{
     task: string
@@ -196,6 +227,19 @@ export function summarize(model: string, results: readonly ArmRecord[], seed = 1
     results.filter((result) => result.arm === arm).reduce((sum, result) => sum + (result.outOfScope?.length ?? 0), 0)
   const interval = clusterBootstrap(pairs, seed)
   const mcnemarP = mcnemarExact(anvilOnly, plainOnly)
+  const perTask = tasks.map((task) => {
+    const own = pairs.filter((pair) => pair.task === task)
+    const tally = (outcome: PairOutcome): number => own.filter((pair) => pair.outcome === outcome).length
+    return {
+      task,
+      both: tally('both'),
+      anvilOnly: tally('anvil-only'),
+      plainOnly: tally('plain-only'),
+      neither: tally('neither'),
+      excluded: tally('excluded'),
+    }
+  })
+  const signP = taskSignP(perTask)
   return {
     model,
     pairs: pairs.length,
@@ -209,19 +253,9 @@ export function summarize(model: string, results: readonly ArmRecord[], seed = 1
     plainRate: usable.length === 0 ? 0 : (both + plainOnly) / usable.length,
     difference: interval,
     mcnemarP,
-    verdict: verdict(interval, mcnemarP),
-    perTask: tasks.map((task) => {
-      const own = pairs.filter((pair) => pair.task === task)
-      const tally = (outcome: PairOutcome): number => own.filter((pair) => pair.outcome === outcome).length
-      return {
-        task,
-        both: tally('both'),
-        anvilOnly: tally('anvil-only'),
-        plainOnly: tally('plain-only'),
-        neither: tally('neither'),
-        excluded: tally('excluded'),
-      }
-    }),
+    taskSignP: signP,
+    verdict: verdict(interval, signP),
+    perTask,
     outOfScope: { plain: outOfScope('plain'), anvil: outOfScope('anvil') },
     medianSuccessMs: { plain: median(durationOf('plain')), anvil: median(durationOf('anvil')) },
   }
@@ -234,7 +268,8 @@ export function formatSummary(summary: ModelSummary): string {
     `  pairs          ${summary.pairs} (${summary.usable} usable, ${summary.excluded} excluded)`,
     `  success        anvil ${percent(summary.anvilRate)}, plain ${percent(summary.plainRate)}`,
     `  paired diff    ${percent(summary.difference.point)} [95% CI ${percent(summary.difference.lower)}, ${percent(summary.difference.upper)}]`,
-    `  discordant     anvil-only ${summary.anvilOnly}, plain-only ${summary.plainOnly} (McNemar p=${summary.mcnemarP.toFixed(4)})`,
+    `  discordant     anvil-only ${summary.anvilOnly}, plain-only ${summary.plainOnly} (McNemar p=${summary.mcnemarP.toFixed(4)}, descriptive)`,
+    `  task sign      p=${summary.taskSignP.toFixed(4)}`,
     `  verdict        ${summary.verdict}`,
     ...(summary.anvilOnly + summary.plainOnly === 0 && summary.usable > 0
       ? [

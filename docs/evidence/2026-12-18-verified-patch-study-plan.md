@@ -104,26 +104,32 @@ The primary comparison is the paired success rate difference (Anvil − plain).
 Pairs are `(task, repetition)`. A pair with a run error or a missing arm is excluded and
 counted. For each model group, over the usable pairs:
 
-- exact two-sided McNemar test on the discordant pairs (binomial, p = 0.5);
+- exact two-sided McNemar test on the discordant pairs (binomial, p = 0.5), retained as a
+  descriptive statistic;
+- task-level exact sign test: each task contributes one direction (more Anvil-only wins,
+  more plain-only wins, or a tie), a two-sided binomial at p = 0.5 over tasks. This is the
+  test the verdict uses: repetitions of one task are not independent observations;
 - 95% interval for the paired difference by a task-clustered bootstrap: 10,000 resamples of
   the nine tasks with replacement, all repetitions of a task travelling together,
   deterministic seed.
 
 Verdict per model group:
 
-| condition                                                    | verdict        |
-| ------------------------------------------------------------ | -------------- |
-| fewer than 5 usable pairs or fewer than 5 independent tasks  | inconclusive   |
-| exact McNemar p ≥ 0.05                                       | inconclusive   |
-| point estimate ≥ +10 points **and** interval lower bound > 0 | supports Anvil |
-| point estimate ≤ −10 points **and** interval upper bound < 0 | regression     |
-| otherwise                                                    | inconclusive   |
+| condition                                                         | verdict        |
+| ----------------------------------------------------------------- | -------------- |
+| fewer than 5 usable pairs or fewer than 5 independent tasks       | inconclusive   |
+| task-level sign-test p ≥ 0.05 (repetition McNemar is descriptive) | inconclusive   |
+| point estimate ≥ +10 points **and** interval lower bound > 0      | supports Anvil |
+| point estimate ≤ −10 points **and** interval upper bound < 0      | regression     |
+| otherwise                                                         | inconclusive   |
 
 No pooling across models, no optional stopping, no rerun of failed pairs, and no claim from
 a group with fewer than 5 usable pairs or fewer than 5 independent tasks: repetitions of one
-task are not new evidence. The exact McNemar p must be below 0.05, so a handful of one-sided
-wins is not read as a direction. A saturated matrix (both arms succeed everywhere) is
-reported as inconclusive, not as success for Anvil.
+task are not new evidence. The task-level sign-test p must be below 0.05, so a handful of
+one-sided wins is not read as a direction. The executed runs predate this correction and used
+the repetition-level McNemar p, which treats repetitions as independent; their verdicts are
+unchanged at p = 0.0625 and 1. A saturated matrix (both arms succeed everywhere) is reported as
+inconclusive, not as success for Anvil.
 
 ## Limitations
 
@@ -134,18 +140,23 @@ reported as inconclusive, not as success for Anvil.
 - The agent is OpenCode in both arms; only the staged context and ticket bundle differ. The
   complete claim-to-verification lifecycle is not exercised.
 - Any agent configuration is hashed, never copied into retained evidence.
-- Each arm runs with a fresh home directory and only the selected provider's auth entry; the
-  repository check runs against a frozen snapshot of the workspace in a minimal environment.
+- Each arm runs with a fresh home directory and only the selected provider's auth entry,
+  with its agent configuration copied into that home; the host's OpenCode and XDG settings
+  are never inherited. The repository check and the hidden acceptance test run against
+  frozen snapshots of the workspace in a minimal environment, and the hidden test has a
+  hard timeout.
 
 ## Approval and spend
 
 Approved by the maintainer in session on 2026-12-18 ("Implement"), using cheap OpenAI and
 OpenCode models from his account. The executed study's USD 10 ceiling was a planning bound
 only and was **not enforced**; that defect is corrected for future runs: an approval must now
-declare a finite non-negative `spendCapUsd`, and a paid model also requires a `providerLimit`
-describing the provider-side limit. The runner refuses to start an arm once the summed cost
+declare a finite non-negative `spendCapUsd`, and a paid model is refused unless the approval
+also carries a fresh `providerLimit` attestation (`{ limitUsd >= spendCapUsd, checkedAt,
+scope }`), which the runner cannot verify against the provider and therefore treats as a
+prerequisite, not a guarantee. The runner refuses to start an arm once the summed cost
 reaches the cap, sums the provider cost reported in the agent's JSON event stream as it
 streams, kills the agent mid-arm if that cost passes the remaining budget, stops after an arm
 that crosses the cap, and stops after an arm whose paid model reports no cost. A zero cap
-refuses non-free models, and only ids ending in `-free` count as free. Cost remains `null`
-when the stream reports none.
+refuses non-free models, and only ids on the explicit `FREE_MODELS` allowlist count as free.
+Cost remains `null` when the stream reports none.

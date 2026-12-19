@@ -87,6 +87,21 @@ test('many repetitions of one task are still one independent task', () => {
   assert.equal(summary.usable, 5)
   assert.equal(summary.difference.tasks, 1)
   assert.equal(summary.difference.point, 1)
+  assert.equal(summary.taskSignP, 1)
+  assert.equal(summary.verdict, 'inconclusive')
+})
+
+test('repeating the same five tasks does not manufacture significance', () => {
+  const results = Array.from({ length: 3 }, (_, repetition) =>
+    ['a', 'b', 'c', 'd', 'e'].flatMap((task) => [
+      record(task, 'plain', repetition, 'task-failure'),
+      record(task, 'anvil', repetition, 'success'),
+    ]),
+  ).flat()
+  const summary = summarize('model/x', results)
+  assert.equal(summary.difference.tasks, 5)
+  assert.ok(summary.mcnemarP < 0.001, 'the repetition-level test looks significant')
+  assert.equal(summary.taskSignP, 0.0625, 'the task-level test does not')
   assert.equal(summary.verdict, 'inconclusive')
 })
 

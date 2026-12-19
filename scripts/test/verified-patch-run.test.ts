@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import {
   classifyAgentRun,
   graderDigests,
+  isFreeModel,
   isolatedEnv,
   loadManifest,
   parseObservedCostUsd,
@@ -141,12 +142,16 @@ test('the agent environment is allowlisted and never inherits unrelated secrets'
   const previousToken = process.env.OPENCODE_MCP_GITHUB_TOKEN
   const previousKey = process.env.OPENAI_API_KEY
   const previousAnthropic = process.env.ANTHROPIC_API_KEY
+  const previousConfig = process.env.OPENCODE_CONFIG
+  const previousData = process.env.XDG_DATA_HOME
   process.env.ANVIL_TEST_UNRELATED_SECRET = 'should-not-leak'
   process.env.OPENCODE_MCP_GITHUB_TOKEN = 'mcp-token-should-not-leak'
   process.env.OPENAI_API_KEY = 'provider-key-the-model-needs'
   process.env.ANTHROPIC_API_KEY = 'unrelated-provider-key'
+  process.env.OPENCODE_CONFIG = 'host-config-should-not-leak'
+  process.env.XDG_DATA_HOME = 'host-data-should-not-leak'
   try {
-    const env = isolatedEnv({ PATH: '/shim', ANVIL_DECLARED_BIN: 'npm' }, null, 'openai/gpt-test')
+    const env = isolatedEnv({ PATH: '/shim', ANVIL_DECLARED_BIN: 'npm' }, null, 'openai/gpt-test', 'arm-home')
     assert.equal(env.PATH, '/shim')
     assert.equal(env.ANVIL_DECLARED_BIN, 'npm')
     assert.equal(env.ANVIL_TEST_UNRELATED_SECRET, undefined)
@@ -154,6 +159,10 @@ test('the agent environment is allowlisted and never inherits unrelated secrets'
     assert.equal(env.OPENCODE_MCP_GITHUB_TOKEN, undefined)
     assert.equal(env.OPENAI_API_KEY, 'provider-key-the-model-needs')
     assert.equal(env.ANTHROPIC_API_KEY, undefined, 'a key for another provider must not be inherited')
+    assert.equal(env.OPENCODE_CONFIG, undefined, 'the host configuration must not be inherited')
+    assert.equal(env.HOME, 'arm-home')
+    assert.equal(env.XDG_DATA_HOME, join('arm-home', '.local', 'share'))
+    assert.notEqual(env.XDG_DATA_HOME, 'host-data-should-not-leak')
   } finally {
     if (previous === undefined) delete process.env.ANVIL_TEST_UNRELATED_SECRET
     else process.env.ANVIL_TEST_UNRELATED_SECRET = previous
@@ -163,7 +172,27 @@ test('the agent environment is allowlisted and never inherits unrelated secrets'
     else process.env.OPENAI_API_KEY = previousKey
     if (previousAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY
     else process.env.ANTHROPIC_API_KEY = previousAnthropic
+    if (previousConfig === undefined) delete process.env.OPENCODE_CONFIG
+    else process.env.OPENCODE_CONFIG = previousConfig
+    if (previousData === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = previousData
   }
+})
+
+test('two arms with the same config still get separate state directories', () => {
+  const first = isolatedEnv({}, 'study/config.json', 'openai/gpt-test', 'home-a')
+  const second = isolatedEnv({}, 'study/config.json', 'openai/gpt-test', 'home-b')
+  assert.equal(first.OPENCODE_CONFIG, 'study/config.json')
+  assert.equal(first.XDG_DATA_HOME, join('home-a', '.local', 'share'))
+  assert.equal(second.XDG_DATA_HOME, join('home-b', '.local', 'share'))
+  assert.notEqual(first.XDG_DATA_HOME, second.XDG_DATA_HOME)
+})
+
+test('a model is free only when it is on the explicit allowlist', () => {
+  assert.equal(isFreeModel('opencode/deepseek-v4.1-flash-free'), true)
+  assert.equal(isFreeModel('unknown/paid-free'), false)
+  assert.equal(isFreeModel('opencode/freeform'), false)
+  assert.equal(isFreeModel('openai/gpt-test'), false)
 })
 
 test('agent output is classified: provider errors and exits are run faults, not task failures', () => {
@@ -272,6 +301,28 @@ test('signal termination, stderr rate limits, bare errors and empty output are r
   assert.equal(nested.detail, 'quota exhausted')
 })
 
+test('malformed and truncated event streams are run faults, not task failures', () => {
+  const malformed = classifyAgentRun({
+    timedOut: false,
+    exitCode: 0,
+    stdout: 'this is not an event\n',
+    stderr: '',
+    spawnError: null,
+    timeoutMinutes: 5,
+  })
+  assert.equal(malformed.fault, 'the agent output was not a valid event stream')
+
+  const truncated = classifyAgentRun({
+    timedOut: false,
+    exitCode: 0,
+    stdout: `${JSON.stringify({ type: 'step_start' })}\n{"type":"step_fin`,
+    stderr: '',
+    spawnError: null,
+    timeoutMinutes: 5,
+  })
+  assert.equal(truncated.fault, 'the agent output ended mid-event')
+})
+
 test('spend stops the study when the cap is crossed or a paid arm reports no cost', () => {
   assert.deepEqual(spendDecision({ knownSpendUsd: 1, spendCapUsd: 10, observedCostUsd: 0.1, freeModel: false }), {
     exceeded: false,
@@ -315,11 +366,34 @@ test('an approval without an enforceable spend cap is refused, and a valid cap i
       spendCapUsd: 3,
       providerLimit: null,
     })
+    const fresh = new Date().toISOString()
+    // A free-form string, a stale attestation and a limit below the cap prove nothing.
+    for (const providerLimit of [
+      'account monthly limit',
+      { limitUsd: 10, checkedAt: '2020-01-01T00:00:00.000Z', scope: 'account' },
+      { limitUsd: 1, checkedAt: fresh, scope: 'account' },
+    ]) {
+      writeFileSync(
+        approval,
+        `${JSON.stringify({ schemaVersion: 1, specHash: 'spec-x', approvedBy: 'test', spendCapUsd: 3, providerLimit })}\n`,
+      )
+      assert.equal(requireApproval(repoRoot, 'spec-x').providerLimit, null)
+    }
     writeFileSync(
       approval,
-      `${JSON.stringify({ schemaVersion: 1, specHash: 'spec-x', approvedBy: 'test', spendCapUsd: 3, providerLimit: 'account monthly limit' })}\n`,
+      `${JSON.stringify({
+        schemaVersion: 1,
+        specHash: 'spec-x',
+        approvedBy: 'test',
+        spendCapUsd: 3,
+        providerLimit: { limitUsd: 10, checkedAt: fresh, scope: 'account' },
+      })}\n`,
     )
-    assert.equal(requireApproval(repoRoot, 'spec-x').providerLimit, 'account monthly limit')
+    assert.deepEqual(requireApproval(repoRoot, 'spec-x').providerLimit, {
+      limitUsd: 10,
+      checkedAt: fresh,
+      scope: 'account',
+    })
   } finally {
     writeFileSync(approval, previous)
   }

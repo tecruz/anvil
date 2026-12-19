@@ -3,12 +3,13 @@
  *
  * `--preflight` validates every manifest task without calling a model. `--run` refuses to
  * start unless the maintainer has committed an approval whose hash matches the exact run
- * spec (task list, model, seed, repetitions, timeout, config and Anvil commit). There is no
- * path from a preflight or a dry run to a model call without that approval.
+ * spec (task list, model, seed, repetitions, timeout, config, fixture and grader contents).
+ * There is no path from a preflight or a dry run to a model call without that approval.
  */
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -233,11 +234,28 @@ export function runSpecHash(repoRoot: string, manifest: Manifest, config: RunCon
   )
 }
 
+/**
+ * An operator attestation of the provider-side spending limit. The runner cannot query a
+ * provider account, so it accepts only a fresh, numerically sufficient attestation and
+ * refuses paid execution otherwise; the local cap is additionally enforced mid-arm.
+ */
+export interface ProviderLimit {
+  /** The provider-side limit in USD; it must cover the approved local cap. */
+  limitUsd: number
+  /** ISO date when the limit was last confirmed at the provider. */
+  checkedAt: string
+  /** Where the limit applies, e.g. the provider account or project. */
+  scope: string
+}
+
+/** How old a provider-limit attestation may be before paid execution is refused. */
+export const PROVIDER_LIMIT_MAX_AGE_DAYS = 7
+
 export interface Approval {
   approvedBy: string
   spendCapUsd: number
-  /** How the provider-side spend limit is enforced, required for a paid model. */
-  providerLimit: string | null
+  /** Provider-side limit attestation, required for a paid model. */
+  providerLimit: ProviderLimit | null
 }
 
 /**
@@ -259,9 +277,9 @@ export function requireApproval(repoRoot: string, specHash: string): Approval {
       specHash?: string
       approvedBy?: string
       spendCapUsd?: number
-      providerLimit?: string
+      providerLimit?: { limitUsd?: number; checkedAt?: string; scope?: string }
     }>
-    providerLimit?: string
+    providerLimit?: { limitUsd?: number; checkedAt?: string; scope?: string }
   }
   if (approval.schemaVersion !== 1 && approval.schemaVersion !== 2) {
     throw new Error(`${APPROVAL} must declare schemaVersion 1 or 2`)
@@ -282,9 +300,24 @@ export function requireApproval(repoRoot: string, specHash: string): Approval {
   return {
     approvedBy: match.approvedBy,
     spendCapUsd: match.spendCapUsd,
-    providerLimit:
-      typeof match.providerLimit === 'string' && match.providerLimit.trim() !== '' ? match.providerLimit : null,
+    providerLimit: parseProviderLimit(match.providerLimit, match.spendCapUsd),
   }
+}
+
+/**
+ * A provider limit is usable only when it is a finite amount that covers the local cap, was
+ * confirmed recently, and names where it applies. A free-form string proves nothing.
+ */
+function parseProviderLimit(value: unknown, spendCapUsd: number): ProviderLimit | null {
+  if (value === null || typeof value !== 'object') return null
+  const record = value as { limitUsd?: unknown; checkedAt?: unknown; scope?: unknown }
+  const { limitUsd, checkedAt, scope } = record
+  if (typeof limitUsd !== 'number' || !Number.isFinite(limitUsd) || limitUsd < spendCapUsd) return null
+  if (typeof checkedAt !== 'string' || Number.isNaN(Date.parse(checkedAt))) return null
+  const ageDays = (Date.now() - Date.parse(checkedAt)) / 86_400_000
+  if (ageDays < 0 || ageDays > PROVIDER_LIMIT_MAX_AGE_DAYS) return null
+  if (typeof scope !== 'string' || scope.trim() === '') return null
+  return { limitUsd, checkedAt, scope }
 }
 
 interface ArmResult {
@@ -383,13 +416,6 @@ export function isolatedEnv(
     'NODE_EXTRA_CA_CERTS',
     'ANVIL_EVAL',
     'ANVIL_DECLARED_BIN',
-    'OPENCODE_CONFIG',
-    'OPENCODE_CONFIG_DIR',
-    'XDG_CONFIG_HOME',
-    'XDG_DATA_HOME',
-    'XDG_CACHE_HOME',
-    'XDG_STATE_HOME',
-    'XDG_RUNTIME_DIR',
     ...providerKeys,
   ])
   const env: NodeJS.ProcessEnv = {}
@@ -401,16 +427,16 @@ export function isolatedEnv(
   // must survive even when they are outside the general allowlist.
   Object.assign(env, brokerEnv)
   // A fresh home per arm keeps the agent away from the host's configuration, caches and
-  // unrelated credentials; only the selected provider's auth entry is copied in.
+  // unrelated credentials; only the selected provider's auth entry is copied in. The
+  // OpenCode/XDG variables are set here, never inherited from the host: an inherited
+  // OPENCODE_CONFIG or XDG directory would let the host's state leak into every arm.
   if (home !== null) {
     env.HOME = home
     env.USERPROFILE = home
-    if (configPath === null) {
-      env.XDG_CONFIG_HOME = join(home, '.config')
-      env.XDG_DATA_HOME = join(home, '.local', 'share')
-      env.XDG_CACHE_HOME = join(home, '.cache')
-      env.XDG_STATE_HOME = join(home, '.local', 'state')
-    }
+    env.XDG_CONFIG_HOME = join(home, '.config')
+    env.XDG_DATA_HOME = join(home, '.local', 'share')
+    env.XDG_CACHE_HOME = join(home, '.cache')
+    env.XDG_STATE_HOME = join(home, '.local', 'state')
   }
   for (const name of ['NODE_OPTIONS', 'NODE_PATH', 'NODE_TEST_CONTEXT']) delete env[name]
   // Belt and braces: no token-shaped variable survives unless it is a key for this model.
@@ -420,18 +446,26 @@ export function isolatedEnv(
   }
   if (configPath !== null) {
     env.OPENCODE_CONFIG = configPath
-    const base = join(configPath, '..')
-    env.XDG_CONFIG_HOME = join(base, 'config')
-    env.XDG_DATA_HOME = join(base, 'data')
-    env.XDG_CACHE_HOME = join(base, 'cache')
-    env.XDG_STATE_HOME = join(base, 'state')
+    if (home === null) {
+      const base = join(configPath, '..')
+      env.XDG_CONFIG_HOME = join(base, 'config')
+      env.XDG_DATA_HOME = join(base, 'data')
+      env.XDG_CACHE_HOME = join(base, 'cache')
+      env.XDG_STATE_HOME = join(base, 'state')
+    }
   }
   return env
 }
 
-/** A model is free only when its id says so, e.g. `opencode/deepseek-v4.1-flash-free`. */
+/**
+ * Model ids known to be free. An id is free only when it appears here: a suffix such as
+ * `-free` can be part of a paid id, and treating a paid arm as free would let it run
+ * without a budget.
+ */
+export const FREE_MODELS: ReadonlySet<string> = new Set(['opencode/deepseek-v4.1-flash-free'])
+
 export function isFreeModel(model: string): boolean {
-  return /[-/]free$/i.test(model.trim())
+  return FREE_MODELS.has(model.trim())
 }
 
 /**
@@ -604,6 +638,27 @@ export interface AgentClassification {
 }
 
 /**
+ * Count the parseable JSON event lines and detect a stream that ends mid-event. With
+ * `--format json` every event is one JSON object per line, so a stream with no parseable
+ * event, or one whose last line is truncated, is not evidence that the agent ran the task.
+ */
+export function eventStreamState(output: string): { valid: number; truncated: boolean } {
+  const lines = output.split(/\r?\n/).filter((line) => line.trim() !== '')
+  let valid = 0
+  let truncated = false
+  for (const [index, line] of lines.entries()) {
+    if (!line.trim().startsWith('{')) continue
+    try {
+      JSON.parse(line)
+      valid += 1
+    } catch {
+      if (index === lines.length - 1) truncated = true
+    }
+  }
+  return { valid, truncated }
+}
+
+/**
  * Classify one agent invocation from its captured output. A provider error, a failed launch
  * or a non-zero exit is a run error: the agent never had a fair chance at the task, and
  * recording it as a task failure would misattribute infrastructure to the workflow.
@@ -685,6 +740,25 @@ export function classifyAgentRun(input: {
       observedCostUsd,
     }
   }
+  const stream = eventStreamState(input.stdout)
+  if (stream.valid === 0) {
+    return {
+      timedOut: false,
+      exitCode: input.exitCode,
+      fault: 'the agent output was not a valid event stream',
+      detail: input.stdout.trim().slice(-400),
+      observedCostUsd,
+    }
+  }
+  if (stream.truncated) {
+    return {
+      timedOut: false,
+      exitCode: input.exitCode,
+      fault: 'the agent output ended mid-event',
+      detail: input.stdout.trim().split(/\r?\n/).slice(-1)[0]?.slice(0, 400) ?? null,
+      observedCostUsd,
+    }
+  }
   return { timedOut: false, exitCode: input.exitCode, fault: null, detail: null, observedCostUsd }
 }
 
@@ -738,7 +812,17 @@ async function runAgentInHome(options: RunAgentOptions, home: string): Promise<A
       ? '\nWork this as a ticket: read .anvil/ticket.md first, then follow AGENTS.md for verification.\n'
       : ''
   writeFileSync(join(options.workdir, TASK_FILE), `${options.task.task}\n${hint}`, 'utf8')
-  const env = isolatedEnv(options.brokerEnv, options.config.config, options.config.model, home)
+  // The agent configuration is copied into the arm's own home: every arm reads its own
+  // copy, so one arm's writes cannot reach another, and the host's config is never shared.
+  const configPath =
+    options.config.config === null
+      ? null
+      : (() => {
+          const copy = join(home, 'opencode-config.json')
+          copyFileSync(options.config.config, copy)
+          return copy
+        })()
+  const env = isolatedEnv(options.brokerEnv, configPath, options.config.model, home)
   const args = [
     'run',
     '--standalone',
@@ -809,6 +893,19 @@ async function runAgentInHome(options: RunAgentOptions, home: string): Promise<A
     })
     child.on('close', (code) => {
       clearTimeout(timer)
+      // The last line may not end in a newline. It still carries cost evidence, and
+      // dropping it would undercount the arm.
+      if (pendingLine.startsWith('{')) {
+        try {
+          const cost = eventCost(JSON.parse(pendingLine))
+          if (cost.found) {
+            streamedCost += cost.total
+            costSeen = true
+          }
+        } catch {
+          // An unterminated, unparseable tail is handled by classification.
+        }
+      }
       resolve(code)
     })
   })
@@ -839,7 +936,7 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
   }
   if (!isFreeModel(config.model) && providerLimit === null) {
     throw new Error(
-      `the approval for ${config.model} must state the provider-side limit in providerLimit; a local cap cannot enforce itself`,
+      `the approval for ${config.model} must carry a fresh providerLimit attestation ({ limitUsd >= spendCapUsd, checkedAt, scope }); a paid run cannot enforce its own provider boundary`,
     )
   }
   let knownSpendUsd = 0
@@ -894,7 +991,7 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
           }
           const durationMs = Date.now() - startedAt
           if (observedCostUsd !== null) knownSpendUsd += observedCostUsd
-          const fault = agentFault ?? handle.broker.fault
+          const fault = agentFault ?? handle.broker.fault ?? handle.broker.integrityError
           const grade = gradeVerifiedPatch({
             task,
             repoRoot,
