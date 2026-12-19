@@ -104,22 +104,34 @@ function fileHash(path: string): string {
 }
 
 /**
- * The value of one path without ever reading something that is not a regular file. A patch
- * that replaces a file with a directory or a link is a difference, not a crash: grading must
- * always produce a scored result.
+ * The value of one path without ever reading something that is not a regular file. Every
+ * ancestor is checked too: a linked parent directory would otherwise let the read escape
+ * the workspace even though the final component is an ordinary file. A patch that replaces
+ * a file with a directory or a link is a difference, not a crash: grading must always
+ * produce a scored result.
  */
 function pathValue(root: string, path: string): string {
-  const full = join(root, path)
-  let stats: ReturnType<typeof lstatSync>
-  try {
-    stats = lstatSync(full)
-  } catch {
-    return '<missing>'
+  const parts = path.split('/')
+  let current = root
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part)
+    let stats: ReturnType<typeof lstatSync>
+    try {
+      stats = lstatSync(current)
+    } catch {
+      return '<missing>'
+    }
+    if (index < parts.length - 1) {
+      if (stats.isSymbolicLink()) return '<linked-parent>'
+      if (!stats.isDirectory()) return '<missing>'
+      continue
+    }
+    if (stats.isSymbolicLink()) return `symlink:${readlinkSync(current)}`
+    if (stats.isDirectory()) return '<directory>'
+    if (!stats.isFile()) return '<special>'
+    return fileHash(current)
   }
-  if (stats.isSymbolicLink()) return `symlink:${readlinkSync(full)}`
-  if (stats.isDirectory()) return '<directory>'
-  if (!stats.isFile()) return '<special>'
-  return fileHash(full)
+  return '<missing>'
 }
 
 /**

@@ -3,7 +3,8 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -382,18 +383,20 @@ test('retained details redact bearer tokens, provider keys and secret assignment
 })
 
 test('an approval without an enforceable spend cap is refused, and a valid cap is returned', () => {
-  const approval = join(repoRoot, 'eval/verified-patch-approval.json')
-  const previous = readFileSync(approval, 'utf8')
+  // A disposable root: tests must never rewrite the repository's real approval file.
+  const root = mkdtempSync(join(tmpdir(), 'anvil-approval-'))
+  const approval = join(root, 'eval', 'verified-patch-approval.json')
   try {
+    mkdirSync(join(root, 'eval'), { recursive: true })
     writeFileSync(approval, `${JSON.stringify({ schemaVersion: 1, specHash: 'spec-x', approvedBy: 'test' })}\n`)
-    assert.throws(() => requireApproval(repoRoot, 'spec-x'), /spendCapUsd/)
+    assert.throws(() => requireApproval(root, 'spec-x'), /spendCapUsd/)
     writeFileSync(
       approval,
       `${JSON.stringify({ schemaVersion: 1, specHash: 'spec-x', approvedBy: 'test', spendCapUsd: 3 })}\n`,
     )
-    assert.deepEqual(requireApproval(repoRoot, 'spec-x'), { approvedBy: 'test', spendCapUsd: 3 })
+    assert.deepEqual(requireApproval(root, 'spec-x'), { approvedBy: 'test', spendCapUsd: 3 })
   } finally {
-    writeFileSync(approval, previous)
+    rmSync(root, { recursive: true, force: true })
   }
 })
 
@@ -412,24 +415,13 @@ test('the runner refuses to run when the opt-in is absent', () => {
 })
 
 test('the runner refuses to run without a matching approval', () => {
-  const approval = join(repoRoot, 'eval/verified-patch-approval.json')
-  const existed = existsSync(approval)
-  const previous = existed ? readFileSync(approval, 'utf8') : null
-  try {
-    writeFileSync(approval, `${JSON.stringify({ schemaVersion: 1, specHash: 'not-the-spec', approvedBy: 'test' })}\n`)
-    const result = spawnSync(process.execPath, [runner, '--run'], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      env: { ...process.env, ANVIL_EVAL: '1' },
-    })
-    assert.equal(result.status, 1)
-    assert.match(result.stderr + result.stdout, /fresh decision/)
-  } finally {
-    if (previous === null) {
-      // A stale approval would be dangerous; leave no file behind.
-      rmSync(approval, { force: true })
-    } else {
-      writeFileSync(approval, previous)
-    }
-  }
+  // The committed approval file holds no approvals, so no mutation is needed: the runner
+  // must refuse on its own. Tests never write to the real approval file.
+  const result = spawnSync(process.execPath, [runner, '--run'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env: { ...process.env, ANVIL_EVAL: '1' },
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr + result.stdout, /fresh decision/)
 })

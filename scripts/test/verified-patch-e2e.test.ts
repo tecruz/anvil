@@ -3,10 +3,12 @@
  *
  * A fake OpenCode executable and a fake Anvil CLI drive the real runner, check broker,
  * grader, spend accounting and evidence retention. No model is called and no network is
- * used. This exercises the interactions between the pieces that isolated unit tests miss.
+ * used. The approval lives in a disposable directory, provider authentication is pointed at
+ * an empty home, and the fake executable leaves a marker so the run cannot silently use
+ * something else.
  */
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
@@ -18,7 +20,9 @@ const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
 const TASK = 'node-tiny-slugify'
 const MODEL = 'opencode/deepseek-v4.1-flash-free'
 
-const FAKE_AGENT = `const emit = (event) => process.stdout.write(\`\${JSON.stringify(event)}\\n\`)
+const fakeAgent = (marker: string): string => `import { writeFileSync } from 'node:fs'
+writeFileSync(${JSON.stringify(marker)}, 'used')
+const emit = (event) => process.stdout.write(\`\${JSON.stringify(event)}\\n\`)
 emit({ type: 'step_start', part: { type: 'step-start' } })
 emit({
   type: 'step_finish',
@@ -38,27 +42,41 @@ test('an offline study run completes, grades both arms and retains its evidence'
   const root = mkdtempSync(join(tmpdir(), 'anvil-study-e2e-'))
   const bin = join(root, 'bin')
   mkdirSync(bin)
-  const fakeAgent = join(root, 'fake-opencode.mjs')
-  writeFileSync(fakeAgent, FAKE_AGENT)
-  if (process.platform === 'win32') {
-    writeFileSync(join(bin, 'opencode.cmd'), `@echo off\r\n"${process.execPath}" "${fakeAgent}" %*\r\n`)
-  } else {
-    writeFileSync(join(bin, 'opencode'), `#!/bin/sh\nexec "${process.execPath}" "${fakeAgent}" "$@"\n`)
-    chmodSync(join(bin, 'opencode'), 0o755)
-  }
+  const marker = join(root, 'fake-agent-used')
   const fakeCli = join(root, 'fake-cli.mjs')
   writeFileSync(fakeCli, FAKE_CLI)
+  const agent = join(root, 'fake-opencode.mjs')
+  writeFileSync(agent, fakeAgent(marker))
+  if (process.platform === 'win32') {
+    writeFileSync(join(bin, 'opencode.cmd'), `@echo off\r\n"${process.execPath}" "${agent}" %*\r\n`)
+  } else {
+    writeFileSync(join(bin, 'opencode'), `#!/bin/sh\nexec "${process.execPath}" "${agent}" "$@"\n`)
+    chmodSync(join(bin, 'opencode'), 0o755)
+  }
 
-  const approval = join(repoRoot, 'eval/verified-patch-approval.json')
-  const previousApproval = readFileSync(approval, 'utf8')
-  const previousPath = process.env.PATH
-  const previousEval = process.env.ANVIL_EVAL
+  const approval = join(root, 'approval.json')
+  const saved = {
+    PATH: process.env.PATH,
+    ANVIL_EVAL: process.env.ANVIL_EVAL,
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+  }
+  const restore = (name: keyof typeof saved): void => {
+    const value = saved[name]
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+  }
   const manifest = loadManifest(repoRoot)
   const config = configFromArgs(repoRoot, ['--tasks', TASK, '--repetitions', '1', '--model', MODEL])
   config.cli = fakeCli
   config.timeoutMinutes = 1
-  process.env.PATH = `${bin}${delimiter}${previousPath ?? ''}`
+  process.env.PATH = `${bin}${delimiter}${saved.PATH ?? ''}`
   process.env.ANVIL_EVAL = '1'
+  // No host auth is reachable: scopeProviderAuth looks under these and finds nothing.
+  process.env.HOME = root
+  process.env.USERPROFILE = root
+  process.env.XDG_DATA_HOME = root
   writeFileSync(
     approval,
     `${JSON.stringify({
@@ -70,7 +88,8 @@ test('an offline study run completes, grades both arms and retains its evidence'
   )
   let runId: string | null = null
   try {
-    runId = await runStudy(repoRoot, manifest, config)
+    runId = await runStudy(repoRoot, manifest, config, { approvalPath: approval })
+    assert.ok(existsSync(marker), 'the run must use the fake executable, not a host one')
     const record = JSON.parse(readFileSync(join(repoRoot, 'eval-results', 'pilots', runId, 'run.json'), 'utf8')) as {
       model: string
       knownSpendUsd: number
@@ -86,12 +105,8 @@ test('an offline study run completes, grades both arms and retains its evidence'
     }
     assert.equal(record.knownSpendUsd, 0)
   } finally {
-    writeFileSync(approval, previousApproval)
     if (runId !== null) rmSync(join(repoRoot, 'eval-results', 'pilots', runId), { recursive: true, force: true })
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-    if (previousPath === undefined) delete process.env.PATH
-    else process.env.PATH = previousPath
-    if (previousEval === undefined) delete process.env.ANVIL_EVAL
-    else process.env.ANVIL_EVAL = previousEval
+    for (const name of Object.keys(saved)) restore(name as keyof typeof saved)
   }
 })

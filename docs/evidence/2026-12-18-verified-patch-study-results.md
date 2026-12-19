@@ -116,4 +116,8 @@ it shows the workflow can still leave verification undone.
   run, grading is fail-safe on directories and links, a check without a whole-tree attestation
   is not evidence, the approved config bytes are the executed ones, and every arm records its
   exit code, final and attested patch hashes and check executions. An end-to-end offline
-  control drives the real runner with a fake OpenCode executable.
+  control drives the real runner with a fake OpenCode executable, a disposable approval file
+  and an empty home, so tests never touch the real approval or provider auth. The live and
+  offline paths share one stream decoder, only top-level error events are provider errors,
+  parent-directory links are refused, grader faults are excluded rather than scored, and the
+  default model is on the free allowlist.
