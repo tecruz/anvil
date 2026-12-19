@@ -101,14 +101,16 @@ it shows the workflow can still leave verification undone.
   the retained run records are bound to the pre-format bytes.
 - All four scripts' offline controls pass after the pass: 34 tests, 0 failures; typecheck clean.
 - Post-review fixes (not part of the executed runs): the manifest now accepts every captured
-  command form, the latest attested check is used and a later failure invalidates it,
-  out-of-scope changes fail grading, agent output is captured and classified (including
-  malformed or truncated event streams), approvals require an enforced spend cap plus a
-  fresh structured provider-limit attestation for paid models, only an explicit allowlist
-  counts as free, cost is summed as it streams (final line included) and can abort an arm,
+  command form, the latest attested check is used (a later failure invalidates it) and its
+  whole-tree fingerprint must match the final workspace, out-of-scope changes fail grading,
+  agent output is captured and the whole event stream validated (malformed, mixed or
+  incomplete streams are run faults), paid execution is refused because no provider-side
+  spending boundary can be verified, only an explicit allowlist counts as free, cost is
+  summed as it streams (final line included, invalid amounts ignored) and can abort an arm,
   the agent runs in a fresh home with only its provider's auth entry and a per-arm config
-  copy, check and hidden-test processes run against frozen workspace snapshots without host
-  credentials (the hidden test with a hard timeout), a broker integrity violation is a run
-  error, the approval hash binds fixture trees, hidden tests and reference fixes, verdicts
-  require five independent tasks and a task-level sign-test p below 0.05, and every arm
-  records its exit code, final and attested patch hashes and check executions.
+  copy that is re-hashed before every arm, check and hidden-test processes run against frozen
+  snapshots that reject links (the hidden test with a hard timeout), a broker integrity
+  violation is scored as a task failure rather than excluded, the approval hash binds fixture
+  trees, hidden tests and reference fixes, verdicts require five independent tasks and a
+  task-level sign-test p below 0.05, and every arm records its exit code, final and attested
+  patch hashes and check executions.

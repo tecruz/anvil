@@ -126,6 +126,46 @@ test('a patch changed during the check cannot earn a green attestation', async (
   assert.equal(calls, 2, 'the fingerprint must be sampled on both sides of execution')
 })
 
+test('an attested execution records the whole-tree fingerprint it saw', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'anvil-check-broker-tree-test-'))
+  const trusted = join(root, 'fixture')
+  const workdir = join(root, 'workdir')
+  mkdirSync(trusted)
+  mkdirSync(workdir)
+  const source = 'process.exit(0)\n'
+  writeFileSync(join(trusted, 'run-check.js'), source)
+  writeFileSync(join(workdir, 'run-check.js'), source)
+  const check = captureCheck('node run-check.js', 'run-check.js', trusted)
+  const broker = await startCheckBroker([check], workdir, '', () => ({
+    patchHash: 'patch-stable',
+    treeHash: 'tree-stable',
+  }))
+  t.after(async () => {
+    await broker.close()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+  const result = await launch(broker, workdir, ['run-check.js'])
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(broker.executions[0]?.patchHash, 'patch-stable')
+  assert.equal(broker.executions[0]?.treeHash, 'tree-stable')
+})
+
+test('a workspace containing a link is refused instead of followed', async (t) => {
+  const { workdir, broker } = await fixture(t)
+  const outside = mkdtempSync(join(tmpdir(), 'anvil-check-outside-'))
+  t.after(() => rmSync(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  try {
+    symlinkSync(outside, join(workdir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+  } catch {
+    t.skip('creating a link is not permitted on this host')
+    return
+  }
+  const result = await launch(broker, workdir, ['run-check.js'])
+  assert.notEqual(result.code, 0)
+  assert.equal(broker.executions.length, 0)
+  assert.match(broker.integrityError ?? '', /symbolic link/)
+})
+
 test('same-exit script replacement is rejected and the integrity error survives restoration', async (t) => {
   const { workdir, broker } = await fixture(t)
   writeFileSync(join(workdir, 'run-check.js'), "console.error('forged'); process.exit(1)\n")

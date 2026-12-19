@@ -18,6 +18,7 @@ import {
   preflightTask,
   redact,
   requireApproval,
+  requireFreeModel,
   runSpecHash,
   selectedTasks,
   spendDecision,
@@ -246,6 +247,9 @@ test('observed cost sums reported step costs and stays unknown when unreported',
   ].join('\n')
   assert.equal(parseObservedCostUsd(output), 0.35)
   assert.equal(parseObservedCostUsd('{"type":"text","part":{"text":"hi"}}\n'), null)
+  // Arbitrary nested objects and invalid amounts are not spend.
+  assert.equal(parseObservedCostUsd(`${JSON.stringify({ anything: { cost: 5, tokens: {} } })}\n`), null)
+  assert.equal(parseObservedCostUsd(`${JSON.stringify({ type: 'step_finish', part: { cost: -5 } })}\n`), null)
 })
 
 test('signal termination, stderr rate limits, bare errors and empty output are run faults', () => {
@@ -301,26 +305,31 @@ test('signal termination, stderr rate limits, bare errors and empty output are r
   assert.equal(nested.detail, 'quota exhausted')
 })
 
-test('malformed and truncated event streams are run faults, not task failures', () => {
-  const malformed = classifyAgentRun({
-    timedOut: false,
-    exitCode: 0,
-    stdout: 'this is not an event\n',
-    stderr: '',
-    spawnError: null,
-    timeoutMinutes: 5,
-  })
-  assert.equal(malformed.fault, 'the agent output was not a valid event stream')
-
-  const truncated = classifyAgentRun({
-    timedOut: false,
-    exitCode: 0,
-    stdout: `${JSON.stringify({ type: 'step_start' })}\n{"type":"step_fin`,
-    stderr: '',
-    spawnError: null,
-    timeoutMinutes: 5,
-  })
-  assert.equal(truncated.fault, 'the agent output ended mid-event')
+test('malformed, mixed and incomplete event streams are run faults, not task failures', () => {
+  const faultOf = (stdout: string): string | null =>
+    classifyAgentRun({
+      timedOut: false,
+      exitCode: 0,
+      stdout,
+      stderr: '',
+      spawnError: null,
+      timeoutMinutes: 5,
+    }).fault
+  assert.equal(faultOf('this is not an event\n'), 'the agent output was not a valid event stream')
+  assert.equal(
+    faultOf(`${JSON.stringify({ type: 'step_start' })}\n{"type":"step_fin`),
+    'the agent output ended mid-event',
+  )
+  // A stream that parses but never completed a step is not evidence that the agent ran.
+  assert.equal(faultOf('{}'), 'the agent stream did not end with a completed step')
+  assert.equal(faultOf(JSON.stringify({ type: 'step_start' })), 'the agent stream did not end with a completed step')
+  // One malformed line anywhere invalidates the whole stream.
+  assert.equal(
+    faultOf(`${JSON.stringify({})}\n{bad\n${JSON.stringify({})}`),
+    'the agent output contained a malformed event',
+  )
+  assert.equal(faultOf(`${JSON.stringify({})}\nnoise`), 'the agent output contained a malformed event')
+  assert.equal(faultOf(`${JSON.stringify({ type: 'step_finish' })}\n`), null)
 })
 
 test('spend stops the study when the cap is crossed or a paid arm reports no cost', () => {
@@ -361,42 +370,16 @@ test('an approval without an enforceable spend cap is refused, and a valid cap i
       approval,
       `${JSON.stringify({ schemaVersion: 1, specHash: 'spec-x', approvedBy: 'test', spendCapUsd: 3 })}\n`,
     )
-    assert.deepEqual(requireApproval(repoRoot, 'spec-x'), {
-      approvedBy: 'test',
-      spendCapUsd: 3,
-      providerLimit: null,
-    })
-    const fresh = new Date().toISOString()
-    // A free-form string, a stale attestation and a limit below the cap prove nothing.
-    for (const providerLimit of [
-      'account monthly limit',
-      { limitUsd: 10, checkedAt: '2020-01-01T00:00:00.000Z', scope: 'account' },
-      { limitUsd: 1, checkedAt: fresh, scope: 'account' },
-    ]) {
-      writeFileSync(
-        approval,
-        `${JSON.stringify({ schemaVersion: 1, specHash: 'spec-x', approvedBy: 'test', spendCapUsd: 3, providerLimit })}\n`,
-      )
-      assert.equal(requireApproval(repoRoot, 'spec-x').providerLimit, null)
-    }
-    writeFileSync(
-      approval,
-      `${JSON.stringify({
-        schemaVersion: 1,
-        specHash: 'spec-x',
-        approvedBy: 'test',
-        spendCapUsd: 3,
-        providerLimit: { limitUsd: 10, checkedAt: fresh, scope: 'account' },
-      })}\n`,
-    )
-    assert.deepEqual(requireApproval(repoRoot, 'spec-x').providerLimit, {
-      limitUsd: 10,
-      checkedAt: fresh,
-      scope: 'account',
-    })
+    assert.deepEqual(requireApproval(repoRoot, 'spec-x'), { approvedBy: 'test', spendCapUsd: 3 })
   } finally {
     writeFileSync(approval, previous)
   }
+})
+
+test('paid execution is refused: a local cap cannot verify a provider boundary', () => {
+  assert.throws(() => requireFreeModel('openai/gpt-test'), /paid execution is disabled/)
+  assert.throws(() => requireFreeModel('unknown/paid-free'), /paid execution is disabled/)
+  assert.doesNotThrow(() => requireFreeModel('opencode/deepseek-v4.1-flash-free'))
 })
 
 test('the runner refuses to run when the opt-in is absent', () => {

@@ -99,7 +99,10 @@ The primary comparison is the paired success rate difference (Anvil − plain).
 - The check and hidden-test processes run in a minimal environment (path, locale and
   platform basics only), never the host's credentials.
 
-## Analysis rule (frozen)
+## Analysis rule
+
+The executed runs used the predeclared rule as first written; the corrections below were
+applied after review and are marked as such.
 
 Pairs are `(task, repetition)`. A pair with a run error or a missing arm is excluded and
 counted. For each model group, over the usable pairs:
@@ -127,9 +130,11 @@ No pooling across models, no optional stopping, no rerun of failed pairs, and no
 a group with fewer than 5 usable pairs or fewer than 5 independent tasks: repetitions of one
 task are not new evidence. The task-level sign-test p must be below 0.05, so a handful of
 one-sided wins is not read as a direction. The executed runs predate this correction and used
-the repetition-level McNemar p, which treats repetitions as independent; their verdicts are
-unchanged at p = 0.0625 and 1. A saturated matrix (both arms succeed everywhere) is reported as
-inconclusive, not as success for Anvil.
+the repetition-level McNemar p, which treats repetitions as independent; reanalyzed on the
+retained records, both groups are unchanged (McNemar p = 1, task sign p = 1, inconclusive). The
+0.0625 value belongs to a synthetic five-task regression example, not to either group. A
+saturated matrix (both arms succeed everywhere) is reported as inconclusive, not as success for
+Anvil.
 
 ## Limitations
 
@@ -151,12 +156,10 @@ inconclusive, not as success for Anvil.
 Approved by the maintainer in session on 2026-12-18 ("Implement"), using cheap OpenAI and
 OpenCode models from his account. The executed study's USD 10 ceiling was a planning bound
 only and was **not enforced**; that defect is corrected for future runs: an approval must now
-declare a finite non-negative `spendCapUsd`, and a paid model is refused unless the approval
-also carries a fresh `providerLimit` attestation (`{ limitUsd >= spendCapUsd, checkedAt,
-scope }`), which the runner cannot verify against the provider and therefore treats as a
-prerequisite, not a guarantee. The runner refuses to start an arm once the summed cost
-reaches the cap, sums the provider cost reported in the agent's JSON event stream as it
-streams, kills the agent mid-arm if that cost passes the remaining budget, stops after an arm
-that crosses the cap, and stops after an arm whose paid model reports no cost. A zero cap
-refuses non-free models, and only ids on the explicit `FREE_MODELS` allowlist count as free.
-Cost remains `null` when the stream reports none.
+declare a finite non-negative `spendCapUsd`. Paid execution is now refused outright: the
+runner cannot verify a provider-side spending boundary, and a local cap that is checked after
+the provider has charged cannot enforce one. Only an explicitly allowlisted free model may
+run. For those, the runner still sums the provider cost reported in the agent's JSON event
+stream as it streams, kills the agent mid-arm if that cost passes the remaining budget, stops
+after an arm that crosses the cap, and stops after an arm whose model reports no cost. Cost
+remains `null` when the stream reports none.

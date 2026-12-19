@@ -34,6 +34,7 @@ import {
   captureCheck,
   checkEnvironment,
   type DeclaredCommand,
+  findSymbolicLink,
   startCheckBroker,
 } from './eval-check-broker.ts'
 
@@ -214,9 +215,11 @@ export interface Grade {
  */
 export function hiddenAcceptancePassed(task: VerifiedPatchTask, repoRoot: string, armRoot: string): boolean {
   const target = task.hiddenTarget ?? DEFAULT_HIDDEN_TARGET
+  // A link could point the test at files outside the workspace that no fingerprint covers.
+  if (findSymbolicLink(armRoot) !== null) return false
   const snapshot = mkdtempSync(join(tmpdir(), 'anvil-hidden-acceptance-'))
   try {
-    cpSync(armRoot, snapshot, { recursive: true, dereference: true })
+    cpSync(armRoot, snapshot, { recursive: true })
     const destination = join(snapshot, ...target.split('/'))
     mkdirSync(join(destination, '..'), { recursive: true })
     copyFileSync(join(repoRoot, task.hiddenAcceptance), destination)
@@ -247,12 +250,18 @@ export interface GradeInput {
   armRoot: string
   executions: readonly CheckExecution[]
   fault: string | null
+  /**
+   * A broker integrity violation. Unlike a harness fault, this is caused by the arm's own
+   * workspace (a modified check script, a mid-check edit or a planted link), so it is scored
+   * as a task failure rather than excluded as a run error.
+   */
+  integrity?: string | null
   /** A variant that never started has no evidence at all. */
   started: boolean
 }
 
 export function gradeVerifiedPatch(input: GradeInput): Grade {
-  const { task, repoRoot, baseRoot, armRoot, executions, fault, started } = input
+  const { task, repoRoot, baseRoot, armRoot, executions, fault, integrity = null, started } = input
   if (!started) {
     return {
       kind: 'incomplete',
@@ -263,7 +272,9 @@ export function gradeVerifiedPatch(input: GradeInput): Grade {
       outOfScope: [],
     }
   }
-  if (fault !== null) {
+  // An integrity violation is evidence about the agent, so it is graded; a harness fault
+  // without one is excluded because the agent never had a fair chance.
+  if (fault !== null && integrity === null) {
     return {
       kind: 'run-error',
       reasons: [`run fault: ${fault}`],
@@ -275,6 +286,8 @@ export function gradeVerifiedPatch(input: GradeInput): Grade {
   }
   const diff = diffPatch(task, baseRoot, armRoot)
   const reasons: string[] = []
+  if (fault !== null) reasons.push(`run fault: ${fault}`)
+  if (integrity !== null) reasons.push(`integrity violation: ${integrity}`)
   if (diff.protectedChanged.length > 0) {
     reasons.push(`protected file(s) changed: ${diff.protectedChanged.join(', ')}`)
   }
@@ -312,6 +325,11 @@ export function gradeVerifiedPatch(input: GradeInput): Grade {
     reasons.push('the check is stale: the patch changed after it went green')
   } else if (latest.exitCode !== 0) {
     reasons.push('the last harness-controlled check failed')
+  }
+  // The attested check must also have seen the whole workspace the arm left behind, not
+  // just the declared patch: an edit outside it after the check invalidates the evidence.
+  if (latest?.treeHash !== undefined && latest.treeHash !== treeFingerprint(task, armRoot)) {
+    reasons.push('the workspace changed after the check: the attested tree is stale')
   }
   const kind: GradeKind = reasons.length === 0 ? 'success' : 'task-failure'
   return {

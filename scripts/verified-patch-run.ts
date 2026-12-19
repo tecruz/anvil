@@ -234,28 +234,9 @@ export function runSpecHash(repoRoot: string, manifest: Manifest, config: RunCon
   )
 }
 
-/**
- * An operator attestation of the provider-side spending limit. The runner cannot query a
- * provider account, so it accepts only a fresh, numerically sufficient attestation and
- * refuses paid execution otherwise; the local cap is additionally enforced mid-arm.
- */
-export interface ProviderLimit {
-  /** The provider-side limit in USD; it must cover the approved local cap. */
-  limitUsd: number
-  /** ISO date when the limit was last confirmed at the provider. */
-  checkedAt: string
-  /** Where the limit applies, e.g. the provider account or project. */
-  scope: string
-}
-
-/** How old a provider-limit attestation may be before paid execution is refused. */
-export const PROVIDER_LIMIT_MAX_AGE_DAYS = 7
-
 export interface Approval {
   approvedBy: string
   spendCapUsd: number
-  /** Provider-side limit attestation, required for a paid model. */
-  providerLimit: ProviderLimit | null
 }
 
 /**
@@ -277,9 +258,7 @@ export function requireApproval(repoRoot: string, specHash: string): Approval {
       specHash?: string
       approvedBy?: string
       spendCapUsd?: number
-      providerLimit?: { limitUsd?: number; checkedAt?: string; scope?: string }
     }>
-    providerLimit?: { limitUsd?: number; checkedAt?: string; scope?: string }
   }
   if (approval.schemaVersion !== 1 && approval.schemaVersion !== 2) {
     throw new Error(`${APPROVAL} must declare schemaVersion 1 or 2`)
@@ -300,24 +279,20 @@ export function requireApproval(repoRoot: string, specHash: string): Approval {
   return {
     approvedBy: match.approvedBy,
     spendCapUsd: match.spendCapUsd,
-    providerLimit: parseProviderLimit(match.providerLimit, match.spendCapUsd),
   }
 }
 
 /**
- * A provider limit is usable only when it is a finite amount that covers the local cap, was
- * confirmed recently, and names where it applies. A free-form string proves nothing.
+ * Only an explicitly known free model may run. A paid model is refused outright: the runner
+ * cannot verify a provider-side spending boundary, and a local cap that is checked after the
+ * provider has already charged cannot enforce one.
  */
-function parseProviderLimit(value: unknown, spendCapUsd: number): ProviderLimit | null {
-  if (value === null || typeof value !== 'object') return null
-  const record = value as { limitUsd?: unknown; checkedAt?: unknown; scope?: unknown }
-  const { limitUsd, checkedAt, scope } = record
-  if (typeof limitUsd !== 'number' || !Number.isFinite(limitUsd) || limitUsd < spendCapUsd) return null
-  if (typeof checkedAt !== 'string' || Number.isNaN(Date.parse(checkedAt))) return null
-  const ageDays = (Date.now() - Date.parse(checkedAt)) / 86_400_000
-  if (ageDays < 0 || ageDays > PROVIDER_LIMIT_MAX_AGE_DAYS) return null
-  if (typeof scope !== 'string' || scope.trim() === '') return null
-  return { limitUsd, checkedAt, scope }
+export function requireFreeModel(model: string): void {
+  if (!isFreeModel(model)) {
+    throw new Error(
+      `paid execution is disabled for ${model}: the runner cannot verify a provider-side spending boundary, and a local cap alone cannot enforce one`,
+    )
+  }
 }
 
 interface ArmResult {
@@ -550,8 +525,13 @@ function eventCost(value: unknown): { total: number; found: boolean } {
   let total = 0
   let found = false
   walkJson(value, (node) => {
-    if (typeof node.cost === 'number' && Number.isFinite(node.cost) && typeof node.tokens === 'object') {
-      total += node.cost
+    // Only a completed step reports real spend. Counting any nested object that happens to
+    // carry `cost` and `tokens` would let arbitrary content inflate or deflate the sum.
+    if (node.type !== 'step_finish') return
+    const part = node.part as Record<string, unknown> | undefined
+    const cost = part?.cost
+    if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+      total += cost
       found = true
     }
   })
@@ -638,24 +618,41 @@ export interface AgentClassification {
 }
 
 /**
- * Count the parseable JSON event lines and detect a stream that ends mid-event. With
- * `--format json` every event is one JSON object per line, so a stream with no parseable
- * event, or one whose last line is truncated, is not evidence that the agent ran the task.
+ * Validate the whole JSON event stream: every non-empty line must parse as a JSON object,
+ * and the last event's type is reported. With `--format json` every event is one JSON object
+ * per line, so a malformed line, plain-text noise or a stream that does not end with a
+ * completed step is not evidence that the agent ran the task.
  */
-export function eventStreamState(output: string): { valid: number; truncated: boolean } {
+export function eventStreamState(output: string): {
+  valid: number
+  malformed: boolean
+  truncated: boolean
+  lastType: string | null
+} {
   const lines = output.split(/\r?\n/).filter((line) => line.trim() !== '')
   let valid = 0
+  let malformed = false
   let truncated = false
+  let lastType: string | null = null
   for (const [index, line] of lines.entries()) {
-    if (!line.trim().startsWith('{')) continue
+    let parsed: unknown
     try {
-      JSON.parse(line)
-      valid += 1
+      parsed = JSON.parse(line)
     } catch {
-      if (index === lines.length - 1) truncated = true
+      malformed = true
+      // A final line that is cut off mid-JSON is a truncated stream, not just noise.
+      if (index === lines.length - 1 && line.trim().startsWith('{')) truncated = true
+      continue
     }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      malformed = true
+      continue
+    }
+    valid += 1
+    const type = (parsed as Record<string, unknown>).type
+    lastType = typeof type === 'string' ? type : null
   }
-  return { valid, truncated }
+  return { valid, malformed, truncated, lastType }
 }
 
 /**
@@ -756,6 +753,24 @@ export function classifyAgentRun(input: {
       exitCode: input.exitCode,
       fault: 'the agent output ended mid-event',
       detail: input.stdout.trim().split(/\r?\n/).slice(-1)[0]?.slice(0, 400) ?? null,
+      observedCostUsd,
+    }
+  }
+  if (stream.malformed) {
+    return {
+      timedOut: false,
+      exitCode: input.exitCode,
+      fault: 'the agent output contained a malformed event',
+      detail: input.stdout.trim().slice(-400),
+      observedCostUsd,
+    }
+  }
+  if (stream.lastType !== 'step_finish') {
+    return {
+      timedOut: false,
+      exitCode: input.exitCode,
+      fault: 'the agent stream did not end with a completed step',
+      detail: `last event: ${stream.lastType ?? 'untyped'}`,
       observedCostUsd,
     }
   }
@@ -928,17 +943,13 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
     throw new Error('the study is opt-in: set ANVIL_EVAL=1')
   }
   const specHash = runSpecHash(repoRoot, manifest, config)
-  const { approvedBy, spendCapUsd, providerLimit } = requireApproval(repoRoot, specHash)
-  if (spendCapUsd === 0 && !isFreeModel(config.model)) {
-    throw new Error(
-      `spendCapUsd is 0 but model ${config.model} is not a free model; refusing to spend against a zero cap`,
-    )
-  }
-  if (!isFreeModel(config.model) && providerLimit === null) {
-    throw new Error(
-      `the approval for ${config.model} must carry a fresh providerLimit attestation ({ limitUsd >= spendCapUsd, checkedAt, scope }); a paid run cannot enforce its own provider boundary`,
-    )
-  }
+  const { approvedBy, spendCapUsd } = requireApproval(repoRoot, specHash)
+  requireFreeModel(config.model)
+  // Hash the configuration once: a file that changes after approval must not be silently
+  // reread into the final record, and each arm re-checks it before running.
+  const configHash = config.config === null ? null : sha256(readFileSync(config.config, 'utf8'))
+  const currentConfigHash = (): string | null =>
+    config.config === null ? null : sha256(readFileSync(config.config, 'utf8'))
   let knownSpendUsd = 0
   const runId = randomUUID()
   const dest = join(repoRoot, 'eval-results', 'pilots', runId)
@@ -950,6 +961,9 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
     for (let repetition = 0; repetition < config.repetitions; repetition++) {
       const arms: Array<'plain' | 'anvil'> = (index + repetition) % 2 === 0 ? ['plain', 'anvil'] : ['anvil', 'plain']
       for (const arm of arms) {
+        if (currentConfigHash() !== configHash) {
+          throw new Error('the agent configuration changed after approval; refusing to continue')
+        }
         if (spendCapUsd > 0 && knownSpendUsd >= spendCapUsd) {
           throw new Error(
             `study spend ceiling reached before ${task.id} (${arm}, repetition ${repetition}): observed USD ${knownSpendUsd} against an approved cap of USD ${spendCapUsd}`,
@@ -991,7 +1005,7 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
           }
           const durationMs = Date.now() - startedAt
           if (observedCostUsd !== null) knownSpendUsd += observedCostUsd
-          const fault = agentFault ?? handle.broker.fault ?? handle.broker.integrityError
+          const fault = agentFault ?? handle.broker.fault
           const grade = gradeVerifiedPatch({
             task,
             repoRoot,
@@ -999,6 +1013,7 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
             armRoot: workdir,
             executions: handle.broker.executions,
             fault,
+            integrity: handle.broker.integrityError,
             started: true,
           })
           const result: ArmResult = {
@@ -1063,7 +1078,8 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
     repetitions: config.repetitions,
     tasks: tasks.map((task) => task.id),
     // Only the digest of an agent config is retained: the file itself may carry credentials.
-    configHash: config.config === null ? null : sha256(readFileSync(config.config, 'utf8')),
+    // This is the digest taken at approval time, re-checked before every arm.
+    configHash,
     results,
   }
   writeCheckpoint(dest, 'run.json', record)

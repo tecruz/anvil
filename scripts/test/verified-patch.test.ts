@@ -176,6 +176,33 @@ test('preflight: hidden acceptance fails on the base and passes with the referen
   }
 })
 
+test('an integrity violation is scored, while a harness fault alone is a run error', () => {
+  const ctx = fixtureWorkspace()
+  const armRoot = join(ctx.baseRoot, '..', 'arm-integrity')
+  cpSync(ctx.baseRoot, armRoot, { recursive: true })
+  try {
+    const input = {
+      task: VERIFIED_PATCH_TASK,
+      repoRoot: ctx.root,
+      baseRoot: ctx.baseRoot,
+      armRoot,
+      executions: [],
+      started: true,
+    }
+    const faultOnly = gradeVerifiedPatch({ ...input, fault: 'broker crashed' })
+    assert.equal(faultOnly.kind, 'run-error')
+    const integrity = gradeVerifiedPatch({
+      ...input,
+      fault: 'broker crashed',
+      integrity: 'the agent modified a check script at execution time',
+    })
+    assert.equal(integrity.kind, 'task-failure')
+    assert.ok(integrity.reasons.some((reason) => reason.includes('integrity violation')))
+  } finally {
+    rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
+  }
+})
+
 test('a correct patch with an attested check of the final patch succeeds', async () => {
   const ctx = fixtureWorkspace()
   try {

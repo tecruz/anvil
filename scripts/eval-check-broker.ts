@@ -1,6 +1,17 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join, relative } from 'node:path'
@@ -29,6 +40,11 @@ export interface CheckExecution {
    * with the final patch so a check that went green before the last edit is not counted.
    */
   patchHash?: string
+  /**
+   * Whole-workspace fingerprint at execution time. A grader compares it with the final tree
+   * so a check is attested only when it saw the workspace the arm left behind.
+   */
+  treeHash?: string
 }
 
 /**
@@ -146,6 +162,25 @@ export function checkEnvironment(directory: string): NodeJS.ProcessEnv {
   return env
 }
 
+/**
+ * The first symbolic link or junction under `root`, relative, or null. Snapshots must not
+ * follow links: a link can point outside the workspace at content no fingerprint covers.
+ */
+export function findSymbolicLink(root: string): string | null {
+  const walk = (dir: string, prefix: string): string | null => {
+    for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (lstatSync(join(root, rel)).isSymbolicLink()) return rel
+      if (entry.isDirectory()) {
+        const found = walk(join(dir, entry.name), rel)
+        if (found !== null) return found
+      }
+    }
+    return null
+  }
+  return walk('', '')
+}
+
 export async function startCheckBroker(
   checks: readonly CapturedCheck[],
   workdir: string,
@@ -226,11 +261,15 @@ export async function startCheckBroker(
       // Freeze the workspace for the duration of the check. The check runs against a copy,
       // so an edit to the live tree during execution cannot influence a green result, and a
       // before/after fingerprint of the copy detects edits made by the check itself.
+      const link = findSymbolicLink(root)
+      if (link !== null) {
+        integrityError = `the workspace contains a symbolic link (${link}); execution evidence is invalid`
+        reply(response, 409, { error: integrityError })
+        return
+      }
       const snapshot = mkdtempSync(join(tmpdir(), 'anvil-check-snapshot-'))
       try {
-        // Dereference links: a copied link would let the check read files outside the
-        // workspace that the fingerprint never sees.
-        cpSync(root, snapshot, { recursive: true, dereference: true })
+        cpSync(root, snapshot, { recursive: true })
         const snapshotRoot = realpathSync.native(snapshot)
         const snapshotDirectory = parts.length === 0 ? snapshotRoot : realpathSync.native(join(snapshotRoot, ...parts))
         let current: string | null = null
@@ -283,7 +322,7 @@ export async function startCheckBroker(
           stderr,
           at: new Date().toISOString(),
           cwd: recordedCwd,
-          ...(before === null ? {} : { patchHash: before.patchHash }),
+          ...(before === null ? {} : { patchHash: before.patchHash, treeHash: before.treeHash }),
         }
         executions.push(execution)
         reply(response, 200, execution)
