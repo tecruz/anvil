@@ -184,6 +184,30 @@ function pairValue(args: string[], flag: string): string | undefined {
 }
 
 describe('the dispatch runtime', () => {
+  test('shutdown during membership verification refuses before spawn', async () => {
+    const selection = freshSelection()
+    const orderId = approved(selection)
+    const controller = new AbortController()
+    const runtime = await createDispatchRuntime(
+      runtimeOptions({
+        verifyMembership: async () => {
+          controller.abort()
+          return true
+        },
+        run: async () => assert.fail('shutdown spawned a child'),
+      }),
+    )
+    try {
+      const result = await runtime.launch({ orderId, selection, signal: controller.signal })
+      assert.equal(result.detail, 'session-shutdown')
+      assert.equal(stateOf(orderId), 'REFUSED')
+      assert.equal(receiptOf(orderId), 'absent')
+      assert.equal(existsSync(join(worktree, '.anvil', 'dispatch', `${orderId}-prompt.md`)), false)
+    } finally {
+      await runtime.close()
+    }
+  })
+
   test('a refresh during locked membership verification invalidates approval before any write or spawn', async () => {
     const selection = freshSelection()
     const orderId = approved(selection)

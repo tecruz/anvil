@@ -22,6 +22,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
+import { runProcess } from '@anvil/core'
 import type { OfficeSnapshot } from '@anvil/dashboard'
 import { claimStatuses, writeClaims } from '@anvil/worktrees'
 import { DISPATCH_MODEL_HOST } from '../src/office/dispatch-agent.ts'
@@ -289,16 +290,27 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
   }, async () => {
     const { store, selection } = await linkedClaim()
     const orderId = approved(store, selection)
-    const runtime = await runtimeFor(store)
+    const controller = new AbortController()
+    let timer: NodeJS.Timeout | undefined
+    const runtime = await runtimeFor(store, {
+      // Start the cancellation clock after the real spawn. Git revalidation
+      // can itself take longer than 500 ms on a loaded host.
+      run: ({ file, args, onSpawn, ...options }) =>
+        runProcess(file, args, {
+          ...options,
+          onSpawn(pid) {
+            onSpawn(pid)
+            timer = setTimeout(() => controller.abort(), 500)
+          },
+        }),
+    })
     try {
-      const controller = new AbortController()
-      const launched = runtime.launch({ orderId, selection, signal: controller.signal })
-      setTimeout(() => controller.abort(), 500)
-      const result = await launched
+      const result = await runtime.launch({ orderId, selection, signal: controller.signal })
       assert.equal(result.outcome, 'CANCELLED-RUNNING', `launch outcome: ${result.outcome} (${result.detail})`)
       assert.equal(result.detail, 'cancelled-after-teardown')
       assert.equal(receiptOutcome(store, orderId), 'CANCELLED-RUNNING')
     } finally {
+      clearTimeout(timer)
       await runtime.close()
     }
   })
