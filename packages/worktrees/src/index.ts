@@ -54,6 +54,7 @@ import {
   removeWorktree,
   resolveBaseRef,
   sameCanonicalPath,
+  useNoLazyFetch,
   type WorktreeStatus,
   type WorktreeStatusOptions,
   withRepoLock,
@@ -1256,8 +1257,6 @@ export interface ClaimMembershipResult {
   reason: string | null
 }
 
-const MEMBERSHIP_GUARD = ['--no-pager', '--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false'] as const
-
 const CLAIM_ROOT_CHANGED_REASON = 'claim worktree root changed while it was being read'
 
 /** Read a single path/ref from Git output, removing exactly one final newline. */
@@ -1384,10 +1383,19 @@ export async function verifyClaimWorktreeMembership(
     return rootChanged()
   }
 
+  // `--no-lazy-fetch` is Git 2.45+; on an older Git it is kept only for a promisor
+  // repository, where failing closed beats an implicit fetch.
+  const membershipGuard = [
+    '--no-pager',
+    '--no-optional-locks',
+    ...((await useNoLazyFetch(run, { cwd: canonicalClaim, env })) ? ['--no-lazy-fetch'] : []),
+    '-c',
+    'core.fsmonitor=false',
+  ]
   const read = async (cwd: string, args: string[]): Promise<string | null> => {
     let result: RunResult
     try {
-      result = await run([...MEMBERSHIP_GUARD, ...args], { cwd, env })
+      result = await run([...membershipGuard, ...args], { cwd, env })
     } catch {
       return null
     }

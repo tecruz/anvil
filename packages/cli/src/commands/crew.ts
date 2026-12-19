@@ -31,7 +31,14 @@ import {
   runProcess,
   tokenizeCommand,
 } from '@anvil/core'
-import { gitDirFromMetadata, readOnlyGitEnv, sameCanonicalPath, withDirectoryLock } from '@anvil/git'
+import {
+  git,
+  gitDirFromMetadata,
+  readOnlyGitEnv,
+  sameCanonicalPath,
+  useNoLazyFetch,
+  withDirectoryLock,
+} from '@anvil/git'
 import { buildProfile, verificationPlan } from '@anvil/profile'
 import { requireCapability } from '@anvil/providers'
 import { repositoryOf, type Ticket, type TicketRef } from '@anvil/tickets'
@@ -378,12 +385,14 @@ export async function worktreeRevision(worktree: string): Promise<string | null>
  * result is a commit id, never a dirty-state claim.
  */
 export async function headRevision(worktree: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  const head = await runProcess(
-    'git',
-    // --no-lazy-fetch keeps a promisor repository from fetching a missing commit; on older Git
-    // the unknown option makes the probe fail closed and the revision is reported as unknown.
-    ['--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false', 'rev-parse', '--verify', 'HEAD^{commit}'],
-    { cwd: worktree, env: readOnlyGitEnv(env) },
+  const readEnv = readOnlyGitEnv(env)
+  // --no-lazy-fetch keeps a promisor repository from fetching a missing commit. It is Git
+  // 2.45+, so an older Git gets it only for a promisor repository, where failing closed is
+  // better than an implicit fetch; otherwise the probe can still answer.
+  const lazyGuard = (await useNoLazyFetch(git, { cwd: worktree, env: readEnv })) ? ['--no-lazy-fetch'] : []
+  const head = await git(
+    ['--no-optional-locks', ...lazyGuard, '-c', 'core.fsmonitor=false', 'rev-parse', '--verify', 'HEAD^{commit}'],
+    { cwd: worktree, env: readEnv },
   )
   return head.exitCode === 0 ? head.stdout.trim() : null
 }

@@ -116,6 +116,37 @@ export function clearGitRepositoryOverrides(env: NodeJS.ProcessEnv = process.env
   return copy
 }
 
+let noLazyFetchSupport: boolean | null = null
+
+/**
+ * Whether `--no-lazy-fetch` may be passed in this environment.
+ *
+ * The flag is Git 2.45+. On an older Git an ordinary repository must keep working, so the
+ * flag is dropped -- but a configured promisor remote still asks for it: the read then
+ * fails closed instead of triggering an implicit fetch. The version answer is cached per
+ * process. An injected runner is left alone, because the caller defines its argv.
+ */
+export async function useNoLazyFetch(
+  run: GitRunner,
+  options: { cwd: string; env?: NodeJS.ProcessEnv },
+): Promise<boolean> {
+  if (run !== git) return true
+  if (noLazyFetchSupport === null) {
+    const version = await run(['--version'], options.env === undefined ? {} : { env: options.env })
+    const match = /git version (\d+)\.(\d+)/.exec(version.stdout)
+    noLazyFetchSupport =
+      version.exitCode !== 0 || match === null
+        ? true
+        : Number(match[1]) > 2 || (Number(match[1]) === 2 && Number(match[2]) >= 45)
+  }
+  if (noLazyFetchSupport) return true
+  const promisor = await probePromisorRemote(options.cwd, {
+    ...(options.env === undefined ? {} : { env: options.env }),
+    run,
+  })
+  return promisor.present
+}
+
 /** The process options {@link git} runs with. Exported so the timeout policy is testable. */
 export function gitProcessOptions(options: RunOptions = {}): {
   cwd?: string
@@ -634,18 +665,6 @@ export function parseWorktreeListPorcelainZ(output: string): WorktreePorcelainEn
   return entries
 }
 
-const WORKTREE_PORCELAIN_Z_ARGS = [
-  '--no-pager',
-  '--no-optional-locks',
-  '--no-lazy-fetch',
-  '-c',
-  'core.fsmonitor=false',
-  'worktree',
-  'list',
-  '--porcelain',
-  '-z',
-] as const
-
 /**
  * List registered worktrees through the read-only NUL-safe porcelain form.
  *
@@ -658,10 +677,24 @@ export async function listWorktreesPorcelainZ(
   options: { env?: NodeJS.ProcessEnv; run?: GitRunner } = {},
 ): Promise<WorktreePorcelainEntry[]> {
   const run = options.run ?? git
-  const result = await run([...WORKTREE_PORCELAIN_Z_ARGS], {
-    cwd,
-    env: readOnlyGitEnv(options.env ?? process.env),
-  })
+  const env = readOnlyGitEnv(options.env ?? process.env)
+  const lazyGuard = (await useNoLazyFetch(run, { cwd, ...(options.env === undefined ? {} : { env }) }))
+    ? ['--no-lazy-fetch']
+    : []
+  const result = await run(
+    [
+      '--no-pager',
+      '--no-optional-locks',
+      ...lazyGuard,
+      '-c',
+      'core.fsmonitor=false',
+      'worktree',
+      'list',
+      '--porcelain',
+      '-z',
+    ],
+    { cwd, env },
+  )
   if (result.exitCode !== 0 || result.stderr.trim() !== '') {
     const detail = result.stderr.trim() || `exit ${result.exitCode}`
     throw new Error(`git worktree list --porcelain -z failed: ${detail}`)
@@ -995,10 +1028,15 @@ export async function worktreeStatus(
   options: WorktreeStatusOptions = {},
 ): Promise<WorktreeStatus> {
   // The dashboard calls this on every load/refresh, so every probe must be read-only: no index
-  // refresh, no fsmonitor/filter helpers, no lazy fetch. On Git older than 2.45 the unknown
-  // --no-lazy-fetch option fails closed rather than silently fetching.
+  // refresh, no fsmonitor/filter helpers, no lazy fetch. `--no-lazy-fetch` exists only in Git
+  // 2.45+, so an older Git gets it only when a promisor remote makes the read worth failing
+  // closed: dropping it there would let an implicit fetch run.
   const readEnv = readOnlyGitEnv(options.env ?? process.env)
-  const base = ['--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false']
+  const lazyGuard =
+    (await useNoLazyFetch(run, { cwd, ...(options.env === undefined ? {} : { env: options.env }) })) === true
+      ? ['--no-lazy-fetch']
+      : []
+  const base = ['--no-optional-locks', ...lazyGuard, '-c', 'core.fsmonitor=false']
   const optionsWithEnv = { cwd, env: readEnv }
   let call: (args: string[]) => Promise<RunResult>
 
@@ -1044,7 +1082,7 @@ export async function worktreeStatus(
         [
           '--no-pager',
           '--no-optional-locks',
-          '--no-lazy-fetch',
+          ...lazyGuard,
           '-c',
           'core.fsmonitor=false',
           '-c',
