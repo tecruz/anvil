@@ -271,6 +271,14 @@ export async function startCheckBroker(
       try {
         cpSync(root, snapshot, { recursive: true })
         const snapshotRoot = realpathSync.native(snapshot)
+        // Re-check the copy, not only the source: a link created between the check above
+        // and the copy would otherwise be preserved into the executed snapshot.
+        const copiedLink = findSymbolicLink(snapshotRoot)
+        if (copiedLink !== null) {
+          integrityError = `the workspace contains a symbolic link (${copiedLink}); execution evidence is invalid`
+          reply(response, 409, { error: integrityError })
+          return
+        }
         const snapshotDirectory = parts.length === 0 ? snapshotRoot : realpathSync.native(join(snapshotRoot, ...parts))
         let current: string | null = null
         try {

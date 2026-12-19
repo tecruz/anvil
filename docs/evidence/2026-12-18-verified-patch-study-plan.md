@@ -161,5 +161,6 @@ runner cannot verify a provider-side spending boundary, and a local cap that is 
 the provider has charged cannot enforce one. Only an explicitly allowlisted free model may
 run. For those, the runner still sums the provider cost reported in the agent's JSON event
 stream as it streams, kills the agent mid-arm if that cost passes the remaining budget, stops
-after an arm that crosses the cap, and stops after an arm whose model reports no cost. Cost
-remains `null` when the stream reports none.
+after an arm that crosses the cap, and stops after an arm whose paid model reports no cost
+(free models are exempt: they have no spend to meter). Cost remains `null` when the stream
+reports none.

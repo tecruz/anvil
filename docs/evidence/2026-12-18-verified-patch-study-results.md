@@ -112,5 +112,8 @@ it shows the workflow can still leave verification undone.
   snapshots that reject links (the hidden test with a hard timeout), a broker integrity
   violation is scored as a task failure rather than excluded, the approval hash binds fixture
   trees, hidden tests and reference fixes, verdicts require five independent tasks and a
-  task-level sign-test p below 0.05, and every arm records its exit code, final and attested
-  patch hashes and check executions.
+  task-level sign-test p below 0.05, only a normal stop reason counts as a completed agent
+  run, grading is fail-safe on directories and links, a check without a whole-tree attestation
+  is not evidence, the approved config bytes are the executed ones, and every arm records its
+  exit code, final and attested patch hashes and check executions. An end-to-end offline
+  control drives the real runner with a fake OpenCode executable.

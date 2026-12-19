@@ -231,7 +231,7 @@ test('agent output is classified: provider errors and exits are run faults, not 
   const clean = classifyAgentRun({
     timedOut: false,
     exitCode: 0,
-    stdout: `${JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', cost: 0.004, tokens: { input: 10 } } })}\n`,
+    stdout: `${JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', reason: 'stop', cost: 0.004, tokens: { input: 10 } } })}\n`,
     stderr: '',
     spawnError: null,
     timeoutMinutes: 5,
@@ -250,6 +250,12 @@ test('observed cost sums reported step costs and stays unknown when unreported',
   // Arbitrary nested objects and invalid amounts are not spend.
   assert.equal(parseObservedCostUsd(`${JSON.stringify({ anything: { cost: 5, tokens: {} } })}\n`), null)
   assert.equal(parseObservedCostUsd(`${JSON.stringify({ type: 'step_finish', part: { cost: -5 } })}\n`), null)
+  assert.equal(
+    parseObservedCostUsd(
+      `${JSON.stringify({ type: 'text', part: { data: { type: 'step_finish', part: { cost: 12 } } } })}\n`,
+    ),
+    null,
+  )
 })
 
 test('signal termination, stderr rate limits, bare errors and empty output are run faults', () => {
@@ -320,16 +326,31 @@ test('malformed, mixed and incomplete event streams are run faults, not task fai
     faultOf(`${JSON.stringify({ type: 'step_start' })}\n{"type":"step_fin`),
     'the agent output ended mid-event',
   )
-  // A stream that parses but never completed a step is not evidence that the agent ran.
-  assert.equal(faultOf('{}'), 'the agent stream did not end with a completed step')
+  // An untyped object is not a recognized event.
+  assert.equal(faultOf('{}'), 'the agent output was not a valid event stream')
   assert.equal(faultOf(JSON.stringify({ type: 'step_start' })), 'the agent stream did not end with a completed step')
   // One malformed line anywhere invalidates the whole stream.
   assert.equal(
     faultOf(`${JSON.stringify({})}\n{bad\n${JSON.stringify({})}`),
+    'the agent output was not a valid event stream',
+  )
+  assert.equal(faultOf(`${JSON.stringify({})}\nnoise`), 'the agent output was not a valid event stream')
+  assert.equal(
+    faultOf(`${JSON.stringify({ type: 'step_start' })}\n{bad\n${JSON.stringify({ type: 'step_start' })}`),
     'the agent output contained a malformed event',
   )
-  assert.equal(faultOf(`${JSON.stringify({})}\nnoise`), 'the agent output contained a malformed event')
-  assert.equal(faultOf(`${JSON.stringify({ type: 'step_finish' })}\n`), null)
+  assert.equal(
+    faultOf(`${JSON.stringify({})}\n${JSON.stringify({ type: 'step_finish', part: { reason: 'stop' } })}`),
+    'the agent output contained a malformed event',
+  )
+  // A finished step is not a finished task: only a normal stop completes the run.
+  for (const reason of ['tool-calls', 'length', 'content-filter']) {
+    assert.equal(
+      faultOf(`${JSON.stringify({ type: 'step_finish', part: { reason } })}\n`),
+      'the agent stopped without completing',
+    )
+  }
+  assert.equal(faultOf(`${JSON.stringify({ type: 'step_finish', part: { reason: 'stop' } })}\n`), null)
 })
 
 test('spend stops the study when the cap is crossed or a paid arm reports no cost', () => {

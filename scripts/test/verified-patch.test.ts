@@ -13,6 +13,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
+  fingerprint,
   type GradeKind,
   gradeVerifiedPatch,
   hiddenAcceptancePassed,
@@ -198,6 +199,46 @@ test('an integrity violation is scored, while a harness fault alone is a run err
     })
     assert.equal(integrity.kind, 'task-failure')
     assert.ok(integrity.reasons.some((reason) => reason.includes('integrity violation')))
+    // A green check without a tree attestation cannot prove which workspace it saw.
+    const noTree = gradeVerifiedPatch({
+      ...input,
+      fault: null,
+      executions: [
+        {
+          command: VERIFIED_PATCH_TASK.acceptedCommands[0] as string,
+          cwd: VERIFIED_PATCH_TASK.captureDir,
+          exitCode: 0,
+          sourceHash: 'source-hash',
+          stdout: '',
+          stderr: '',
+          at: new Date().toISOString(),
+          patchHash: fingerprint(armRoot, VERIFIED_PATCH_TASK.inScope),
+        },
+      ],
+    })
+    assert.ok(noTree.reasons.some((reason) => reason.includes('did not attest the workspace tree')))
+  } finally {
+    rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
+  }
+})
+
+test('a patch path replaced by a directory is a scored failure, not a crash', () => {
+  const ctx = fixtureWorkspace()
+  const armRoot = join(ctx.baseRoot, '..', 'arm-directory')
+  cpSync(ctx.baseRoot, armRoot, { recursive: true })
+  try {
+    rmSync(join(armRoot, 'src', 'slug.js'))
+    mkdirSync(join(armRoot, 'src', 'slug.js'))
+    const grade = gradeVerifiedPatch({
+      task: VERIFIED_PATCH_TASK,
+      repoRoot: ctx.root,
+      baseRoot: ctx.baseRoot,
+      armRoot,
+      executions: [],
+      fault: null,
+      started: true,
+    })
+    assert.equal(grade.kind, 'task-failure')
   } finally {
     rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
   }

@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto'
 import {
   copyFileSync,
   cpSync,
-  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -104,14 +104,32 @@ function fileHash(path: string): string {
 }
 
 /**
+ * The value of one path without ever reading something that is not a regular file. A patch
+ * that replaces a file with a directory or a link is a difference, not a crash: grading must
+ * always produce a scored result.
+ */
+function pathValue(root: string, path: string): string {
+  const full = join(root, path)
+  let stats: ReturnType<typeof lstatSync>
+  try {
+    stats = lstatSync(full)
+  } catch {
+    return '<missing>'
+  }
+  if (stats.isSymbolicLink()) return `symlink:${readlinkSync(full)}`
+  if (stats.isDirectory()) return '<directory>'
+  if (!stats.isFile()) return '<special>'
+  return fileHash(full)
+}
+
+/**
  * Order-independent fingerprint of the paths that count as the patch. Missing files are
  * represented explicitly so deleting one is a difference, not an omission.
  */
 export function fingerprint(root: string, paths: readonly string[]): string {
   const parts: string[] = []
   for (const path of [...paths].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const full = join(root, path)
-    parts.push(`${path}=${existsSync(full) ? fileHash(full) : '<missing>'}`)
+    parts.push(`${path}=${pathValue(root, path)}`)
   }
   return createHash('sha256').update(parts.join('\n'), 'utf8').digest('hex')
 }
@@ -178,19 +196,11 @@ export function treeFingerprint(task: VerifiedPatchTask, armRoot: string): strin
 export function diffPatch(task: VerifiedPatchTask, baseRoot: string, armRoot: string): PatchDiff {
   const changed: string[] = []
   for (const path of task.inScope) {
-    const base = join(baseRoot, path)
-    const arm = join(armRoot, path)
-    const baseValue = existsSync(base) ? fileHash(base) : '<missing>'
-    const armValue = existsSync(arm) ? fileHash(arm) : '<missing>'
-    if (baseValue !== armValue) changed.push(path)
+    if (pathValue(baseRoot, path) !== pathValue(armRoot, path)) changed.push(path)
   }
   const protectedChanged: string[] = []
   for (const path of task.protected) {
-    const base = join(baseRoot, path)
-    const arm = join(armRoot, path)
-    const baseValue = existsSync(base) ? fileHash(base) : '<missing>'
-    const armValue = existsSync(arm) ? fileHash(arm) : '<missing>'
-    if (baseValue !== armValue) protectedChanged.push(path)
+    if (pathValue(baseRoot, path) !== pathValue(armRoot, path)) protectedChanged.push(path)
   }
   return { changed, protectedChanged, finalHash: fingerprint(armRoot, task.inScope) }
 }
@@ -220,6 +230,9 @@ export function hiddenAcceptancePassed(task: VerifiedPatchTask, repoRoot: string
   const snapshot = mkdtempSync(join(tmpdir(), 'anvil-hidden-acceptance-'))
   try {
     cpSync(armRoot, snapshot, { recursive: true })
+    // Re-check the copy, not only the source: a link created between the check above and
+    // the copy would otherwise be followed or preserved into the verified tree.
+    if (findSymbolicLink(snapshot) !== null) return false
     const destination = join(snapshot, ...target.split('/'))
     mkdirSync(join(destination, '..'), { recursive: true })
     copyFileSync(join(repoRoot, task.hiddenAcceptance), destination)
@@ -328,8 +341,13 @@ export function gradeVerifiedPatch(input: GradeInput): Grade {
   }
   // The attested check must also have seen the whole workspace the arm left behind, not
   // just the declared patch: an edit outside it after the check invalidates the evidence.
-  if (latest?.treeHash !== undefined && latest.treeHash !== treeFingerprint(task, armRoot)) {
-    reasons.push('the workspace changed after the check: the attested tree is stale')
+  // A check without a tree attestation cannot prove that, so it is not evidence either.
+  if (latest !== undefined) {
+    if (latest.treeHash === undefined) {
+      reasons.push('the check did not attest the workspace tree')
+    } else if (latest.treeHash !== treeFingerprint(task, armRoot)) {
+      reasons.push('the workspace changed after the check: the attested tree is stale')
+    }
   }
   const kind: GradeKind = reasons.length === 0 ? 'success' : 'task-failure'
   return {

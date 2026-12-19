@@ -9,7 +9,6 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -26,6 +25,7 @@ import { fileURLToPath } from 'node:url'
 
 import { spawnArgv } from '../packages/core/src/exec.ts'
 import {
+  type Grade,
   type GradeKind,
   gradeVerifiedPatch,
   hiddenAcceptancePassed,
@@ -314,7 +314,13 @@ interface ArmResult {
   /** Patch fingerprint of the latest accepted check, or null when none ran. */
   attestedPatchHash: string | null
   /** Every harness-controlled check the broker attested, in order. */
-  checks: Array<{ command: string; exitCode: number; cwd: string; patchHash: string | null }>
+  checks: Array<{
+    command: string
+    exitCode: number
+    cwd: string
+    patchHash: string | null
+    treeHash: string | null
+  }>
   /** Bounded failure reasons with host paths and KEY=value secrets removed. */
   detail: string | null
 }
@@ -522,20 +528,16 @@ function jsonEvents(output: string): unknown[] {
 }
 
 function eventCost(value: unknown): { total: number; found: boolean } {
-  let total = 0
-  let found = false
-  walkJson(value, (node) => {
-    // Only a completed step reports real spend. Counting any nested object that happens to
-    // carry `cost` and `tokens` would let arbitrary content inflate or deflate the sum.
-    if (node.type !== 'step_finish') return
-    const part = node.part as Record<string, unknown> | undefined
-    const cost = part?.cost
-    if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
-      total += cost
-      found = true
-    }
-  })
-  return { total, found }
+  // Only the top-level event is inspected: a nested object that happens to look like a
+  // completed step (for example inside tool output) is not provider spend.
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return { total: 0, found: false }
+  const event = value as Record<string, unknown>
+  if (event.type !== 'step_finish') return { total: 0, found: false }
+  const part = event.part as Record<string, unknown> | undefined
+  const cost = part?.cost
+  return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0
+    ? { total: cost, found: true }
+    : { total: 0, found: false }
 }
 
 /**
@@ -623,36 +625,111 @@ export interface AgentClassification {
  * per line, so a malformed line, plain-text noise or a stream that does not end with a
  * completed step is not evidence that the agent ran the task.
  */
-export function eventStreamState(output: string): {
-  valid: number
+export interface StreamSummary {
+  events: number
+  providerError: string | null
   malformed: boolean
   truncated: boolean
   lastType: string | null
-} {
-  const lines = output.split(/\r?\n/).filter((line) => line.trim() !== '')
-  let valid = 0
-  let malformed = false
-  let truncated = false
-  let lastType: string | null = null
-  for (const [index, line] of lines.entries()) {
+  lastReason: string | null
+  /** Summed provider cost, or null when no completed step reported one. */
+  costUsd: number | null
+}
+
+/**
+ * Incremental validator for the agent's JSON event stream. The runner feeds complete lines
+ * as they arrive, so an early error or malformed line is remembered even after the bounded
+ * diagnostic buffer has dropped the text.
+ */
+export class StreamTracker {
+  events = 0
+  providerError: string | null = null
+  malformed = false
+  lastType: string | null = null
+  lastReason: string | null = null
+
+  private costTotal = 0
+  private costSeen = false
+
+  /** Summed provider cost so far, or null until a completed step reports one. */
+  get costUsd(): number | null {
+    return this.costSeen ? this.costTotal : null
+  }
+
+  /** Consume one complete line (without its newline). */
+  consume(line: string): void {
+    if (line.trim() === '') return
     let parsed: unknown
     try {
       parsed = JSON.parse(line)
     } catch {
-      malformed = true
+      this.malformed = true
+      return
+    }
+    this.consumeEvent(parsed)
+  }
+
+  private consumeEvent(parsed: unknown): void {
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      this.malformed = true
+      return
+    }
+    const event = parsed as Record<string, unknown>
+    if (typeof event.type !== 'string' || event.type === '') {
+      // An untyped object is not a recognized event, even if it is valid JSON.
+      this.malformed = true
+      return
+    }
+    this.events += 1
+    this.lastType = event.type
+    if (event.type === 'step_finish') {
+      const part = event.part as Record<string, unknown> | undefined
+      this.lastReason = typeof part?.reason === 'string' ? part.reason : null
+      const cost = eventCost(event)
+      if (cost.found) {
+        this.costTotal += cost.total
+        this.costSeen = true
+      }
+    }
+    if (this.providerError === null) {
+      let message: string | null = null
+      walkJson(event, (node) => {
+        if (message !== null || node.type !== 'error') return
+        message = errorMessage(node) ?? 'the provider reported an error'
+      })
+      if (message !== null) this.providerError = message
+    }
+  }
+
+  summary(truncated = false): StreamSummary {
+    return {
+      events: this.events,
+      providerError: this.providerError,
+      malformed: this.malformed,
+      truncated,
+      lastType: this.lastType,
+      lastReason: this.lastReason,
+      costUsd: this.costSeen ? this.costTotal : null,
+    }
+  }
+}
+
+/** The same validation over a complete captured stream. */
+export function summarizeEventStream(output: string): StreamSummary {
+  const tracker = new StreamTracker()
+  const lines = output.split(/\r?\n/)
+  let truncated = false
+  for (const [index, line] of lines.entries()) {
+    if (line.trim() === '') continue
+    try {
+      JSON.parse(line)
+    } catch {
       // A final line that is cut off mid-JSON is a truncated stream, not just noise.
       if (index === lines.length - 1 && line.trim().startsWith('{')) truncated = true
-      continue
     }
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      malformed = true
-      continue
-    }
-    valid += 1
-    const type = (parsed as Record<string, unknown>).type
-    lastType = typeof type === 'string' ? type : null
+    tracker.consume(line)
   }
-  return { valid, malformed, truncated, lastType }
+  return tracker.summary(truncated)
 }
 
 /**
@@ -667,8 +744,11 @@ export function classifyAgentRun(input: {
   stderr: string
   spawnError: string | null
   timeoutMinutes: number
+  /** Incremental summary from the live stream, when the caller tracked one. */
+  stream?: StreamSummary
 }): AgentClassification {
-  const observedCostUsd = parseObservedCostUsd(input.stdout)
+  const stream = input.stream ?? summarizeEventStream(input.stdout)
+  const observedCostUsd = stream.costUsd ?? parseObservedCostUsd(input.stdout)
   if (input.timedOut) {
     return {
       timedOut: true,
@@ -687,7 +767,7 @@ export function classifyAgentRun(input: {
       observedCostUsd,
     }
   }
-  const providerError = agentErrorMessage(input.stdout)
+  const providerError = stream.providerError ?? agentErrorMessage(input.stdout)
   if (providerError !== null) {
     return {
       timedOut: false,
@@ -737,8 +817,7 @@ export function classifyAgentRun(input: {
       observedCostUsd,
     }
   }
-  const stream = eventStreamState(input.stdout)
-  if (stream.valid === 0) {
+  if (stream.events === 0) {
     return {
       timedOut: false,
       exitCode: input.exitCode,
@@ -774,6 +853,17 @@ export function classifyAgentRun(input: {
       observedCostUsd,
     }
   }
+  // A step that ended for tool calls, a length limit or any other reason did not complete
+  // the task; only a normal stop is a finished run.
+  if (stream.lastReason !== 'stop') {
+    return {
+      timedOut: false,
+      exitCode: input.exitCode,
+      fault: 'the agent stopped without completing',
+      detail: `last step reason: ${stream.lastReason ?? 'unknown'}`,
+      observedCostUsd,
+    }
+  }
   return { timedOut: false, exitCode: input.exitCode, fault: null, detail: null, observedCostUsd }
 }
 
@@ -805,8 +895,10 @@ interface RunAgentOptions {
   config: RunConfig
   brokerEnv: NodeJS.ProcessEnv
   workflowHint?: boolean
+  /** Bytes of the approved agent configuration, already hashed; null when none is used. */
+  configBytes: Buffer | null
   /** Remaining approved budget; the agent is killed mid-arm once reported cost passes it. */
-  remainingUsd: number | null
+  remainingUsd: number
 }
 
 async function runAgent(options: RunAgentOptions): Promise<AgentClassification> {
@@ -829,12 +921,13 @@ async function runAgentInHome(options: RunAgentOptions, home: string): Promise<A
   writeFileSync(join(options.workdir, TASK_FILE), `${options.task.task}\n${hint}`, 'utf8')
   // The agent configuration is copied into the arm's own home: every arm reads its own
   // copy, so one arm's writes cannot reach another, and the host's config is never shared.
+  // The bytes are the ones that were hashed at approval time, not a fresh read of the file.
   const configPath =
-    options.config.config === null
+    options.configBytes === null
       ? null
       : (() => {
           const copy = join(home, 'opencode-config.json')
-          copyFileSync(options.config.config, copy)
+          writeFileSync(copy, options.configBytes)
           return copy
         })()
   const env = isolatedEnv(options.brokerEnv, configPath, options.config.model, home)
@@ -853,9 +946,9 @@ async function runAgentInHome(options: RunAgentOptions, home: string): Promise<A
   let stderr = ''
   let spawnError: string | null = null
   let pendingLine = ''
-  let streamedCost = 0
-  let costSeen = false
   let spendAborted = false
+  const tracker = new StreamTracker()
+  let finalSummary: StreamSummary | null = null
   const exitCode = await new Promise<number | null>((resolve) => {
     // The npm-installed opencode is a .cmd shim on Windows: a raw spawn('opencode') fails
     // with ENOENT. Use the project's shim-aware resolver so a launch failure is a run error
@@ -870,28 +963,18 @@ async function runAgentInHome(options: RunAgentOptions, home: string): Promise<A
     })
     child.stdout?.on('data', (chunk: Buffer) => {
       stdout = appendBounded(stdout, chunk)
-      // Cost is consumed line by line as it streams, so the cap is enforced during the arm,
-      // not only after it. The bounded stdout buffer may drop old events; this sum does not.
+      // Events are validated line by line as they stream, so the cap and the fault record
+      // do not depend on the bounded diagnostic buffer. The staging buffer is only split.
       pendingLine += chunk.toString('utf8')
       if (pendingLine.length > MAX_AGENT_OUTPUT) pendingLine = pendingLine.slice(-MAX_AGENT_OUTPUT)
       let at = pendingLine.indexOf('\n')
       while (at >= 0) {
-        const line = pendingLine.slice(0, at)
+        tracker.consume(pendingLine.slice(0, at))
         pendingLine = pendingLine.slice(at + 1)
-        if (line.startsWith('{')) {
-          try {
-            const cost = eventCost(JSON.parse(line))
-            if (cost.found) {
-              streamedCost += cost.total
-              costSeen = true
-              if (options.remainingUsd !== null && streamedCost > options.remainingUsd) {
-                spendAborted = true
-                killTree(child)
-              }
-            }
-          } catch {
-            // A malformed line carries no usable cost evidence.
-          }
+        // Cost is consumed as it streams, so the cap is enforced during the arm.
+        if (!spendAborted && tracker.costUsd !== null && tracker.costUsd > options.remainingUsd) {
+          spendAborted = true
+          killTree(child)
         }
         at = pendingLine.indexOf('\n')
       }
@@ -908,19 +991,18 @@ async function runAgentInHome(options: RunAgentOptions, home: string): Promise<A
     })
     child.on('close', (code) => {
       clearTimeout(timer)
-      // The last line may not end in a newline. It still carries cost evidence, and
-      // dropping it would undercount the arm.
-      if (pendingLine.startsWith('{')) {
+      // The last line may not end in a newline. It is still an event (and may carry cost);
+      // an unterminated JSON tail is a truncated stream.
+      let truncated = false
+      if (pendingLine.trim() !== '') {
         try {
-          const cost = eventCost(JSON.parse(pendingLine))
-          if (cost.found) {
-            streamedCost += cost.total
-            costSeen = true
-          }
+          JSON.parse(pendingLine)
+          tracker.consume(pendingLine)
         } catch {
-          // An unterminated, unparseable tail is handled by classification.
+          truncated = pendingLine.trim().startsWith('{')
         }
       }
+      finalSummary = tracker.summary(truncated)
       resolve(code)
     })
   })
@@ -931,25 +1013,28 @@ async function runAgentInHome(options: RunAgentOptions, home: string): Promise<A
     stderr,
     spawnError,
     timeoutMinutes: options.config.timeoutMinutes,
+    stream: finalSummary ?? tracker.summary(),
   })
-  const observedCostUsd = costSeen ? streamedCost : classification.observedCostUsd
-  return spendAborted
-    ? { ...classification, fault: 'study spend ceiling exceeded during the arm', observedCostUsd }
-    : { ...classification, observedCostUsd }
+  return spendAborted ? { ...classification, fault: 'study spend ceiling exceeded during the arm' } : classification
 }
 
 export async function runStudy(repoRoot: string, manifest: Manifest, config: RunConfig): Promise<string> {
   if (process.env.ANVIL_EVAL !== '1') {
     throw new Error('the study is opt-in: set ANVIL_EVAL=1')
   }
-  const specHash = runSpecHash(repoRoot, manifest, config)
-  const { approvedBy, spendCapUsd } = requireApproval(repoRoot, specHash)
-  requireFreeModel(config.model)
-  // Hash the configuration once: a file that changes after approval must not be silently
-  // reread into the final record, and each arm re-checks it before running.
-  const configHash = config.config === null ? null : sha256(readFileSync(config.config, 'utf8'))
+  // Capture the configuration bytes before the spec is hashed and run exactly those bytes:
+  // hashing the file and later rereading or copying it would let a change slip between
+  // approval and execution.
+  const configBytes = config.config === null ? null : readFileSync(config.config)
+  const configHash = configBytes === null ? null : sha256(configBytes.toString('utf8'))
   const currentConfigHash = (): string | null =>
     config.config === null ? null : sha256(readFileSync(config.config, 'utf8'))
+  const specHash = runSpecHash(repoRoot, manifest, config)
+  if (currentConfigHash() !== configHash) {
+    throw new Error('the agent configuration changed while the run spec was being approved; refusing to start')
+  }
+  const { approvedBy, spendCapUsd } = requireApproval(repoRoot, specHash)
+  requireFreeModel(config.model)
   let knownSpendUsd = 0
   const runId = randomUUID()
   const dest = join(repoRoot, 'eval-results', 'pilots', runId)
@@ -994,7 +1079,8 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
               config,
               brokerEnv: handle.broker.env,
               ...(arm === 'anvil' ? { workflowHint: true } : {}),
-              remainingUsd: spendCapUsd > 0 ? Math.max(0, spendCapUsd - knownSpendUsd) : null,
+              configBytes,
+              remainingUsd: Math.max(0, spendCapUsd - knownSpendUsd),
             })
             agentFault = outcome.fault
             agentDetail = outcome.detail
@@ -1006,16 +1092,30 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
           const durationMs = Date.now() - startedAt
           if (observedCostUsd !== null) knownSpendUsd += observedCostUsd
           const fault = agentFault ?? handle.broker.fault
-          const grade = gradeVerifiedPatch({
-            task,
-            repoRoot,
-            baseRoot: join(repoRoot, task.repo),
-            armRoot: workdir,
-            executions: handle.broker.executions,
-            fault,
-            integrity: handle.broker.integrityError,
-            started: true,
-          })
+          // A grader error must not end the study: it is recorded as a scored failure for
+          // this arm, and the matrix continues with its checkpoint.
+          let grade: Grade
+          try {
+            grade = gradeVerifiedPatch({
+              task,
+              repoRoot,
+              baseRoot: join(repoRoot, task.repo),
+              armRoot: workdir,
+              executions: handle.broker.executions,
+              fault,
+              integrity: handle.broker.integrityError,
+              started: true,
+            })
+          } catch (error) {
+            grade = {
+              kind: 'task-failure',
+              reasons: [`grading failed: ${(error as Error).message}`],
+              changed: [],
+              finalHash: '',
+              attestedHash: null,
+              outOfScope: [],
+            }
+          }
           const result: ArmResult = {
             task: task.id,
             arm,
@@ -1033,6 +1133,7 @@ export async function runStudy(repoRoot: string, manifest: Manifest, config: Run
               exitCode: entry.exitCode,
               cwd: entry.cwd,
               patchHash: entry.patchHash ?? null,
+              treeHash: entry.treeHash ?? null,
             })),
             detail: agentDetail === null ? null : redact(agentDetail),
           }
