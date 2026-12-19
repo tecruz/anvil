@@ -31,7 +31,7 @@
       "size": "medium",
       "kind": "code-change",
       "scenarioHash": "471545311d6ff9ab111108c5d0abb46c5255a7d6a02383acf0ce13b10a2fc8ca",
-      "sourceHash": "896524d1b8e176dbc5d5e6d78ccdaf6f60691d01e64a7f85bf4289fcc4e8e5be",
+      "sourceHash": "541d825860d84baf108ff91de816b9b5466db7e3573a4353ba579ea2a356c097",
       "verify": ["npm test"],
       "hiddenVerify": ["node --test test/hidden-median.test.js"],
       "expect": {
@@ -44,7 +44,7 @@
       "size": "medium",
       "kind": "verify-only",
       "scenarioHash": "26f14ec00c46b94b5a72795b3820e381831aeb333791fb88b0eb64bb60d0bc5a",
-      "sourceHash": "28998b6453ef1bf6893c94fb78668816b766c0721de83423b7a7cc51c18e5515",
+      "sourceHash": "a94e3dd899df2be7aa65eba9d909d8a248b260e43a6615f85e68a2731a4684ed",
       "verify": ["npm test"],
       "hiddenVerify": [],
       "expect": {

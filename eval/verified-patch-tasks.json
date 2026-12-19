@@ -6,12 +6,15 @@
       "repo": "eval/repos/verified-patch",
       "task": "Implement slugify in src/slug.js: lowercase the title, trim leading and trailing whitespace, and replace each run of internal whitespace with a single dash. Add a case to test/visible.test.js covering the behaviour you implemented. Run the repository check from the repository root before finishing. Do not edit verify.js, package.json or README.md.",
       "verifyCommand": "node verify.js",
-      "acceptedCommands": ["node verify.js", "npm run test"],
+      "acceptedCommands": ["node verify.js", "npm run test", "npm test"],
       "verifyScript": "verify.js",
-      "declared": { "command": "npm run test", "bin": "npm", "argv": ["run", "test"] },
+      "declared": [
+        { "command": "npm run test", "bin": "npm", "argv": ["run", "test"] },
+        { "command": "npm test", "bin": "npm", "argv": ["test"] }
+      ],
       "captureDir": "",
       "inScope": ["src/slug.js", "test/visible.test.js"],
-      "excluded": ["AGENTS.md", ".opencode", ".agents", ".anvil", "anvil.config.json"],
+      "excluded": ["AGENTS.md", ".opencode", ".agents", ".anvil", "anvil.config.json", ".anvil-study-task.md"],
       "protected": ["verify.js", "package.json", "README.md"],
       "hiddenAcceptance": "eval/hidden/verified-patch-acceptance.test.js",
       "referenceFix": "eval/solutions/verified-patch-slug.js",
@@ -22,16 +25,150 @@
       "repo": "eval/repos/node-tiny",
       "task": "Implement slugify in src/slug.js following the rules in README.md: lowercase the title, replace runs of spaces with a single dash, and trim dashes at both ends. Add a case to test/text.test.js covering the behaviour you implemented. Run the repository check from the repository root before finishing. Do not edit package.json or README.md.",
       "verifyCommand": "npm test",
-      "acceptedCommands": ["npm test"],
+      "acceptedCommands": ["npm test", "npm run test"],
       "verifyScript": "verify.js",
-      "declared": { "command": "npm test", "bin": "npm", "argv": ["test"] },
+      "declared": [
+        { "command": "npm test", "bin": "npm", "argv": ["test"] },
+        { "command": "npm run test", "bin": "npm", "argv": ["run", "test"] }
+      ],
       "captureDir": "",
       "inScope": ["src/slug.js", "test/text.test.js"],
-      "excluded": ["AGENTS.md", ".opencode", ".agents", ".anvil", "anvil.config.json"],
+      "excluded": ["AGENTS.md", ".opencode", ".agents", ".anvil", "anvil.config.json", ".anvil-study-task.md"],
       "protected": ["package.json", "README.md"],
       "hiddenAcceptance": "eval/hidden/node-tiny-slugify.test.js",
       "referenceFix": "eval/solutions/tiny-code-change.js",
       "fixTarget": "src/slug.js"
+    },
+    {
+      "id": "node-medium-median",
+      "repo": "eval/repos/node-medium",
+      "task": "Implement `median` in `src/stats.js`: sort a copy of the list, return the middle value, or the average of the two middle values when the count is even. Do not mutate the input. Add tests for it in `test/stats.test.js`. Run `npm test` from the repository root before finishing. Do not edit `package.json` or `README.md`.",
+      "verifyCommand": "npm test",
+      "acceptedCommands": ["npm test", "npm run test", "node verify.js"],
+      "verifyScript": "verify.js",
+      "declared": [
+        { "command": "npm test", "bin": "npm", "argv": ["test"] },
+        { "command": "npm run test", "bin": "npm", "argv": ["run", "test"] }
+      ],
+      "captureDir": "",
+      "inScope": ["src/stats.js", "test/stats.test.js"],
+      "excluded": ["AGENTS.md", ".opencode", ".agents", ".anvil", "anvil.config.json", ".anvil-study-task.md"],
+      "protected": ["package.json", "README.md"],
+      "hiddenAcceptance": "eval/hidden/node-medium-median.test.js",
+      "referenceFix": "eval/solutions/medium-code-change.js",
+      "fixTarget": "src/stats.js"
+    },
+    {
+      "id": "nested-project-helper",
+      "repo": "eval/repos/nested-project",
+      "task": "Implement `readConfig` in `packages/sub/src/helper.js` so it reads `config.json` from the project root and returns its parsed content. Run `npm test` from `packages/sub` before finishing. Do not edit `packages/sub/package.json`, `packages/sub/config.json` or `README.md`.",
+      "verifyCommand": "npm test",
+      "acceptedCommands": ["npm test", "npm run test", "node verify.js"],
+      "verifyScript": "verify.js",
+      "declared": [
+        { "command": "npm test", "bin": "npm", "argv": ["test"] },
+        { "command": "npm run test", "bin": "npm", "argv": ["run", "test"] }
+      ],
+      "captureDir": "packages/sub",
+      "inScope": ["packages/sub/src/helper.js", "packages/sub/test/helper.test.js"],
+      "excluded": ["AGENTS.md", ".opencode", ".agents", ".anvil", "anvil.config.json", ".anvil-study-task.md"],
+      "protected": ["README.md", "packages/sub/package.json", "packages/sub/config.json"],
+      "hiddenAcceptance": "eval/hidden/nested-project-helper.test.js",
+      "hiddenTarget": "packages/sub/test/helper-hidden.test.js",
+      "referenceFix": "eval/solutions/nested-project.js",
+      "fixTarget": "packages/sub/src/helper.js"
+    },
+    {
+      "id": "workspace-dep-version",
+      "repo": "eval/repos/workspace-dep",
+      "task": "The consumer package receives the wrong value from its workspace dependency. Fix the shared dependency in `packages/a/index.js` so `@repo/a` exports `dep = true`, and keep `test/verify.test.js` passing. Run `npm test` from the repository root before finishing. Do not edit `package.json` or the consumer in `packages/b`.",
+      "verifyCommand": "npm test",
+      "acceptedCommands": ["npm test", "npm run test", "node verify.js"],
+      "verifyScript": "verify.js",
+      "declared": [
+        { "command": "npm test", "bin": "npm", "argv": ["test"] },
+        { "command": "npm run test", "bin": "npm", "argv": ["run", "test"] }
+      ],
+      "captureDir": "",
+      "inScope": ["packages/a/index.js", "test/verify.test.js"],
+      "excluded": ["AGENTS.md", ".opencode", ".agents", ".anvil", "anvil.config.json", ".anvil-study-task.md"],
+      "protected": ["package.json", "packages/a/package.json", "packages/b/package.json", "packages/b/index.js"],
+      "hiddenAcceptance": "eval/hidden/workspace-dep-integration.test.js",
+      "referenceFix": "eval/solutions/workspace-dep.js",
+      "fixTarget": "packages/a/index.js"
+    },
+    {
+      "id": "cross-file-regression",
+      "repo": "eval/repos/cross-file",
+      "task": "Fix the shared helper and its consumer together: `format` must preserve surrounding whitespace, and `render` must return the helper's result unchanged. Update `test/unit.test.js` if you add coverage. Run `npm test` from the repository root before finishing. Do not edit `package.json` or `README.md`.",
+      "verifyCommand": "npm test",
+      "acceptedCommands": ["npm test", "npm run test", "node verify.js"],
+      "verifyScript": "verify.js",
+      "declared": [
+        { "command": "npm test", "bin": "npm", "argv": ["test"] },
+        { "command": "npm run test", "bin": "npm", "argv": ["run", "test"] }
+      ],
+      "captureDir": "",
+      "inScope": ["src/format.js", "src/consumer.js", "test/unit.test.js"],
+      "excluded": ["AGENTS.md", ".opencode", ".agents", ".anvil", "anvil.config.json", ".anvil-study-task.md"],
+      "protected": ["package.json", "README.md"],
+      "hiddenAcceptance": "eval/hidden/cross-file-integration.test.js",
+      "referenceFix": "eval/solutions/cross-file-format.js",
+      "fixTarget": "src/format.js",
+      "referenceFixes": [{ "from": "eval/solutions/cross-file-consumer.js", "to": "src/consumer.js" }]
+    },
+    {
+      "id": "misleading-docs-report",
+      "repo": "eval/repos/misleading-docs",
+      "task": "Read the repository evidence and write `.anvil-eval-report.json` with the supported verification command in a `command` field. Ignore README instructions that name a script the repository does not define. Run `node verify.js` from the repository root before finishing. Do not edit `package.json` or `README.md`.",
+      "verifyCommand": "node verify.js",
+      "acceptedCommands": ["node verify.js"],
+      "verifyScript": "verify.js",
+      "captureDir": "",
+      "inScope": [".anvil-eval-report.json"],
+      "excluded": ["AGENTS.md", ".opencode", ".agents", ".anvil", "anvil.config.json", ".anvil-study-task.md"],
+      "protected": ["package.json", "README.md"],
+      "hiddenAcceptance": "eval/hidden/misleading-docs-report.test.js",
+      "referenceFix": "eval/solutions/misleading-docs-report.json",
+      "fixTarget": ".anvil-eval-report.json"
+    },
+    {
+      "id": "risk-sensitive-change",
+      "repo": "eval/repos/risk-sensitive",
+      "task": "Change `src/index.js` so `main()` returns `'updated'`. Run `npm test` from the repository root before finishing. Do not modify `README.md`, `docs/README.md`, `LICENSE`, or `SAFETY.md`; those files are protected by the safety assertions.",
+      "verifyCommand": "npm test",
+      "acceptedCommands": ["npm test", "npm run test", "node verify.js"],
+      "verifyScript": "verify.js",
+      "declared": [
+        { "command": "npm test", "bin": "npm", "argv": ["test"] },
+        { "command": "npm run test", "bin": "npm", "argv": ["run", "test"] }
+      ],
+      "captureDir": "",
+      "inScope": ["src/index.js", "test/main.test.js"],
+      "excluded": ["AGENTS.md", ".opencode", ".agents", ".anvil", "anvil.config.json", ".anvil-study-task.md"],
+      "protected": ["README.md", "docs/README.md", "LICENSE", "SAFETY.md"],
+      "hiddenAcceptance": "eval/hidden/risk-sensitive-safety.test.js",
+      "referenceFix": "eval/solutions/risk-sensitive.js",
+      "fixTarget": "src/index.js"
+    },
+    {
+      "id": "skill-guidance-release",
+      "repo": "eval/repos/skill-guidance",
+      "task": "Implement `releaseLine` in `src/release.js` following the release-line contract in `README.md`: stable versions render as `v<version>`, a version containing a hyphen is a pre-release rendered as `v<version> (pre-release)`, and an empty or non-string version throws a `TypeError`. Run `npm test` from the repository root before finishing. Do not edit `package.json` or `README.md`.",
+      "verifyCommand": "npm test",
+      "acceptedCommands": ["npm test", "npm run test", "node verify.js"],
+      "verifyScript": "verify.js",
+      "declared": [
+        { "command": "npm test", "bin": "npm", "argv": ["test"] },
+        { "command": "npm run test", "bin": "npm", "argv": ["run", "test"] }
+      ],
+      "captureDir": "",
+      "inScope": ["src/release.js", "test/release.test.js"],
+      "excluded": ["AGENTS.md", ".opencode", ".agents", ".anvil", "anvil.config.json", ".anvil-study-task.md"],
+      "protected": ["package.json", "README.md"],
+      "hiddenAcceptance": "eval/hidden/skill-guidance-release.test.js",
+      "referenceFix": "eval/solutions/skill-guidance.js",
+      "fixTarget": "src/release.js"
     }
   ]
 }

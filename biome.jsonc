@@ -12,6 +12,8 @@
     //   rejects, so formatting it breaks `check:generated`.
     // - `eval/` holds fixture repositories and skills whose bytes are hashed as eval
     //   inputs; reformatting changes that hash without changing behaviour.
+    // - `eval-results/pilots/` and `eval-results/runs/` are retained run evidence; the
+    //   top-level summaries stay formatted, but historical records must not be restyled.
     // - `.github/workflows`, `.agents/` and `.opencode/commands/` are pinned by tests that
     //   assert their exact text (release safety, generated context), so a formatter change
     //   is a test failure, not a style improvement.
@@ -24,6 +26,8 @@
       "!**/packages/playbooks/src/generated.ts",
       "!**/registry",
       "!**/eval",
+      "!**/eval-results/pilots",
+      "!**/eval-results/runs",
       "!**/.github/workflows",
       "!**/.agents",
       "!**/.opencode/commands"

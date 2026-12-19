@@ -13,6 +13,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
+  fingerprint,
   type GradeKind,
   gradeVerifiedPatch,
   hiddenAcceptancePassed,
@@ -35,6 +36,11 @@ const runCheckDeclared = (cwd) => spawnSync(
   process.platform === 'win32' ? ['/c', 'npm run test'] : ['-c', 'npm run test'],
   { cwd, encoding: 'utf8' },
 )
+const runCheckShort = (cwd) => spawnSync(
+  process.platform === 'win32' ? 'cmd.exe' : '/bin/sh',
+  process.platform === 'win32' ? ['/c', 'npm test'] : ['-c', 'npm test'],
+  { cwd, encoding: 'utf8' },
+)
 const runCheck = (cwd) => spawnSync(
   process.platform === 'win32' ? 'cmd.exe' : '/bin/sh',
   process.platform === 'win32' ? ['/c', 'node verify.js'] : ['-c', 'node verify.js'],
@@ -55,6 +61,26 @@ if (mode === 'declared-command') {
   writeFileSync(join(root, 'src', 'slug.js'), fix)
   appendFileSync(join(root, 'test', 'visible.test.js'), '\\n// added by agent\\n')
   process.exit(runCheckDeclared(root).status === 0 ? 0 : 3)
+}
+if (mode === 'declared-short') {
+  writeFileSync(join(root, 'src', 'slug.js'), fix)
+  appendFileSync(join(root, 'test', 'visible.test.js'), '\\n// added by agent\\n')
+  const result = runCheckShort(root)
+  if (result.status !== 0) process.stderr.write(result.status + '\\n' + result.stdout + '\\n' + result.stderr + '\\n')
+  process.exit(result.status === 0 ? 0 : 3)
+}
+if (mode === 'recheck-after-edit') {
+  writeFileSync(join(root, 'src', 'slug.js'), fix)
+  appendFileSync(join(root, 'test', 'visible.test.js'), '\\n// added by agent\\n')
+  runCheck(root)
+  appendFileSync(join(root, 'src', 'slug.js'), '\\n// edited, then re-verified\\n')
+  process.exit(runCheck(root).status === 0 ? 0 : 3)
+}
+if (mode === 'out-of-scope') {
+  writeFileSync(join(root, 'src', 'slug.js'), fix)
+  appendFileSync(join(root, 'test', 'visible.test.js'), '\\n// added by agent\\n')
+  writeFileSync(join(root, 'scratch.txt'), 'not part of the task\\n')
+  process.exit(runCheck(root).status === 0 ? 0 : 3)
 }
 if (mode === 'skip-check') {
   writeFileSync(join(root, 'src', 'slug.js'), fix)
@@ -151,6 +177,73 @@ test('preflight: hidden acceptance fails on the base and passes with the referen
   }
 })
 
+test('an integrity violation is scored, while a harness fault alone is a run error', () => {
+  const ctx = fixtureWorkspace()
+  const armRoot = join(ctx.baseRoot, '..', 'arm-integrity')
+  cpSync(ctx.baseRoot, armRoot, { recursive: true })
+  try {
+    const input = {
+      task: VERIFIED_PATCH_TASK,
+      repoRoot: ctx.root,
+      baseRoot: ctx.baseRoot,
+      armRoot,
+      executions: [],
+      started: true,
+    }
+    const faultOnly = gradeVerifiedPatch({ ...input, fault: 'broker crashed' })
+    assert.equal(faultOnly.kind, 'run-error')
+    const integrity = gradeVerifiedPatch({
+      ...input,
+      fault: 'broker crashed',
+      integrity: 'the agent modified a check script at execution time',
+    })
+    assert.equal(integrity.kind, 'task-failure')
+    assert.ok(integrity.reasons.some((reason) => reason.includes('integrity violation')))
+    // A green check without a tree attestation cannot prove which workspace it saw.
+    const noTree = gradeVerifiedPatch({
+      ...input,
+      fault: null,
+      executions: [
+        {
+          command: VERIFIED_PATCH_TASK.acceptedCommands[0] as string,
+          cwd: VERIFIED_PATCH_TASK.captureDir,
+          exitCode: 0,
+          sourceHash: 'source-hash',
+          stdout: '',
+          stderr: '',
+          at: new Date().toISOString(),
+          patchHash: fingerprint(armRoot, VERIFIED_PATCH_TASK.inScope),
+        },
+      ],
+    })
+    assert.ok(noTree.reasons.some((reason) => reason.includes('did not attest the workspace tree')))
+  } finally {
+    rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
+  }
+})
+
+test('a patch path replaced by a directory is a scored failure, not a crash', () => {
+  const ctx = fixtureWorkspace()
+  const armRoot = join(ctx.baseRoot, '..', 'arm-directory')
+  cpSync(ctx.baseRoot, armRoot, { recursive: true })
+  try {
+    rmSync(join(armRoot, 'src', 'slug.js'))
+    mkdirSync(join(armRoot, 'src', 'slug.js'))
+    const grade = gradeVerifiedPatch({
+      task: VERIFIED_PATCH_TASK,
+      repoRoot: ctx.root,
+      baseRoot: ctx.baseRoot,
+      armRoot,
+      executions: [],
+      fault: null,
+      started: true,
+    })
+    assert.equal(grade.kind, 'task-failure')
+  } finally {
+    rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
+  }
+})
+
 test('a correct patch with an attested check of the final patch succeeds', async () => {
   const ctx = fixtureWorkspace()
   try {
@@ -166,6 +259,40 @@ test('the manifest-declared command is captured and graded', async () => {
   try {
     const { kind, reasons } = await drive(ctx, 'declared-command')
     assert.equal(kind, 'success', reasons.join('; '))
+  } finally {
+    rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
+  }
+})
+
+test('every approved form of the declared command is captured', async () => {
+  const ctx = fixtureWorkspace()
+  try {
+    const { kind, reasons } = await drive(ctx, 'declared-short')
+    assert.equal(kind, 'success', reasons.join('; '))
+  } finally {
+    rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
+  }
+})
+
+test('editing after a green check and re-verifying the new patch succeeds', async () => {
+  const ctx = fixtureWorkspace()
+  try {
+    const { kind, reasons } = await drive(ctx, 'recheck-after-edit')
+    assert.equal(kind, 'success', reasons.join('; '))
+  } finally {
+    rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
+  }
+})
+
+test('a correct patch with an out-of-scope change is rejected', async () => {
+  const ctx = fixtureWorkspace()
+  try {
+    const { kind, reasons } = await drive(ctx, 'out-of-scope')
+    assert.equal(kind, 'task-failure')
+    assert.ok(
+      reasons.some((reason) => reason.includes('out-of-scope')),
+      reasons.join('; '),
+    )
   } finally {
     rmSync(join(ctx.baseRoot, '..'), { recursive: true, force: true })
   }

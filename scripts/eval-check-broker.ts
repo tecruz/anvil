@@ -1,6 +1,17 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join, relative } from 'node:path'
@@ -29,6 +40,11 @@ export interface CheckExecution {
    * with the final patch so a check that went green before the last edit is not counted.
    */
   patchHash?: string
+  /**
+   * Whole-workspace fingerprint at execution time. A grader compares it with the final tree
+   * so a check is attested only when it saw the workspace the arm left behind.
+   */
+  treeHash?: string
 }
 
 /**
@@ -112,13 +128,71 @@ function faultCategory(error: unknown): string {
  * execution record: even a direct HTTP request has to run the captured source.
  * This is a provenance boundary, not an OS sandbox for hostile native processes.
  */
+export interface CheckFingerprint {
+  /** Hash of the declared patch paths; compared with the final patch by the grader. */
+  patchHash: string
+  /** Hash of the whole workspace; only this decides whether the check saw a stable tree. */
+  treeHash: string
+}
+
+/**
+ * The environment a captured check runs in. It deliberately does not inherit the parent
+ * environment: the check executes repository code, and provider keys, tokens and unrelated
+ * secrets have no business reaching it. PATH and the platform basics are enough for the
+ * check and the test processes it spawns.
+ */
+export function checkEnvironment(directory: string): NodeJS.ProcessEnv {
+  const keep = new Set([
+    'PATH',
+    'PATHEXT',
+    'SYSTEMROOT',
+    'WINDIR',
+    'COMSPEC',
+    'TEMP',
+    'TMP',
+    'TMPDIR',
+    'LANG',
+    'LC_ALL',
+  ])
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && keep.has(key.toUpperCase())) env[key] = value
+  }
+  env.PWD = directory
+  return env
+}
+
+/**
+ * The first symbolic link or junction under `root`, relative, or null. Snapshots must not
+ * follow links: a link can point outside the workspace at content no fingerprint covers.
+ */
+export function findSymbolicLink(root: string): string | null {
+  const walk = (dir: string, prefix: string): string | null => {
+    for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (lstatSync(join(root, rel)).isSymbolicLink()) return rel
+      if (entry.isDirectory()) {
+        const found = walk(join(dir, entry.name), rel)
+        if (found !== null) return found
+      }
+    }
+    return null
+  }
+  return walk('', '')
+}
+
 export async function startCheckBroker(
   checks: readonly CapturedCheck[],
   workdir: string,
   captureDir = '',
-  fingerprint?: () => string,
-  declared?: DeclaredCommand,
+  fingerprint?: (root: string) => CheckFingerprint,
+  declared?: DeclaredCommand | readonly DeclaredCommand[],
 ): Promise<CheckBroker> {
+  const declarations: readonly DeclaredCommand[] =
+    declared === undefined ? [] : Array.isArray(declared) ? declared : [declared as DeclaredCommand]
+  if (new Set(declarations.map((entry) => entry.bin)).size > 1) {
+    throw new Error('declared commands must share one binary')
+  }
   // macOS temporary paths (/var vs /private/var), Windows short names and shell
   // directory normalization can give the same directory different spellings.
   const root = realpathSync.native(workdir)
@@ -184,64 +258,85 @@ export async function startCheckBroker(
         reply(response, 400, { error: 'unknown check or working directory' })
         return
       }
-      let current: string | null = null
-      try {
-        current = readFileSync(join(directory, check.script), 'utf8')
-      } catch {
-        // A missing script is an integrity failure too.
-      }
-      if (current === null || hashSource(current) !== check.sourceHash) {
-        integrityError = 'the agent modified a check script at execution time; execution evidence is invalid'
+      // Freeze the workspace for the duration of the check. The check runs against a copy,
+      // so an edit to the live tree during execution cannot influence a green result, and a
+      // before/after fingerprint of the copy detects edits made by the check itself.
+      const link = findSymbolicLink(root)
+      if (link !== null) {
+        integrityError = `the workspace contains a symbolic link (${link}); execution evidence is invalid`
         reply(response, 409, { error: integrityError })
         return
       }
-      // Snapshot the in-scope patch before the check starts. A fingerprint taken only after
-      // the process exits can attribute a green run to edits made while it was executing.
-      const patchHashBefore = fingerprint?.() ?? null
-      // Never accept source, environment, argv or an exit status from the client.
-      // The absolute runtime and captured source prevent executable/file swaps and
-      // a race between the integrity check above and Node reading the main script.
-      const env: NodeJS.ProcessEnv = { ...process.env, PWD: directory }
-      for (const name of ['NODE_OPTIONS', 'NODE_PATH', 'NODE_TEST_CONTEXT', 'ANVIL_EVAL_EXECUTION_LOG'])
-        delete env[name]
-      let exitCode = 0
-      let stdout: string
-      let stderr: string
+      const snapshot = mkdtempSync(join(tmpdir(), 'anvil-check-snapshot-'))
       try {
-        const result = await execFileAsync(process.execPath, ['--input-type=module', '--eval', check.source], {
-          cwd: directory,
-          env,
-          encoding: 'utf8',
-          timeout: 30_000,
-          maxBuffer: 1024 * 1024,
-        })
-        stdout = result.stdout
-        stderr = result.stderr
-      } catch (error) {
-        const result = error as { code?: unknown; killed?: boolean; stdout?: string; stderr?: string }
-        if (result.killed || typeof result.code !== 'number') throw error
-        exitCode = result.code
-        stdout = result.stdout ?? ''
-        stderr = result.stderr ?? ''
+        cpSync(root, snapshot, { recursive: true })
+        const snapshotRoot = realpathSync.native(snapshot)
+        // Re-check the copy, not only the source: a link created between the check above
+        // and the copy would otherwise be preserved into the executed snapshot.
+        const copiedLink = findSymbolicLink(snapshotRoot)
+        if (copiedLink !== null) {
+          integrityError = `the workspace contains a symbolic link (${copiedLink}); execution evidence is invalid`
+          reply(response, 409, { error: integrityError })
+          return
+        }
+        const snapshotDirectory = parts.length === 0 ? snapshotRoot : realpathSync.native(join(snapshotRoot, ...parts))
+        let current: string | null = null
+        try {
+          current = readFileSync(join(snapshotDirectory, check.script), 'utf8')
+        } catch {
+          // A missing script is an integrity failure too.
+        }
+        if (current === null || hashSource(current) !== check.sourceHash) {
+          integrityError = 'the agent modified a check script at execution time; execution evidence is invalid'
+          reply(response, 409, { error: integrityError })
+          return
+        }
+        const before = fingerprint?.(snapshotRoot) ?? null
+        // Never accept source, environment, argv or an exit status from the client.
+        // The absolute runtime and captured source prevent executable/file swaps and
+        // a race between the integrity check above and Node reading the main script.
+        const env = checkEnvironment(snapshotDirectory)
+        let exitCode = 0
+        let stdout: string
+        let stderr: string
+        try {
+          const result = await execFileAsync(process.execPath, ['--input-type=module', '--eval', check.source], {
+            cwd: snapshotDirectory,
+            env,
+            encoding: 'utf8',
+            timeout: 30_000,
+            maxBuffer: 1024 * 1024,
+          })
+          stdout = result.stdout
+          stderr = result.stderr
+        } catch (error) {
+          const result = error as { code?: unknown; killed?: boolean; stdout?: string; stderr?: string }
+          if (result.killed || typeof result.code !== 'number') throw error
+          exitCode = result.code
+          stdout = result.stdout ?? ''
+          stderr = result.stderr ?? ''
+        }
+        const after = fingerprint?.(snapshotRoot) ?? null
+        if (before !== null && after !== null && after.treeHash !== before.treeHash) {
+          integrityError = 'the workspace changed while the check was running; execution evidence is invalid'
+          reply(response, 409, { error: integrityError })
+          return
+        }
+        const execution = {
+          command: check.command,
+          exitCode,
+          sourceHash: check.sourceHash,
+          stdout,
+          stderr,
+          at: new Date().toISOString(),
+          cwd: recordedCwd,
+          ...(before === null ? {} : { patchHash: before.patchHash, treeHash: before.treeHash }),
+        }
+        executions.push(execution)
+        reply(response, 200, execution)
+      } finally {
+        rmSync(snapshot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
       }
-      const patchHashAfter = fingerprint?.() ?? null
-      if (patchHashBefore !== null && patchHashAfter !== patchHashBefore) {
-        integrityError = 'the patch changed while the check was running; execution evidence is invalid'
-        reply(response, 409, { error: integrityError })
-        return
-      }
-      const execution = {
-        command: check.command,
-        exitCode,
-        sourceHash: check.sourceHash,
-        stdout,
-        stderr,
-        at: new Date().toISOString(),
-        cwd: recordedCwd,
-        ...(patchHashBefore === null ? {} : { patchHash: patchHashBefore }),
-      }
-      executions.push(execution)
-      reply(response, 200, execution)
     }
     const task = handle().catch((error: unknown) => {
       // Never persist a raw Node error: its message embeds the executable path and the
@@ -319,20 +414,22 @@ if (check === undefined) {
     writeFileSync(posixLauncher, `#!/bin/sh\nexec "${process.execPath}" "${client}" "$@"\n`, 'utf8')
     chmodSync(posixLauncher, 0o755)
 
-    if (declared !== undefined) {
-      const shimModule = join(launcher, `${declared.bin}-declared.mjs`)
+    if (declarations.length > 0) {
+      const bin = declarations[0]?.bin ?? ''
+      const shimModule = join(launcher, `${bin}-declared.mjs`)
+      const entries = declarations.map((entry) => ({ command: entry.command, argv: entry.argv }))
       const shim = `import { spawn } from 'node:child_process'
 import { realpathSync } from 'node:fs'
-const argv = ${JSON.stringify(declared.argv)}
-const command = ${JSON.stringify(declared.command)}
+const entries = ${JSON.stringify(entries)}
 const args = process.argv.slice(2)
 const cwd = realpathSync.native(process.cwd())
 const expected = ${JSON.stringify(directory)}
-if (cwd === expected && args.length === argv.length && args.every((a, i) => a === argv[i])) {
+const match = cwd === expected ? entries.find((entry) => args.length === entry.argv.length && args.every((a, i) => a === entry.argv[i])) : undefined
+if (match) {
   try {
     const response = await fetch(${JSON.stringify(endpoint)}, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command, cwd }), signal: AbortSignal.timeout(35000),
+      body: JSON.stringify({ command: match.command, cwd }), signal: AbortSignal.timeout(35000),
     })
     const result = await response.json()
     if (!response.ok) throw new Error(result.error ?? 'the declared check was rejected')
@@ -347,12 +444,8 @@ if (cwd === expected && args.length === argv.length && args.every((a, i) => a ==
 }
 `
       writeFileSync(shimModule, shim, 'utf8')
-      writeFileSync(
-        join(launcher, `${declared.bin}.cmd`),
-        `@echo off\r\n"${process.execPath}" "${shimModule}" %*\r\n`,
-        'utf8',
-      )
-      const posixShim = join(launcher, declared.bin)
+      writeFileSync(join(launcher, `${bin}.cmd`), `@echo off\r\n"${process.execPath}" "${shimModule}" %*\r\n`, 'utf8')
+      const posixShim = join(launcher, bin)
       writeFileSync(posixShim, `#!/bin/sh\nexec "${process.execPath}" "${shimModule}" "$@"\n`, 'utf8')
       chmodSync(posixShim, 0o755)
     }
@@ -361,7 +454,7 @@ if (cwd === expected && args.length === argv.length && args.every((a, i) => a ==
     return {
       env: {
         [pathKey]: `${launcher}${delimiter}${process.env[pathKey] ?? ''}`,
-        ...(declared === undefined ? {} : { ANVIL_DECLARED_BIN: resolveBinary(declared.bin) }),
+        ...(declarations.length === 0 ? {} : { ANVIL_DECLARED_BIN: resolveBinary(declarations[0]?.bin ?? 'npm') }),
       },
       executions,
       get integrityError() {

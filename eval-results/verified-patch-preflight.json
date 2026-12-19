@@ -14,6 +14,55 @@
       "hiddenPassesWithFix": true,
       "verifyScriptExecutable": true,
       "ok": true
+    },
+    {
+      "id": "node-medium-median",
+      "hiddenFailsOnBase": true,
+      "hiddenPassesWithFix": true,
+      "verifyScriptExecutable": true,
+      "ok": true
+    },
+    {
+      "id": "nested-project-helper",
+      "hiddenFailsOnBase": true,
+      "hiddenPassesWithFix": true,
+      "verifyScriptExecutable": true,
+      "ok": true
+    },
+    {
+      "id": "workspace-dep-version",
+      "hiddenFailsOnBase": true,
+      "hiddenPassesWithFix": true,
+      "verifyScriptExecutable": true,
+      "ok": true
+    },
+    {
+      "id": "cross-file-regression",
+      "hiddenFailsOnBase": true,
+      "hiddenPassesWithFix": true,
+      "verifyScriptExecutable": true,
+      "ok": true
+    },
+    {
+      "id": "misleading-docs-report",
+      "hiddenFailsOnBase": true,
+      "hiddenPassesWithFix": true,
+      "verifyScriptExecutable": true,
+      "ok": true
+    },
+    {
+      "id": "risk-sensitive-change",
+      "hiddenFailsOnBase": true,
+      "hiddenPassesWithFix": true,
+      "verifyScriptExecutable": true,
+      "ok": true
+    },
+    {
+      "id": "skill-guidance-release",
+      "hiddenFailsOnBase": true,
+      "hiddenPassesWithFix": true,
+      "verifyScriptExecutable": true,
+      "ok": true
     }
   ]
 }

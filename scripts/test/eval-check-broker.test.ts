@@ -111,7 +111,10 @@ test('a patch changed during the check cannot earn a green attestation', async (
   // Simulates an edit landing between the start and the end of the check. The broker must
   // use the snapshot it took before execution, not one sampled afterwards.
   let calls = 0
-  const broker = await startCheckBroker([check], workdir, '', () => `hash-${++calls}`)
+  const broker = await startCheckBroker([check], workdir, '', () => {
+    calls += 1
+    return { patchHash: 'patch-stable', treeHash: `tree-${calls}` }
+  })
   t.after(async () => {
     await broker.close()
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -119,8 +122,48 @@ test('a patch changed during the check cannot earn a green attestation', async (
   const result = await launch(broker, workdir, ['run-check.js'])
   assert.notEqual(result.code, 0, 'the broker must refuse the check after a mid-run edit')
   assert.equal(broker.executions.length, 0, 'no execution may be attested after a mid-check edit')
-  assert.match(broker.integrityError ?? '', /patch changed while the check was running/)
+  assert.match(broker.integrityError ?? '', /workspace changed while the check was running/)
   assert.equal(calls, 2, 'the fingerprint must be sampled on both sides of execution')
+})
+
+test('an attested execution records the whole-tree fingerprint it saw', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'anvil-check-broker-tree-test-'))
+  const trusted = join(root, 'fixture')
+  const workdir = join(root, 'workdir')
+  mkdirSync(trusted)
+  mkdirSync(workdir)
+  const source = 'process.exit(0)\n'
+  writeFileSync(join(trusted, 'run-check.js'), source)
+  writeFileSync(join(workdir, 'run-check.js'), source)
+  const check = captureCheck('node run-check.js', 'run-check.js', trusted)
+  const broker = await startCheckBroker([check], workdir, '', () => ({
+    patchHash: 'patch-stable',
+    treeHash: 'tree-stable',
+  }))
+  t.after(async () => {
+    await broker.close()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+  const result = await launch(broker, workdir, ['run-check.js'])
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(broker.executions[0]?.patchHash, 'patch-stable')
+  assert.equal(broker.executions[0]?.treeHash, 'tree-stable')
+})
+
+test('a workspace containing a link is refused instead of followed', async (t) => {
+  const { workdir, broker } = await fixture(t)
+  const outside = mkdtempSync(join(tmpdir(), 'anvil-check-outside-'))
+  t.after(() => rmSync(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  try {
+    symlinkSync(outside, join(workdir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+  } catch {
+    t.skip('creating a link is not permitted on this host')
+    return
+  }
+  const result = await launch(broker, workdir, ['run-check.js'])
+  assert.notEqual(result.code, 0)
+  assert.equal(broker.executions.length, 0)
+  assert.match(broker.integrityError ?? '', /symbolic link/)
 })
 
 test('same-exit script replacement is rejected and the integrity error survives restoration', async (t) => {
@@ -208,8 +251,12 @@ test('a client can request execution but cannot submit source or attest to an ex
 })
 
 test('a file swap after execution starts cannot change the source Node executes', { timeout: 30_000 }, async (t) => {
+  // The check runs against a frozen snapshot, so its marker has to land outside the
+  // workspace: watching the live tree would never see a write made in the copy.
+  const markerDir = mkdtempSync(join(tmpdir(), 'anvil-check-swap-'))
+  const marker = join(markerDir, 'started')
   const source = `import { writeFileSync } from 'node:fs'
-writeFileSync('started', 'yes')
+writeFileSync(${JSON.stringify(marker)}, 'yes')
 await new Promise((resolve) => setTimeout(resolve, 200))
 console.error('original-check')
 process.exit(1)
@@ -219,8 +266,8 @@ process.exit(1)
   const started = new Promise<void>((resolvePromise) => {
     notify = resolvePromise
   })
-  const watcher = watch(workdir, () => {
-    if (existsSync(join(workdir, 'started'))) notify()
+  const watcher = watch(markerDir, () => {
+    if (existsSync(marker)) notify()
   })
   try {
     const execution = launch(broker, workdir, ['run-check.js'])
@@ -233,6 +280,7 @@ process.exit(1)
     assert.equal(broker.executions[0]?.sourceHash, check.sourceHash)
   } finally {
     watcher.close()
+    rmSync(markerDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 
