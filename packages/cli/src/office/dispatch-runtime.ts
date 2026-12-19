@@ -16,6 +16,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { resolveCommand, runProcess } from '@anvil/core'
+import { verifyClaimWorktreeMembership } from '@anvil/worktrees'
 import { DISPATCH_MODEL_CREDENTIAL, dispatchAgentCommand } from './dispatch-agent.ts'
 import {
   DISPATCH_FORWARDER_FILE,
@@ -60,13 +61,19 @@ export interface DispatchRuntimeOptions {
   run?: DispatchLaunchRun
   /** The claim revalidation before a launch. Defaults to the live registry check. */
   verifyClaim?: (selection: DispatchSelection) => DispatchClaimCheck
+  verifyMembership?: (selection: DispatchSelection) => Promise<boolean>
 }
 
 export interface DispatchRuntime {
   /** What a launch can rely on here; a refusal still lets the Office run. */
   containment: DispatchContainment
   /** Run after the typed approval. Refuses the order when it cannot launch. */
-  launch(input: { orderId: string; selection: DispatchSelection; signal: AbortSignal }): Promise<{
+  launch(input: {
+    orderId: string
+    selection: DispatchSelection
+    signal: AbortSignal
+    isCurrent?: () => boolean
+  }): Promise<{
     outcome: DispatchLaunchOutcome
     detail: string
   }>
@@ -233,6 +240,15 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
         containment,
         agentVersion: agent?.version ?? 'unknown',
         preflight,
+        ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
+        verifyMembership: async () => {
+          if (options.verifyMembership) return options.verifyMembership(input.selection)
+          const membership = await verifyClaimWorktreeMembership(input.selection.repositoryRoot, {
+            branch: input.selection.branch,
+            worktreePath: worktree,
+          })
+          return membership.status === 'verified'
+        },
         // Runs inside the dispatch locks, after the instance re-proof: the registry,
         // branch, ticket and recorded agent liveness are checked against the live claim.
         verifyClaim: () => {

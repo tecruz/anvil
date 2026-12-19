@@ -94,6 +94,16 @@ describe('git', () => {
 })
 
 describe('hasPromisorRemote', () => {
+  test('the lazy-fetch guard follows configuration changes in the same process', async () => {
+    const cwd = tempDir()
+    initRepo(cwd)
+    const baseline = await useNoLazyFetch(git, { cwd })
+    execFileSync('git', ['config', 'remote.origin.promisor', 'true'], { cwd })
+    assert.equal(await useNoLazyFetch(git, { cwd }), true)
+    execFileSync('git', ['config', '--unset', 'remote.origin.promisor'], { cwd })
+    assert.equal(await useNoLazyFetch(git, { cwd }), baseline)
+  })
+
   test('is false without promisor configuration', async () => {
     const dir = tempDir()
     initRepoWithCommit(dir)

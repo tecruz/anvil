@@ -8,7 +8,8 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
@@ -161,6 +162,7 @@ function runtimeOptions(overrides: Partial<DispatchRuntimeOptions> = {}): Dispat
     // The fixtures are not registered claims; the real check has its own tests in
     // dispatch-selections.test.ts. One test below injects a refusal.
     verifyClaim: () => ({ ok: true }),
+    verifyMembership: async () => true,
     ...overrides,
   }
 }
@@ -182,6 +184,77 @@ function pairValue(args: string[], flag: string): string | undefined {
 }
 
 describe('the dispatch runtime', () => {
+  test('a refresh during locked membership verification invalidates approval before any write or spawn', async () => {
+    const selection = freshSelection()
+    const orderId = approved(selection)
+    let current = true
+    const runtime = await createDispatchRuntime(
+      runtimeOptions({
+        verifyMembership: async () => {
+          current = false
+          return true
+        },
+        run: async () => assert.fail('stale selection spawned'),
+      }),
+    )
+    try {
+      const result = await runtime.launch({ orderId, selection, signal, isCurrent: () => current })
+      assert.equal(result.detail, 'selection-changed')
+      assert.equal(stateOf(orderId), 'REFUSED')
+      assert.equal(receiptOf(orderId), 'absent')
+      assert.equal(existsSync(join(worktree, '.anvil', 'dispatch', `${orderId}-prompt.md`)), false)
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  test('replacing linked Git metadata with another repository on the same branch refuses launch', async () => {
+    const root = temp('anvil-membership-')
+    const repo = join(root, 'repo')
+    const wt = join(root, 'claim')
+    const git = (...args: string[]) => execFileSync('git', args, { stdio: 'pipe' })
+    git('init', '-b', 'main', repo)
+    git(
+      '-C',
+      repo,
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.invalid',
+      'commit',
+      '--allow-empty',
+      '-m',
+      'init',
+    )
+    const snap = snapshot()
+    const slot = snap.slots[0]!
+    const row = (slot.sources.crewStatus.data as { crew: { branch: string; worktree: string }[] }).crew[0]!
+    row.worktree = wt
+    git('-C', repo, 'worktree', 'add', '-b', row.branch, wt)
+    const selection = [
+      ...buildDispatchSelections({
+        ...snap,
+        slots: [{ ...slot, canonicalRoot: repo, configuredRoot: repo }],
+      }).selections.values(),
+    ][0]
+    assert.ok(selection)
+    const orderId = approved(selection)
+    renameSync(join(wt, '.git'), join(root, 'old-git'))
+    git('init', '-b', row.branch, wt)
+    const options = runtimeOptions({ run: async () => assert.fail('unrelated repository spawned') })
+    delete options.verifyMembership
+    const runtime = await createDispatchRuntime(options)
+    try {
+      const result = await runtime.launch({ orderId, selection, signal })
+      assert.equal(result.detail, 'claim-membership-unverified')
+      assert.equal(stateOf(orderId), 'REFUSED')
+      assert.equal(receiptOf(orderId), 'absent')
+      assert.equal(existsSync(join(wt, '.anvil', 'dispatch', `${orderId}-prompt.md`)), false)
+    } finally {
+      await runtime.close()
+    }
+  })
+
   test('a contained launch writes the artifact, assembles the sandbox and records the outcome', async () => {
     const selection = freshSelection()
     const orderId = approved(selection)

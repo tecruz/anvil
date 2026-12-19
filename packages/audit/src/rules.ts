@@ -998,6 +998,10 @@ function stripYamlComment(line: string): string {
   for (let index = 0; index < line.length; index++) {
     const char = line[index]
     if (quote !== null) {
+      if (quote === '"' && char === '\\') {
+        index++
+        continue
+      }
       if (char === quote) quote = null
       continue
     }
@@ -1024,11 +1028,40 @@ export interface WorkflowRunLine {
  * commands. A compound line keeps its other segments (`echo done && npm test` still runs
  * the test), so this filters per `&&`/`||`/`;`/`|` segment rather than per line.
  */
-function stripDisplayOnly(command: string): string {
-  return command
-    .split(/(&&|\|\||[;|])/)
-    .filter((segment, index) => index % 2 === 1 || !/^\s*(?:echo|printf)\b/i.test(segment))
-    .join('')
+function stripDisplayOnly(command: string): string | null {
+  const kept: string[] = []
+  let quote = ''
+  let start = 0
+  for (let i = 0; i <= command.length; i++) {
+    const c = command[i]
+    if (c === '\\' && quote !== "'") {
+      if (++i === command.length) return null
+    } else if (quote) {
+      if (c === quote) quote = ''
+    } else if (c === '"' || c === "'") {
+      quote = c
+    } else if (c === undefined || c === '&' || c === '|' || c === ';' || c === '\n') {
+      const segment = command.slice(start, i).trim()
+      if (segment && !/^(?:echo|printf|write-host|write-output)\b/i.test(segment)) kept.push(segment)
+      start = i + 1
+    }
+  }
+  return quote ? null : kept.join('\n')
+}
+
+// Inline YAML quotes surround the entire shell program. Block scalar lines are
+// already shell text and must not go through this decoding step.
+function inlineRun(value: string): string | null {
+  const scalar = stripYamlComment(value).trim()
+  if (scalar.startsWith("'")) {
+    return /^'(?:[^']|'')*'$/.test(scalar) ? scalar.slice(1, -1).replaceAll("''", "'") : null
+  }
+  if (!scalar.startsWith('"')) return scalar
+  try {
+    return JSON.parse(scalar)
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -1039,12 +1072,17 @@ function stripDisplayOnly(command: string): string {
  * every line. A workflow whose commands live only in `uses:` contributes nothing, which
  * is the honest answer: this rule cannot see inside another action.
  */
-export function workflowRunCommandLines(text: string, file = ''): WorkflowRunLine[] {
+export function workflowRunCommandLines(text: string, file = '', unsupported?: () => void): WorkflowRunLine[] {
   const lines = text.split(/\r?\n/)
   const out: WorkflowRunLine[] = []
-  const push = (lineNumber: number, command: string): void => {
-    const executable = stripDisplayOnly(stripYamlComment(command)).trim()
+  const push = (lineNumber: number, command: string | null): boolean => {
+    const executable = command === null ? null : stripDisplayOnly(stripYamlComment(command))
+    if (executable === null) {
+      unsupported?.()
+      return false
+    }
     if (executable !== '') out.push({ file, line: lineNumber, text: executable })
+    return true
   }
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index] as string
@@ -1054,15 +1092,22 @@ export function workflowRunCommandLines(text: string, file = ''): WorkflowRunLin
     const indent = line.indexOf('run:')
     const value = match[2] as string
     if (/^[|>][+-]?\d*\s*(?:#.*)?$/.test(value)) {
-      for (let next = index + 1; next < lines.length; next++) {
+      const begin = out.length
+      // Folded scalars join physical lines, so a later line can be an echo argument.
+      let readable = !value.startsWith('>')
+      if (!readable) unsupported?.()
+      let next = index + 1
+      for (; next < lines.length; next++) {
         const candidate = lines[next] as string
         const candidateIndent = candidate.length - candidate.trimStart().length
         if (candidate.trim() !== '' && candidateIndent <= indent) break
-        push(next + 1, candidate)
+        if (readable) readable = push(next + 1, candidate.includes('<<') ? null : candidate)
       }
+      if (!readable) out.length = begin
+      index = next - 1
       continue
     }
-    push(index + 1, value)
+    push(index + 1, inlineRun(value))
   }
   return out
 }
@@ -1092,7 +1137,7 @@ function expandNpmScripts(text: string, scripts: Readonly<Record<string, string>
       const body = scripts[name]
       if (body === undefined) continue
       seen.add(name)
-      out += `\n${body.toLowerCase()}`
+      out += `\n${stripDisplayOnly(stripYamlComment(body.toLowerCase())) ?? ''}`
       grew = true
     }
     if (!grew) break
@@ -1203,8 +1248,11 @@ const CI_PARITY: Rule = {
     // bounded depth, because a script may chain (`check` -> `verify` -> `test:unit`).
     // Each line keeps its file and line, and its own npm-script expansion, so a matched
     // token can be cited at the workflow line that actually runs it.
+    let unsupported = false
     const executable = [...ctx.ciWorkflows.entries()].flatMap(([file, text]) =>
-      workflowRunCommandLines(text, file).map((entry) => ({
+      workflowRunCommandLines(text, file, () => {
+        unsupported = true
+      }).map((entry) => ({
         ...entry,
         expanded: expandNpmScripts(entry.text.toLowerCase(), ctx.npmScripts),
       })),
@@ -1249,12 +1297,13 @@ const CI_PARITY: Rule = {
     if (unsatisfied.length === 0) {
       return pass(`CI runs every documented command: ${satisfied.join(', ')}`, citations)
     }
+    if (unsupported) return na('CI contains a run step whose shell or YAML quoting cannot be inspected reliably')
 
     // Divergence on a subset is a real finding: an agent is told `lint` verifies the
     // change, CI never runs it, and the breakage reaches main.
     return warn(
       `CI does not appear to run: ${unsatisfied.map((u) => u.label).join(', ')}. Matched: ${satisfied.join(', ') || 'none'}. An agent told these commands verify its work would be lying.`,
-      [...ctx.profile.tooling.ci, ...unsatisfied.flatMap((u) => u.evidence)],
+      [...ctx.profile.tooling.ci, ...citations, ...unsatisfied.flatMap((u) => u.evidence)],
       {
         kind: 'manual',
         origin: 'derived',

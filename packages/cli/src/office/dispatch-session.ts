@@ -46,6 +46,7 @@ export interface DispatchSessionOptions {
   launch?: (input: {
     orderId: string
     selection: DispatchSelection
+    isCurrent: () => boolean
     signal: AbortSignal
   }) => Promise<{ outcome: string; detail: string }>
 }
@@ -167,7 +168,15 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
           options.output.write('\nDispatch not launched: the selection changed after it was approved.\n')
           return
         }
-        const launched = await options.launch({ orderId, selection, signal: shutdown.signal })
+        const launched = await options.launch({
+          orderId,
+          selection,
+          signal: shutdown.signal,
+          isCurrent: () =>
+            !closed &&
+            current.generation === binding.snapshotGeneration &&
+            current.selections.get(binding.selectionId) === selection,
+        })
         options.output.write(`\nDispatch ${orderId}: ${launched.outcome} (${launched.detail}).\n`)
       } catch (error) {
         options.output.write(`\nDispatch approval failed: ${error instanceof Error ? error.message : String(error)}\n`)

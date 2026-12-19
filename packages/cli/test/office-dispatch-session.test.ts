@@ -301,6 +301,7 @@ describe('the dispatch session', () => {
   test('closing the session aborts a launch that is still running', async () => {
     const term = terminal()
     let aborted = false
+    let isCurrent = () => false
     let reachedLaunch: () => void = () => {}
     const launched = new Promise<void>((resolve) => {
       reachedLaunch = resolve
@@ -312,6 +313,7 @@ describe('the dispatch session', () => {
       output: term.output,
       launch: (input) =>
         new Promise((resolve) => {
+          isCurrent = input.isCurrent
           reachedLaunch()
           input.signal.addEventListener('abort', () => {
             aborted = true
@@ -334,6 +336,9 @@ describe('the dispatch session', () => {
       term.input.write(`${orderId}\n`)
       // Wait until the launch is actually running, then shut down.
       await launched
+      assert.equal(isCurrent(), true)
+      session.update(snapshot())
+      assert.equal(isCurrent(), false)
       await session.close()
       assert.equal(aborted, true)
     } finally {

@@ -134,6 +134,8 @@ export interface LaunchDispatchOptions {
    * artifact and receipt. Omitted by callers that have no registry (unit tests).
    */
   verifyClaim?: () => { ok: true } | { ok: false; detail: string }
+  verifyMembership?: () => Promise<boolean>
+  isCurrent?: () => boolean
   /**
    * The order-specific artifact write (the prompt), run under the locks after every
    * revalidation and the durable block. A refusal here launches nothing: the block is
@@ -187,6 +189,17 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
       return { orderId, outcome: 'REFUSED', detail, exitCode: null }
     }
 
+    if (options.verifyMembership && options.containment.ok && options.preflight?.ok !== false) {
+      if (!verifyDispatchSelection(options.selection).ok) return refuse('selection-changed')
+      try {
+        if (!(await options.verifyMembership())) return refuse('claim-membership-unverified')
+      } catch {
+        return refuse('claim-membership-unverified')
+      }
+    }
+    // Nothing may yield between the final snapshot/identity checks and the spawn.
+    if (options.signal?.aborted) return refuse('session-shutdown')
+    if (options.isCurrent && !options.isCurrent()) return refuse('selection-changed')
     const verified = verifyDispatchSelection(options.selection)
     if (!verified.ok) return refuse('selection-changed')
     if (options.verifyClaim !== undefined) {

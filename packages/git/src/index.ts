@@ -117,7 +117,6 @@ export function clearGitRepositoryOverrides(env: NodeJS.ProcessEnv = process.env
 }
 
 let noLazyFetchSupport: boolean | null = null
-const promisorByRoot = new Map<string, boolean>()
 
 /**
  * Whether `--no-lazy-fetch` may be passed in this environment.
@@ -128,8 +127,8 @@ const promisorByRoot = new Map<string, boolean>()
  *
  * Both probes run through the real Git, never the caller's runner: an injected runner's
  * argv and call counts are part of its contract (membership brackets every probe), and an
- * extra call would change what those callers observe. The answers are cached per process
- * and repository, so a modern Git pays nothing and an older one pays once.
+ * extra call would change what those callers observe. Only Git version support is cached:
+ * repository configuration can change between dashboard refreshes.
  */
 export async function useNoLazyFetch(
   _run: GitRunner,
@@ -151,17 +150,8 @@ export async function useNoLazyFetch(
         : Number(match[1]) > 2 || (Number(match[1]) === 2 && Number(match[2]) >= 45)
   }
   if (noLazyFetchSupport === true) return true
-  let root: string
   try {
-    root = realpathSync.native(options.cwd)
-  } catch {
-    root = resolve(options.cwd)
-  }
-  const cached = promisorByRoot.get(root)
-  if (cached !== undefined) return cached
-  try {
-    const promisor = await probePromisorRemote(root, options.env === undefined ? {} : { env: options.env })
-    promisorByRoot.set(root, promisor.present)
+    const promisor = await probePromisorRemote(options.cwd, options.env === undefined ? {} : { env: options.env })
     return promisor.present
   } catch {
     // An unreadable configuration cannot prove a promisor remote absent.

@@ -764,7 +764,19 @@ describe('CI_PARITY', () => {
     )
     writeFileSync(
       join(dir, '.github', 'workflows', 'ci.yml'),
-      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: echo "npm test"', ''].join('\n'),
+      [
+        'name: CI',
+        'jobs:',
+        '  check:',
+        '    steps:',
+        '      - run: echo "npm test"',
+        '      - run: "echo npm test"',
+        `      - run: 'printf "ready; npm test"'`,
+        '      - run: echo "ready && npm test"',
+        '      - run: |',
+        `          printf 'ready | npm test'`,
+        '',
+      ].join('\n'),
       'utf8',
     )
     const f = findFinding(
@@ -787,7 +799,7 @@ describe('CI_PARITY', () => {
         '    steps:',
         '      - run: |',
         '          npm ci',
-        '          npm test',
+        '          echo "ready && waiting" && npm test',
         '',
       ].join('\n'),
       'utf8',
