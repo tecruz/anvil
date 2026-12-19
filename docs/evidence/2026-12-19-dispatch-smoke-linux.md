@@ -28,18 +28,31 @@ node --import ./scripts/test-env.mjs --test --test-reporter=spec \
 
 ```
 ▶ the real dispatch launch
-  ✔ an approved order runs OpenCode v2.3.0 in a linked claim sandbox to a recorded outcome (15759ms)
-ℹ tests 1  ℹ pass 1  ℹ fail 0
+  ✔ an approved order runs OpenCode v2.3.0 in a linked claim sandbox to a recorded outcome (16225ms)
+  ✔ a hostile project opencode.json changes nothing (29892ms)
+  ✔ a recorded live agent refuses before any spawn (660ms)
+  ✔ a short runtime cap records TIMED-OUT (523ms)
+  ✔ an abort records CANCELLED-RUNNING after the teardown (698ms)
+ℹ tests 5  ℹ pass 5  ℹ fail 0
 ```
 
-The test creates a real main repository and a real linked claim worktree, writes the
-claim registry, derives the crew row from `claimStatuses` portfolio membership, and then
-requires a contained launch: the containment probe, bubblewrap argv, private network
-namespace, CLI-owned model-host proxy, prompt artifact written under the dispatch lock,
-supervised child, create-only receipt and a final `COMPLETED` outcome with `exit-code:0`.
+Each scenario creates a real main repository and a real linked claim worktree, writes the
+claim registry, and derives the crew row from `claimStatuses` portfolio membership. Then:
+
+- **Completion**: a contained launch with the containment probe, bubblewrap argv, private
+  network namespace, CLI-owned model-host proxy, prompt artifact under the dispatch lock,
+  supervised child, create-only receipt and `COMPLETED` / `exit-code:0`.
+- **Hostile project configuration**: the claim contains an `opencode.json` naming a
+  nonexistent model, a project plugin that would write a marker, and loosened permissions.
+  The launch still completes with `exit-code:0` and the marker never appears.
+- **Refusal**: a claim whose registry records a live agent PID is `REFUSED`
+  (`claim-agent-alive`) before any spawn, with no receipt.
+- **Timeout**: a 100 ms runtime cap records `TIMED-OUT` (`runtime-cap`).
+- **Cancellation**: an abort after 500 ms records `CANCELLED-RUNNING`
+  (`cancelled-after-teardown`).
 
 ## Not covered by this run
 
-- Permission wait, refusal, cancellation and timeout against a real model. Those outcomes
-  have injected-runner tests; this smoke observed completion only.
+- Permission wait: the CLI-owned agent config denies unlisted tools instead of asking, so
+  there is no real permission prompt to observe.
 - macOS containment (a later deliverable) and Windows launch (unavailable, ADR-0033).
