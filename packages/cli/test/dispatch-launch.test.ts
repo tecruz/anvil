@@ -7,9 +7,10 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import type { OfficeSnapshot } from '@anvil/dashboard'
 import type { DispatchContainment } from '../src/office/dispatch-containment.ts'
@@ -329,6 +330,122 @@ describe('a supervised dispatch launch', () => {
     assert.equal(result.outcome, 'REFUSED')
     assert.equal(result.detail, 'claim-blocked')
     assert.equal(started, 0)
+  })
+
+  test('a separate process cannot dispatch a claim another process left uncertain', {
+    timeout: 180_000,
+  }, async () => {
+    // One fixture, two child processes. The first leaves an order DISPATCHED-UNCERTAIN
+    // with its durable block; the second, under a renamed slot (a different per-claim
+    // lock), must still refuse. Nothing here relies on in-process memory.
+    const snap = snapshot()
+    const selection = [...buildDispatchSelections(snap).selections.values()][0]
+    assert.ok(selection)
+    const renamed: DispatchSelection = { ...selection, slotId: `${selection.slotId}-renamed` }
+    const first = approved(selection).orderId
+    const second = approved(renamed).orderId
+    const scriptDir = temp('anvil-launch-process-')
+    const childScript = join(scriptDir, 'launch-child.mjs')
+    const snapshotPath = join(scriptDir, 'snapshot.json')
+    const marker = join(scriptDir, 'spawned')
+    writeFileSync(snapshotPath, JSON.stringify(snap))
+    writeFileSync(
+      childScript,
+      `
+import { readFileSync, writeFileSync } from 'node:fs'
+import { launchDispatchOrder } from ${JSON.stringify(new URL('../src/office/dispatch-launch.ts', import.meta.url).href)}
+import { buildDispatchSelections } from ${JSON.stringify(new URL('../src/office/dispatch-selections.ts', import.meta.url).href)}
+import { prepareDispatchStore, readOrder } from ${JSON.stringify(new URL('../src/office/dispatch-store.ts', import.meta.url).href)}
+
+const snapshot = JSON.parse(readFileSync(process.env.SNAPSHOT_PATH, 'utf8'))
+snapshot.slots[0].name = process.env.SLOT_NAME
+const selection = [...buildDispatchSelections(snapshot).selections.values()][0]
+if (selection === undefined) throw new Error('no selection')
+const store = prepareDispatchStore(process.env.REPO_ROOT, { ANVIL_ORDER_HOME: process.env.ORDER_HOME })
+const containment = { ok: true, platform: 'linux', sandbox: 'bubblewrap', network: 'private-proxy', reason: null }
+const common = {
+  store,
+  orderId: process.env.ORDER_ID,
+  selection,
+  command: {
+    file: process.execPath,
+    args: ['-e', '0'],
+    cwd: selection.rootIdentity.path,
+    env: { PATH: process.env.PATH ?? '' },
+  },
+  containment,
+  agentVersion: '2.3.0',
+}
+if (process.env.MODE === 'hold') {
+  const result = await launchDispatchOrder({
+    ...common,
+    run: async () => {
+      throw Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+    },
+  })
+  if (result.outcome !== 'UNCERTAIN') {
+    console.error(JSON.stringify(result))
+    process.exit(1)
+  }
+  process.exit(0)
+}
+let spawned = 0
+const result = await launchDispatchOrder({
+  ...common,
+  run: async () => {
+    spawned += 1
+    writeFileSync(process.env.MARKER_PATH, 'spawned')
+    return { exitCode: 0 }
+  },
+})
+const read = readOrder(store, process.env.ORDER_ID)
+const state = read.state === 'present' ? read.order.state : read.state
+if (result.outcome !== 'REFUSED' || result.detail !== 'claim-blocked' || spawned !== 0 || state !== 'REFUSED') {
+  console.error(JSON.stringify({ result, spawned, state }))
+  process.exit(1)
+}
+`,
+    )
+    const orderHome = dirname(store.root)
+    const runChild = (
+      mode: string,
+      orderId: string,
+      slot: string,
+    ): Promise<{ status: number | null; stderr: string }> =>
+      new Promise((resolveRun, rejectRun) => {
+        const child = spawn(process.execPath, [childScript], {
+          cwd: process.cwd(),
+          env: {
+            ...process.env,
+            MODE: mode,
+            ORDER_ID: orderId,
+            SLOT_NAME: slot,
+            SNAPSHOT_PATH: snapshotPath,
+            ORDER_HOME: orderHome,
+            REPO_ROOT: process.cwd(),
+            MARKER_PATH: marker,
+          },
+          stdio: ['ignore', 'ignore', 'pipe'],
+        })
+        let stderr = ''
+        child.stderr.setEncoding('utf8')
+        child.stderr.on('data', (chunk: string) => {
+          stderr += chunk
+        })
+        child.on('error', rejectRun)
+        child.on('exit', (code) => resolveRun({ status: code, stderr }))
+      })
+
+    const held = await runChild('hold', first, 'anvil')
+    assert.equal(held.status, 0, held.stderr)
+    assert.equal(existsSync(marker), false)
+    const competing = await runChild('compete', second, renamed.slotId)
+    assert.equal(competing.status, 0, competing.stderr)
+    assert.equal(existsSync(marker), false, 'the competing launch must spawn nothing')
+    assert.equal(existsSync(worktree), true, 'the claim worktree stays intact')
+    const block = readDispatchBlock(store, dispatchClaimIdentity(selection))
+    assert.equal(block.state, 'present')
+    assert.equal(block.state === 'present' ? block.block.orderId : null, first)
   })
 
   test('a receipt that cannot be written refuses the order and leaves no block', async () => {
