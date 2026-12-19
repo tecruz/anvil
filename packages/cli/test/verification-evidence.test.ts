@@ -174,6 +174,19 @@ describe('plan matching for mixed directories', () => {
     assert.equal(evidenceMatchesPlan(old, moved, COMMIT), false)
   })
 
+  test('a single-cwd record must name the same command list', () => {
+    // Regression: a one-command record whose digest was computed over the two-command plan
+    // matched because only the directory was compared.
+    const commands = ['npm test', 'npm run lint']
+    const truncated = record({
+      cwd: 'web',
+      planDigest: planDigestFor('web', commands),
+      commands: [{ command: commands[0] as string, exitCode: 0, exitObserved: true }],
+    })
+    const plan = commands.map((cmd) => ({ cmd, dir: 'web' }))
+    assert.equal(evidencePlanMatches(truncated, plan), false)
+  })
+
   test('a per-command record with one wrong directory is rejected even at a shared cwd', () => {
     const plan = [
       { cmd: 'npm test', dir: 'web' },

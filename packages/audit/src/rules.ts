@@ -1012,17 +1012,40 @@ function stripYamlComment(line: string): string {
   return line
 }
 
+/** One executable workflow line: the file and 1-based line it came from, and its text. */
+export interface WorkflowRunLine {
+  file: string
+  line: number
+  text: string
+}
+
 /**
- * Only the executable part of a workflow: the values of `run:` steps.
+ * Drop display-only shell segments: the arguments of `echo` and `printf` are output, not
+ * commands. A compound line keeps its other segments (`echo done && npm test` still runs
+ * the test), so this filters per `&&`/`||`/`;`/`|` segment rather than per line.
+ */
+function stripDisplayOnly(command: string): string {
+  return command
+    .split(/(&&|\|\||[;|])/)
+    .filter((segment, index) => index % 2 === 1 || !/^\s*(?:echo|printf)\b/i.test(segment))
+    .join('')
+}
+
+/**
+ * Only the executable part of a workflow, with the file and line each command came from.
  *
  * Step names, `name:` fields, comments and other display text are not commands. Block
  * scalars (`run: |`) are collected to their own indentation so a multi-line script keeps
  * every line. A workflow whose commands live only in `uses:` contributes nothing, which
  * is the honest answer: this rule cannot see inside another action.
  */
-export function workflowRunCommands(text: string): string {
+export function workflowRunCommandLines(text: string, file = ''): WorkflowRunLine[] {
   const lines = text.split(/\r?\n/)
-  const out: string[] = []
+  const out: WorkflowRunLine[] = []
+  const push = (lineNumber: number, command: string): void => {
+    const executable = stripDisplayOnly(stripYamlComment(command)).trim()
+    if (executable !== '') out.push({ file, line: lineNumber, text: executable })
+  }
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index] as string
     const match = /^(\s*(?:-\s+)?)run:\s*(.*)$/.exec(line)
@@ -1035,13 +1058,20 @@ export function workflowRunCommands(text: string): string {
         const candidate = lines[next] as string
         const candidateIndent = candidate.length - candidate.trimStart().length
         if (candidate.trim() !== '' && candidateIndent <= indent) break
-        out.push(stripYamlComment(candidate))
+        push(next + 1, candidate)
       }
       continue
     }
-    out.push(stripYamlComment(value))
+    push(index + 1, value)
   }
-  return out.join('\n')
+  return out
+}
+
+/** The executable workflow text, without file/line provenance. */
+export function workflowRunCommands(text: string): string {
+  return workflowRunCommandLines(text)
+    .map((entry) => entry.text)
+    .join('\n')
 }
 
 /**
@@ -1171,19 +1201,41 @@ const CI_PARITY: Rule = {
     // specific, confident, false gap -- the one kind of wrong output this tool exists to
     // prevent. So the bodies of the scripts CI invokes are appended before searching, to a
     // bounded depth, because a script may chain (`check` -> `verify` -> `test:unit`).
-    const workflowText = [...ctx.ciWorkflows.values()].map(workflowRunCommands).join('\n').toLowerCase()
-    if (workflowText.trim() === '') return na('CI workflow files declare no run commands to compare')
-    const searched = expandNpmScripts(workflowText, ctx.npmScripts)
+    // Each line keeps its file and line, and its own npm-script expansion, so a matched
+    // token can be cited at the workflow line that actually runs it.
+    const executable = [...ctx.ciWorkflows.entries()].flatMap(([file, text]) =>
+      workflowRunCommandLines(text, file).map((entry) => ({
+        ...entry,
+        expanded: expandNpmScripts(entry.text.toLowerCase(), ctx.npmScripts),
+      })),
+    )
+    if (executable.length === 0) {
+      // A workflow built only from `uses:` steps cannot be inspected: this rule cannot see
+      // inside another action, so it says it does not know. A workflow with `run:` steps
+      // whose text is all display-only is different: CI exists and runs no comparable
+      // command, so the documented commands are reported unsatisfied below.
+      const hasRunSteps = [...ctx.ciWorkflows.values()].some((text) => /^\s*(?:-\s+)?run:/m.test(text))
+      if (!hasRunSteps) {
+        return na(
+          'CI workflow files declare no executable run commands; steps that only use another action cannot be inspected',
+        )
+      }
+    }
 
     const satisfied: string[] = []
+    const citations: string[] = []
     const unsatisfied: Array<{ label: string; evidence: string[] }> = []
 
     for (const check of CHECKS) {
       const entries = ctx.profile.commands[check.kind] ?? []
       if (entries.length === 0) continue
-      const hit = check.tokens.find((t) => searched.includes(t.toLowerCase()))
-      if (hit !== undefined) {
+      const hit = check.tokens.find((t) => executable.some((entry) => entry.expanded.includes(t.toLowerCase())))
+      const source =
+        hit === undefined ? undefined : executable.find((entry) => entry.expanded.includes(hit.toLowerCase()))
+      if (hit !== undefined && source !== undefined) {
         satisfied.push(`${check.label} (${hit})`)
+        const at = `${source.file}:${source.line}`
+        if (!citations.includes(at)) citations.push(at)
       } else {
         unsatisfied.push({
           label: check.label,
@@ -1195,7 +1247,7 @@ const CI_PARITY: Rule = {
     if (satisfied.length === 0 && unsatisfied.length === 0) return na('No comparable commands documented')
 
     if (unsatisfied.length === 0) {
-      return pass(`CI runs every documented command: ${satisfied.join(', ')}`, [...ctx.profile.tooling.ci])
+      return pass(`CI runs every documented command: ${satisfied.join(', ')}`, citations)
     }
 
     // Divergence on a subset is a real finding: an agent is told `lint` verifies the

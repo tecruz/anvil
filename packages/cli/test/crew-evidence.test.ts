@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import type { CrewVerifyResult } from '@anvil/worktrees/crew'
-import { currentRecordFor, type EvidenceStore } from '../src/commands/crew.ts'
+import { currentRecordFor, type EvidenceStore, legacyRecordFor } from '../src/commands/crew.ts'
 import { isCurrentEvidenceRecord, planDigestForEntries, verdictFor } from '../src/verification-evidence.ts'
 
 const COMMIT = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
@@ -127,6 +127,15 @@ describe('crew verification recording', () => {
       store,
     )
     assert.equal(moved, null)
+  })
+
+  test('an unobserved exit is not written as a legacy row its own reader rejects', () => {
+    // The writer used to store exitCode: null here, which isLegacyEvidenceRecord refuses;
+    // the next `--record` run then failed on "unreadable entries" in its own file.
+    const unobserved = { ...result().commands[0]!, exitObserved: false, code: 1 }
+    assert.equal(legacyRecordFor(unobserved, '2026-11-26T10:00:05.000Z'), null)
+    const observed = legacyRecordFor(result().commands[0]!, 'fallback')
+    assert.equal(observed?.exitCode, 0)
   })
 
   test('an unobserved exit is recorded without inventing a zero', () => {

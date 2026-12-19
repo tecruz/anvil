@@ -116,6 +116,9 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
     draining = draining.then(async () => {
       if (closed) return
       try {
+        // The prompt names the worktree it is about and what approval permits, so the
+        // operator is not asked to type an id for an unstated action.
+        const reviewed = current.selections.get(binding.selectionId)
         const result = await approveDispatchOrder({
           store: options.store,
           orderId,
@@ -127,10 +130,25 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
           // A refresh replaces the whole selection set, so an approval typed against the
           // old one is cancelled instead of quietly applying to a new review.
           isCurrent: () => current.generation === binding.snapshotGeneration,
+          ...(reviewed === undefined ? {} : { worktreePath: reviewed.rootIdentity.path }),
+          launchNote:
+            options.launch === undefined
+              ? 'This session has no launch step: approval only, nothing starts.'
+              : 'Approval authorizes a launch of the fixed OpenCode agent in this worktree where OS containment is available. The browser cannot approve or launch.',
           ...(options.now === undefined ? {} : { now: options.now }),
         })
         results.push(result)
-        if (result !== 'approved' || options.launch === undefined || closed) return
+        if (result !== 'approved' || options.launch === undefined) return
+        if (closed) {
+          // Shutdown raced the approval: the order was approved but this session can no
+          // longer launch it. Leave it in a terminal pre-launch state, not approved forever.
+          try {
+            transitionOrder({ store: options.store, orderId, to: 'REFUSED', detail: 'session-shutdown' })
+          } catch {
+            // Resolved elsewhere; nothing is left to clean up here.
+          }
+          return
+        }
         // The approval belongs to the selection it was shown for. A snapshot that replaced
         // the set since then has no entry, and the launch is never retargeted. The order
         // ends REFUSED, a terminal pre-launch state, so it cannot sit approved forever.

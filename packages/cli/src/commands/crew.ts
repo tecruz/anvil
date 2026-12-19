@@ -57,6 +57,7 @@ import {
   type EvidenceRecord,
   isCurrentEvidenceRecord,
   isLegacyEvidenceRecord,
+  type LegacyEvidenceRecord,
   mergeVerificationRecords,
   planDigestForEntries,
   VERIFICATION_EVIDENCE_MAX_BYTES,
@@ -557,6 +558,26 @@ function readVerificationEvidenceForWrite(store: EvidenceStore): EvidenceRecord[
 }
 
 /**
+ * The legacy row for one command, or null when it cannot be represented.
+ *
+ * A legacy row has no way to say "no exit was observed": its schema requires a number.
+ * Writing null made the file this writer produced unreadable to its own next merge, so an
+ * unobserved exit is left to the version 2 record (if any).
+ */
+export function legacyRecordFor(
+  command: CrewVerifyResult['results'][number]['commands'][number],
+  fallbackTimestamp: string,
+): LegacyEvidenceRecord | null {
+  if (!command.exitObserved) return null
+  return {
+    command: command.command,
+    revision: command.revision,
+    exitCode: command.code,
+    timestamp: command.completedAt ?? fallbackTimestamp,
+  }
+}
+
+/**
  * Write this run's records beside the ones already stored, never over them wholesale.
  *
  * A run can cover one claim (`--key`), or none at all, so rebuilding the file from this
@@ -570,12 +591,8 @@ async function recordVerificationEvidence(result: CrewVerifyResult, store: Evide
   const fresh: EvidenceRecord[] = []
   for (const worktree of result.results) {
     for (const command of worktree.commands) {
-      fresh.push({
-        command: command.command,
-        revision: command.revision,
-        exitCode: command.exitObserved ? command.code : null,
-        timestamp: command.completedAt ?? fallbackTimestamp,
-      })
+      const legacy = legacyRecordFor(command, fallbackTimestamp)
+      if (legacy !== null) fresh.push(legacy)
     }
     const current = currentRecordFor(worktree, store)
     if (current !== null && isCurrentEvidenceRecord(current)) fresh.push(current)
@@ -742,8 +759,11 @@ function renderVerify(
   }
   for (const r of result.results.filter((x) => !x.ok)) {
     for (const c of r.commands.filter((x) => !x.ok)) {
+      // The same command can run in several directories, so the directory is part of the
+      // answer: "node check.cjs failed" alone cannot say which check to fix.
+      const dir = (c.logicalCwd ?? relative(r.worktree, c.cwd)).replaceAll('\\', '/') || '.'
       out.push('')
-      out.push(s.red(`  ${r.key}: ${c.command} failed (exit ${c.code})`))
+      out.push(s.red(`  ${r.key}: ${c.command} failed in ${dir} (exit ${c.code})`))
       // Only show a detail line when there is one; some runners fail silently.
       const firstLine = (c.detail ?? '').split('\n').find((l) => l.trim() !== '')
       if (firstLine !== undefined) out.push(`    ${s.dim(firstLine.trim().slice(0, 200))}`)

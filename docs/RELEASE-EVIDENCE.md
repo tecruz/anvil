@@ -1,9 +1,8 @@
 # Exact-candidate release evidence
 
 This is a local checklist for a **separately approved** release review. It is not authorization to
-push, tag, dispatch a workflow, or publish. The last published version is `0.2.1`; the `0.3.0`
-candidate is not published until the maintainer explicitly approves that exact version and source
-commit.
+push, tag, dispatch a workflow, or publish. The last published version is `0.3.0`; a later version
+is not published until the maintainer explicitly approves that exact version and source commit.
 
 A review may only use evidence produced from one exact local commit. Mixing evidence from an
 earlier head makes a green result unusable, even when the later code differs by one line.
@@ -36,8 +35,9 @@ run, and no row claims a pass or exhaustive CI coverage.
 
 ## Publication boundary
 
-No publication until the maintainer explicitly approves this specific release in #38. Before
-publishing, re-check that the maintainer still controls the `@anvil-workflows` npm scope, that the
-tag/version/source SHA agree, and that the bytes to be published are the exact tested tarball.
+No publication until the maintainer explicitly approves this specific release in a separate
+decision. Before publishing, re-check that the maintainer still controls the
+`@anvil-workflows` npm scope, that the tag/version/source SHA agree, and that the bytes to be
+published are the exact tested tarball.
 Never rebuild after testing. Keep the read-only dashboard default, confirmations and CLI approval
 boundaries unchanged, and flag any change to `.github/workflows/**` for explicit review.

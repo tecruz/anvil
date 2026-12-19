@@ -754,6 +754,27 @@ describe('CI_PARITY', () => {
     assert.match(f.detail, /test/)
   })
 
+  test('echoing a command is not running it', () => {
+    // `echo "npm test"` prints the text; only the other side of a compound line executes.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'echo-only', scripts: { test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: echo "npm test"', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+  })
+
   test('a multiline run block is executable text', () => {
     const dir = materialize('node-npm')
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'block', scripts: { test: 'vitest run' } }), 'utf8')
@@ -776,6 +797,8 @@ describe('CI_PARITY', () => {
       'CI_PARITY',
     )
     assert.equal(f.status, 'pass', f.detail)
+    // The citation is the workflow line that runs the command, not just the file.
+    assert.ok(f.evidence?.includes('.github/workflows/ci.yml:7'), JSON.stringify(f.evidence))
   })
 
   test('sees through a composite script', () => {

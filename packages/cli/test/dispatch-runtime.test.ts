@@ -26,7 +26,9 @@ import { buildDispatchSelections, type DispatchSelection } from '../src/office/d
 import {
   createOrder,
   type DispatchStore,
+  dispatchClaimIdentity,
   prepareDispatchStore,
+  readDispatchBlock,
   readDispatchReceipt,
   readOrder,
   transitionOrder,
@@ -335,6 +337,8 @@ describe('the dispatch runtime', () => {
       assert.equal(result.detail, 'prompt-artifact-exists')
       assert.equal(readFileSync(existing, 'utf8'), 'the operator prompt that must survive\n')
       assert.equal(receiptOf(orderId), 'absent')
+      // The artifact write runs after the durable block; a refusal must not leave it held.
+      assert.equal(readDispatchBlock(store, dispatchClaimIdentity(selection)).state, 'absent')
     } finally {
       await runtime.close()
     }

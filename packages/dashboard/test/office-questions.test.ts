@@ -922,7 +922,7 @@ describe('Office questions: static boundaries', () => {
     )
     assert.match(
       panel,
-      /Anvil's launcher target is OpenCode v2\.3\.0\. This Office does not detect or launch OpenCode\./,
+      /Anvil's launcher target is OpenCode v2\.3\.0\. This page never launches OpenCode: when dispatch is enabled, only a typed approval in the terminal that started the Office can\./,
     )
     assert.doesNotMatch(panel, /clipboard|\bcopy\b|\bprompt\b/i)
     assert.doesNotMatch(panel, /submitted|\bsent\b|\blaunched\b/i)

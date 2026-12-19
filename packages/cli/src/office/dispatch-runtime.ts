@@ -175,37 +175,21 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
       } else if (credential === '') {
         preflight = { ok: false, detail: 'model-credential-missing' }
       } else {
-        const directory = join(worktree, '.anvil', 'dispatch')
-        promptPath = join(directory, `${input.orderId}-prompt.md`)
-        try {
-          mkdirSync(directory, { recursive: true, mode: 0o700 })
-          // No-clobber: an existing artifact is refused, never overwritten.
-          writeFileSync(
-            promptPath,
-            dispatchPrompt({ orderId: input.orderId, instruction, selection: input.selection }),
-            {
-              flag: 'wx',
-              mode: 0o600,
-            },
-          )
-        } catch (error) {
-          preflight = {
-            ok: false,
-            detail:
-              (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'prompt-artifact-exists' : 'prompt-artifact-failed',
-          }
-          promptPath = null
-        }
+        // The path is known now so the command can name it; the file itself is written by
+        // `prepare` below, under the dispatch locks and after the target is revalidated.
+        promptPath = join(worktree, '.anvil', 'dispatch', `${input.orderId}-prompt.md`)
       }
 
+      // A stable local so the closure below names exactly the path decided above.
+      const artifactPath = promptPath
       const command =
-        preflight.ok && agent !== null && promptPath !== null
+        preflight.ok && agent !== null && artifactPath !== null
           ? (() => {
               const agentCommand = dispatchAgentCommand({
                 opencodeBinary: agent.binary,
                 proxyPort: DISPATCH_PROXY_PORT,
                 worktree,
-                promptPath,
+                promptPath: artifactPath,
                 homeDir: DISPATCH_SANDBOX_HOME,
                 configDir: DISPATCH_SANDBOX_HOME,
                 modelCredential: credential,
@@ -255,6 +239,31 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
           const check = verifyClaim(input.selection)
           return check.ok ? { ok: true } : { ok: false, detail: check.code }
         },
+        // The order artifact is created under the same locks, after the revalidation, and
+        // no-clobber: an existing file is refused, never overwritten.
+        ...(artifactPath === null
+          ? {}
+          : {
+              prepare: () => {
+                try {
+                  mkdirSync(dirname(artifactPath), { recursive: true, mode: 0o700 })
+                  writeFileSync(
+                    artifactPath,
+                    dispatchPrompt({ orderId: input.orderId, instruction, selection: input.selection }),
+                    { flag: 'wx', mode: 0o600 },
+                  )
+                  return { ok: true as const }
+                } catch (error) {
+                  return {
+                    ok: false as const,
+                    detail:
+                      (error as NodeJS.ErrnoException).code === 'EEXIST'
+                        ? 'prompt-artifact-exists'
+                        : 'prompt-artifact-failed',
+                  }
+                }
+              },
+            }),
         signal: input.signal,
         ...(options.run === undefined ? {} : { run: options.run }),
         ...(options.now === undefined ? {} : { now: options.now }),

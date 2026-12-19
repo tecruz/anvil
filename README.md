@@ -64,8 +64,8 @@ Three things worth knowing:
 **Both channels above install 0.3.0, which includes the Office.** The Office board
 (`anvil dashboard --office` and the flags around it) is part of this release, so a pinned
 install opens it too. Run `anvil dashboard --help` to see what your install supports; the
-manual is [docs/USAGE.md](docs/USAGE.md). `0.3.0` is a prepared candidate, not yet
-published: until the release is approved, the npm registry still serves `0.2.1`.
+manual is [docs/USAGE.md](docs/USAGE.md). The publication record for this version is
+[docs/evidence/2026-12-18-release-publication.md](docs/evidence/2026-12-18-release-publication.md).
 
 ## What a finding looks like
 

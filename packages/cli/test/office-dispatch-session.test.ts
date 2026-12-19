@@ -341,6 +341,46 @@ describe('the dispatch session', () => {
     }
   })
 
+  test('shutdown after a typed approval ends the order, not approved forever', async () => {
+    const term = terminal()
+    let launches = 0
+    const session = createDispatchSession({
+      store,
+      sessionId: 's',
+      input: term.input,
+      output: term.output,
+      launch: async () => {
+        launches += 1
+        return { outcome: 'COMPLETED', detail: 'fake' }
+      },
+    })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const instruction = 'Fix the failing test.'
+      const { orderId } = await wiring.createPendingOrder({
+        selection,
+        instruction,
+        instructionDigest: dispatchInstructionDigest(instruction),
+        sessionId: 's',
+      })
+      await new Promise((resolve) => setImmediate(resolve))
+      // The answer and the shutdown race: the approval may be typed, but the session is
+      // closed before it can launch. The order must not stay LAUNCH-APPROVED.
+      term.input.write(`${orderId}\n`)
+      await session.close()
+      assert.equal(launches, 0)
+      const read = readOrder(store, orderId)
+      assert.equal(read.state === 'present' ? read.order.state : null, 'REFUSED')
+    } finally {
+      term.input.end()
+      await session.close()
+    }
+  })
+
   test('closing the session cancels an unanswered approval and skips the queue behind it', async () => {
     const term = terminal()
     const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })

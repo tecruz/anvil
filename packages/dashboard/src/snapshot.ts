@@ -295,7 +295,9 @@ function parseCurrent(value: unknown, currentCommit: string | null): Verificatio
 }
 
 function bestVerdict(evidence: readonly VerificationEvidence[]): VerificationVerdict | 'none' {
-  for (const verdict of ['current', 'failed', 'incomplete', 'stale', 'legacy'] as const) {
+  // A failure at the current commit outranks another claim's pass: the aggregate must not
+  // call the repository current while a recorded check for it failed.
+  for (const verdict of ['failed', 'current', 'incomplete', 'stale', 'legacy'] as const) {
     if (evidence.some((item) => item.verdict === verdict)) return verdict
   }
   return 'none'

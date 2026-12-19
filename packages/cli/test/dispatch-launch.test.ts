@@ -295,6 +295,42 @@ describe('a supervised dispatch launch', () => {
     assert.equal(result.detail, 'claim-blocked')
   })
 
+  test('a renamed slot cannot dispatch a claim another unresolved order holds', async () => {
+    // The per-claim lock and block are keyed by a digest that includes the slot id. Before
+    // the cross-slot check, renaming the slot gave a fresh identity and a second agent.
+    const selection = freshSelection()
+    const first = approved(selection)
+    await launchDispatchOrder({
+      store,
+      orderId: first.orderId,
+      selection,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: async () => {
+        throw Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+      },
+    })
+    const renamed: DispatchSelection = { ...selection, slotId: `${selection.slotId}-renamed` }
+    const second = approved(renamed)
+    let started = 0
+    const result = await launchDispatchOrder({
+      store,
+      orderId: second.orderId,
+      selection: renamed,
+      command,
+      containment: contained,
+      agentVersion: '2.3.0',
+      run: async () => {
+        started += 1
+        return { exitCode: 0 }
+      },
+    })
+    assert.equal(result.outcome, 'REFUSED')
+    assert.equal(result.detail, 'claim-blocked')
+    assert.equal(started, 0)
+  })
+
   test('a receipt that cannot be written refuses the order and leaves no block', async () => {
     const selection = freshSelection()
     const claim = dispatchClaimIdentity(selection)

@@ -179,9 +179,15 @@ export function evidencePlanMatches(record: EvidenceRecord, plan: readonly { cmd
   if (!digests.has(record.planDigest)) return false
   if (!record.commands.some((command) => command.dir !== undefined)) {
     // Older evidence has one cwd and no per-command directories. It can only describe a
-    // plan where every command ran in that one directory.
+    // plan where every command ran in that one directory, and it must name the same
+    // commands: a one-command record must not authorize a two-command plan whose digest
+    // happens to be readable.
     const recordedCwd = normalizePlanDir(record.cwd)
-    return entries.every((entry) => entry.dir === recordedCwd)
+    return (
+      record.commands.length === entries.length &&
+      record.commands.every((command, index) => command.command === entries[index]?.cmd) &&
+      entries.every((entry) => entry.dir === recordedCwd)
+    )
   }
   return (
     record.commands.length === entries.length &&

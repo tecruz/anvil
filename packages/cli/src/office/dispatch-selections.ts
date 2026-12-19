@@ -12,7 +12,8 @@
  */
 
 import { createHash } from 'node:crypto'
-import { type BigIntStats, lstatSync, realpathSync } from 'node:fs'
+import { type BigIntStats, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import type { OfficeDispatchSelection, OfficeSnapshot } from '@anvil/dashboard'
 import { claimAgentPid, readClaims } from '@anvil/worktrees'
 import { probeProcessLiveness } from '@anvil/worktrees/crew'
@@ -234,15 +235,48 @@ export function verifyDispatchSelection(selection: DispatchSelection): { ok: tru
 export type DispatchClaimCheck = { ok: true } | { ok: false; code: string; reason: string }
 
 /**
- * Re-prove a selection against the live claim registry, immediately before launch.
+ * The branch the worktree actually has checked out, read from its own Git metadata.
+ *
+ * The registry records the branch a claim was created on, but nothing stops an operator
+ * (or another agent) from switching the checkout in place, which keeps the same directory
+ * instance. Reading HEAD is process-free and follows a linked worktree's `.git` file to its
+ * private gitdir; a detached HEAD, a missing file or a link is an unreadable answer, never
+ * a guess. `gitDirFromMetadata` cannot be used here because it resolves the *common* gitdir,
+ * whose HEAD belongs to the main worktree.
+ */
+function checkedOutBranch(worktree: string): string | null {
+  try {
+    const dotGit = join(worktree, '.git')
+    const info = lstatSync(dotGit)
+    if (info.isSymbolicLink()) return null
+    let gitDir = dotGit
+    if (info.isFile()) {
+      const match = /^gitdir:\s*(.+)$/im.exec(readFileSync(dotGit, 'utf8'))
+      if (match === null) return null
+      const named = (match[1] as string).trim()
+      gitDir = isAbsolute(named) ? named : join(worktree, named)
+    } else if (!info.isDirectory()) {
+      return null
+    }
+    const ref = /^ref:\s*refs\/heads\/(.+)$/.exec(readFileSync(join(gitDir, 'HEAD'), 'utf8').trim())
+    return ref === null ? null : (ref[1] as string).trim()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Re-prove a selection against the live claim registry and the worktree itself,
+ * immediately before launch.
  *
  * The snapshot is a picture from before the order existed. Between it and the spawn, the
  * claim can be released, its branch switched, its worktree recreated or an agent started
  * in it, and a launch into that is at best wasted and at worst concurrent with another
  * agent. The instance check above catches a recreated directory; this catches the registry
- * facts around it. A recorded agent PID that is alive or cannot be probed is refused
- * (ADR-0030): two agents in one worktree is exactly what the block and this check exist to
- * prevent. No recorded PID means no agent was started through `crew`, not "unknown".
+ * facts around it and the branch actually checked out. A recorded agent PID that is alive
+ * or cannot be probed is refused (ADR-0030): two agents in one worktree is exactly what
+ * the block and this check exist to prevent. No recorded PID means no agent was started
+ * through `crew`, not "unknown".
  */
 export function verifyRegisteredClaim(
   selection: DispatchSelection,
@@ -280,6 +314,24 @@ export function verifyRegisteredClaim(
   }
   if (path !== selection.rootIdentity.path) {
     return { ok: false, code: 'claim-worktree-changed', reason: 'the claim now names a different worktree' }
+  }
+  // The registry's branch is what the claim was created with; HEAD is what a command in
+  // this directory would actually run on. A switch in place keeps the instance, so the
+  // instance check alone cannot see it.
+  const checkedOut = checkedOutBranch(path)
+  if (checkedOut === null) {
+    return {
+      ok: false,
+      code: 'claim-worktree-head-unreadable',
+      reason: 'the claim worktree has no readable branch (missing metadata or detached HEAD)',
+    }
+  }
+  if (checkedOut !== selection.branch) {
+    return {
+      ok: false,
+      code: 'claim-worktree-branch-changed',
+      reason: `the claim worktree is on ${checkedOut}, not ${selection.branch}`,
+    }
   }
   const ticket = selection.ticket
   if (

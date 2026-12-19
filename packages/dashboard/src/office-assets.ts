@@ -207,7 +207,7 @@ export const OFFICE_HTML = `<!doctype html>
   <section id="office-questions" class="office-questions" aria-labelledby="office-questions-heading">
     <h2 id="office-questions-heading">Ask the office</h2>
     <p class="office-questions-note">Answers come from the snapshot already shown. Asking does not refresh, run a command or call a model.</p>
-    <p class="office-questions-version">Anvil's launcher target is OpenCode v2.3.0. This Office does not detect or launch OpenCode.</p>
+    <p class="office-questions-version">Anvil's launcher target is OpenCode v2.3.0. This page never launches OpenCode: when dispatch is enabled, only a typed approval in the terminal that started the Office can.</p>
     <details class="office-collapse" id="office-questions-collapse" open>
       <summary class="office-collapse-summary">Question form</summary>
       <fieldset class="office-questions-form">

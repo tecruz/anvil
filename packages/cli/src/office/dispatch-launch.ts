@@ -26,6 +26,7 @@ import {
   type DispatchStore,
   dispatchClaimIdentity,
   finalizeDispatchReceipt,
+  findUnresolvedDispatchForClaim,
   readOrder,
   releaseDispatchBlock,
   transitionOrder,
@@ -133,6 +134,12 @@ export interface LaunchDispatchOptions {
    * artifact and receipt. Omitted by callers that have no registry (unit tests).
    */
   verifyClaim?: () => { ok: true } | { ok: false; detail: string }
+  /**
+   * The order-specific artifact write (the prompt), run under the locks after every
+   * revalidation and the durable block. A refusal here launches nothing: the block is
+   * released again because no child exists. Omitted by callers with nothing to write.
+   */
+  prepare?: () => { ok: true } | { ok: false; detail: string }
   runtimeMs?: number
   outputBytes?: number
   signal?: AbortSignal
@@ -194,8 +201,33 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
     const command = options.command
     if (command === undefined) return refuse('command-unavailable')
 
+    // The per-claim lock and block are keyed by the selection identity, which includes the
+    // slot id. A claim selected from a renamed slot would therefore take a different lock
+    // and never see the block another unresolved order holds. Scan unresolved blocks for
+    // the same repository, claim, branch and ticket first, so a renamed slot cannot start a
+    // second agent in a held worktree.
+    const hold = findUnresolvedDispatchForClaim(store, {
+      repositoryRoot: options.selection.repositoryRoot,
+      claimKey: options.selection.claimKey,
+      branch: options.selection.branch,
+      ticket: options.selection.ticket,
+    })
+    if (hold !== null) return refuse(hold.kind === 'unreadable' ? 'claim-blocked-unreadable' : 'claim-blocked')
+
     if (createDispatchBlock({ store, claimIdentity, orderId, now: now() }) === 'exists') {
       return refuse('claim-blocked')
+    }
+
+    // The prompt artifact is written only now, under the locks and after revalidation, so a
+    // refused target never leaves one behind. A failure here launches nothing, so the block
+    // just taken is provably safe to drop.
+    if (options.prepare !== undefined) {
+      const prepared = options.prepare()
+      if (!prepared.ok) {
+        const refused = refuse(prepared.detail)
+        releaseDispatchBlock({ store, claimIdentity, orderId })
+        return refused
+      }
     }
 
     let receiptWritten = false
