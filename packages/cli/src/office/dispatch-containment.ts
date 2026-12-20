@@ -142,6 +142,18 @@ export async function probeDispatchContainment(
 export interface LinuxSandboxOptions {
   /** The claim worktree: the only writable path, and the working directory. */
   worktree: string
+  /**
+   * The child descriptor of a directory already pinned to {@link worktree}. When set,
+   * the bind comes from that descriptor, so a renamed path cannot redirect it.
+   */
+  worktreeFd?: number
+  /**
+   * The child descriptor of the approved prompt file, bound read-only at
+   * {@link promptPath}. The descriptor, not the host pathname, is what the child reads.
+   */
+  promptFd?: number
+  /** Where the prompt is mounted inside the sandbox. Absolute, and outside the writable worktree. */
+  promptPath?: string
   /** The CLI-owned directory holding the forwarder and the proxy socket; mounted read-only. */
   bridgeDir: string
   /** The loopback port the child's proxy setting points at. */
@@ -190,6 +202,15 @@ export function linuxSandboxArgs(options: LinuxSandboxOptions): string[] {
     throw new Error(`The proxy port must be an integer from 1 to 65535: ${String(options.proxyPort)}`)
   }
   if (options.command === '') throw new Error('The command is empty')
+  if ((options.promptFd === undefined) !== (options.promptPath === undefined)) {
+    throw new Error('The prompt descriptor and its sandbox path must be provided together')
+  }
+  if (options.promptFd !== undefined) {
+    if (!Number.isInteger(options.promptFd) || options.promptFd < 3) {
+      throw new Error(`The prompt descriptor must be an integer file descriptor: ${String(options.promptFd)}`)
+    }
+    requireAbsolute(options.promptPath as string, 'The prompt path')
+  }
   for (const path of options.maskPaths ?? []) requireAbsolute(path, 'A masked path')
   for (const path of options.extraReadOnlyBinds ?? []) requireAbsolute(path, 'A read-only bind')
   if (options.sandboxHome !== undefined) requireAbsolute(options.sandboxHome, 'The sandbox home')
@@ -229,9 +250,14 @@ export function linuxSandboxArgs(options: LinuxSandboxOptions): string[] {
   // masks so a binary under a masked home is still reachable, exactly like the worktree.
   for (const path of options.extraReadOnlyBinds ?? []) args.push('--ro-bind', path, path)
   args.push(
-    '--bind',
-    options.worktree,
-    options.worktree,
+    ...(options.worktreeFd === undefined
+      ? ['--bind', options.worktree, options.worktree]
+      : // The descriptor names the verified directory; DEST is where the child sees it.
+        ['--bind-fd', String(options.worktreeFd), options.worktree]),
+    ...(options.promptFd === undefined
+      ? []
+      : // The approved artifact, not a pathname the writable worktree can replace.
+        ['--ro-bind-fd', String(options.promptFd), options.promptPath as string]),
     '--ro-bind',
     options.bridgeDir,
     options.bridgeDir,

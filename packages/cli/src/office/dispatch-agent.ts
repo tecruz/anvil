@@ -11,7 +11,6 @@
  */
 
 import { isAbsolute, join } from 'node:path'
-import { pathWithin } from '@anvil/core'
 
 /** The one agent the launch runs, defined only by the CLI-owned config. */
 export const DISPATCH_AGENT_ID = 'anvil-dispatch'
@@ -66,9 +65,13 @@ export interface DispatchAgentCommandOptions {
   opencodeBinary: string
   /** The loopback port the in-sandbox forwarder listens on. */
   proxyPort: number
-  /** The claim worktree. The prompt artifact must live inside it. */
+  /** The claim worktree, the child's working directory. */
   worktree: string
-  /** The order-specific prompt artifact, absolute and inside the worktree. */
+  /**
+   * The order-specific prompt as the child will read it: an absolute path inside the
+   * sandbox, not a mutable host pathname. The launch binds the approved artifact there
+   * read-only by descriptor.
+   */
   promptPath: string
   /** The private HOME the child gets; inside the sandbox it is an empty tmpfs path. */
   homeDir: string
@@ -100,12 +103,10 @@ export function dispatchAgentCommand(options: DispatchAgentCommandOptions): Disp
     throw new Error(`The OpenCode binary must be an absolute path: ${options.opencodeBinary}`)
   }
   if (!isAbsolute(options.worktree) || !isAbsolute(options.promptPath)) {
-    throw new Error('The worktree and the prompt artifact must be absolute paths')
+    throw new Error('The worktree and the prompt path must be absolute paths')
   }
-  // The shared containment check: a string prefix would accept a sibling named
-  // `claim-worktree-evil`, and case rules differ per platform.
-  if (options.promptPath === options.worktree || !pathWithin(options.worktree, options.promptPath)) {
-    throw new Error('The prompt artifact must live inside the claim worktree')
+  if (options.promptPath === options.worktree) {
+    throw new Error('The prompt path must name an artifact, not the worktree')
   }
   if (!Number.isInteger(options.proxyPort) || options.proxyPort < 1 || options.proxyPort > 65_535) {
     throw new Error(`The proxy port must be an integer from 1 to 65535: ${String(options.proxyPort)}`)

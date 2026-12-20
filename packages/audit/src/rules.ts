@@ -1016,11 +1016,19 @@ function stripYamlComment(line: string): string {
   return line
 }
 
-/** One executable workflow line: the file and 1-based line it came from, and its text. */
+/** One executable workflow line: where it came from, its display text, and its argv. */
 export interface WorkflowRunLine {
   file: string
   line: number
   text: string
+  /**
+   * The commands this line actually runs, as structured words.
+   *
+   * A shell tokenizer already removed quoting here (`npm run "test report"` is three
+   * words, the last one `test report`). Consumers must use these words rather than
+   * splitting `text` again, or a quoted argument loses its boundary.
+   */
+  commands: string[][]
 }
 
 /**
@@ -1028,8 +1036,8 @@ export interface WorkflowRunLine {
  * commands. A compound line keeps its other segments (`echo done && npm test` still runs
  * the test), so this filters per `&&`/`||`/`;`/`|` segment rather than per line.
  */
-function stripDisplayOnly(command: string, depth = 0): string | null {
-  const kept: string[] = []
+function stripDisplayOnlySegments(command: string, depth = 0): string[][] | null {
+  const kept: string[][] = []
   let quote = ''
   let start = 0
   for (let i = 0; i <= command.length; i++) {
@@ -1045,12 +1053,12 @@ function stripDisplayOnly(command: string, depth = 0): string | null {
       if (segment !== '') {
         const executable = executableSegment(segment, depth)
         if (executable === null) return null
-        if (executable !== '') kept.push(executable)
+        kept.push(...executable)
       }
       start = i + 1
     }
   }
-  return quote ? null : kept.join('\n')
+  return quote ? null : kept
 }
 
 /** Split one shell segment into words, dropping quotes; null when a quote never closes. */
@@ -1095,7 +1103,7 @@ function shellWords(segment: string): string[] | null {
  * parsed recursively) are handled. The result is the command as words, so a token is
  * matched at the start of what runs rather than anywhere in an argument list.
  */
-function executableSegment(segment: string, depth: number): string | null {
+function executableSegment(segment: string, depth: number): string[][] | null {
   const words = shellWords(segment)
   if (words === null) return null
   let index = 0
@@ -1121,18 +1129,18 @@ function executableSegment(segment: string, depth: number): string | null {
   }
   // `/bin/echo` is the same command as `echo`.
   const head = (words[index] ?? '').toLowerCase().split(/[\\/]/).pop() ?? ''
-  if (head === '') return ''
-  if (head === 'echo' || head === 'printf' || head === 'write-host' || head === 'write-output') return ''
+  if (head === '') return []
+  if (head === 'echo' || head === 'printf' || head === 'write-host' || head === 'write-output') return []
   const rest = words.slice(index + 1)
   // Inline code is a program in a string: whatever it names is not a workflow command.
   if (
     head === 'node' &&
     rest.some((word) => word === '-e' || word === '--eval' || word === '-p' || word === '--print')
   ) {
-    return ''
+    return []
   }
-  if (/^python(\d(\.\d+)?)?$/.test(head) && rest[0] === '-c') return ''
-  if ((head === 'ruby' || head === 'perl') && rest[0] === '-e') return ''
+  if (/^python(\d(\.\d+)?)?$/.test(head) && rest[0] === '-c') return []
+  if ((head === 'ruby' || head === 'perl') && rest[0] === '-e') return []
   // A nested shell program is executable: `bash -lc "npm test"` runs the test. Combined
   // flags count (`-lc`), and the command follows the flag that carries `c`.
   if (depth < 2) {
@@ -1143,10 +1151,10 @@ function executableSegment(segment: string, depth: number): string | null {
         posix ? /^-[a-z]*c[a-z]*$/.test(word) : word === '-c' || word.toLowerCase() === '-command',
       )
       const nested = at < 0 ? undefined : rest[at + 1]
-      if (nested !== undefined) return stripDisplayOnly(stripYamlComment(nested), depth + 1)
+      if (nested !== undefined) return stripDisplayOnlySegments(stripYamlComment(nested), depth + 1)
     }
   }
-  return words.slice(index).join(' ')
+  return [words.slice(index)]
 }
 
 // Inline YAML quotes surround the entire shell program. Block scalar lines are
@@ -1171,42 +1179,90 @@ function inlineRun(value: string): string | null {
  * scalars (`run: |`) are collected to their own indentation so a multi-line script keeps
  * every line. A workflow whose commands live only in `uses:` contributes nothing, which
  * is the honest answer: this rule cannot see inside another action.
+ *
+ * A `run:` key is a command only when it is a step key. The same text nested under
+ * `with:`, `env:` or inside another key's block scalar (`with: body: |`) is action input
+ * or data, not something the workflow executes, so it is skipped rather than cited.
  */
 export function workflowRunCommandLines(text: string, file = '', unsupported?: () => void): WorkflowRunLine[] {
   const lines = text.split(/\r?\n/)
   const out: WorkflowRunLine[] = []
   const push = (lineNumber: number, command: string | null): boolean => {
-    const executable = command === null ? null : stripDisplayOnly(stripYamlComment(command))
-    if (executable === null) {
+    const commands = command === null ? null : stripDisplayOnlySegments(stripYamlComment(command))
+    if (commands === null) {
       unsupported?.()
       return false
     }
-    if (executable !== '') out.push({ file, line: lineNumber, text: executable })
+    if (commands.length > 0) {
+      out.push({
+        file,
+        line: lineNumber,
+        text: commands.map((words) => words.join(' ')).join('\n'),
+        commands,
+      })
+    }
     return true
   }
+  // The mapping keys enclosing the current line, by the column of the key itself. Used to
+  // tell a step's `run:` from a `run` field under `with:`/`env:` or a job output.
+  const keys: Array<{ indent: number; key: string }> = []
+  // The indent of the current `steps:` sequence item. A `run` without one is a mapping
+  // field that merely happens to be named `run`, not a step.
+  let stepItemIndent: number | null = null
+  // A block scalar's body is data for every key except an accepted `run:`.
+  let block: { indent: number; collectsCommands: boolean; begin: number } | null = null
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index] as string
-    const match = /^(\s*(?:-\s+)?)run:\s*(.*)$/.exec(line)
-    if (match === null) continue
-    // The column of the `run` key itself: a block scalar's body is indented past it.
-    const indent = line.indexOf('run:')
-    const value = match[2] as string
-    if (/^[|>][+-]?\d*\s*(?:#.*)?$/.test(value)) {
-      const begin = out.length
-      // Folded scalars join physical lines, so a later line can be an echo argument.
-      let readable = !value.startsWith('>')
-      if (!readable) unsupported?.()
-      let next = index + 1
-      for (; next < lines.length; next++) {
-        const candidate = lines[next] as string
-        const candidateIndent = candidate.length - candidate.trimStart().length
-        if (candidate.trim() !== '' && candidateIndent <= indent) break
-        if (readable) readable = push(next + 1, candidate.includes('<<') ? null : candidate)
+    if (block !== null) {
+      const candidateIndent = line.length - line.trimStart().length
+      if (line.trim() === '' || candidateIndent > block.indent) {
+        if (block.collectsCommands && !push(index + 1, line.includes('<<') ? null : line)) {
+          // One unreadable line makes the whole scalar a guess: keep none of it.
+          block.collectsCommands = false
+          out.length = block.begin
+        }
+        continue
       }
-      if (!readable) out.length = begin
-      index = next - 1
+      block = null
+    }
+    if (line.trim() === '' || line.trimStart().startsWith('#')) continue
+    const match = /^(\s*(?:-\s+)?)([A-Za-z_][\w-]*):(?:\s+(.*))?$/.exec(line)
+    if (match === null) continue
+    // The column of the key, past any sequence marker: `- run:` is a key at the `run`.
+    const keyIndent = (match[1] as string).length
+    const sequenceItem = /^\s*-\s+/.test(line)
+    while (keys.length > 0 && (keys[keys.length - 1] as { indent: number }).indent >= keyIndent) keys.pop()
+    const key = match[2] as string
+    const value = match[3] ?? ''
+    const ancestors = keys.map((entry) => entry.key)
+    const stepsIndex = ancestors.indexOf('steps')
+    // A step run is structurally jobs.<job>.steps[].run: the steps key is a direct child
+    // of one job, and the run belongs to a sequence item beneath it. `outputs: { run: }`
+    // has no steps ancestor; `steps: { run: }` has no sequence item; `with: { run: }`
+    // fails the ancestor check.
+    if (stepsIndex === 2 && ancestors[0] === 'jobs') {
+      if (sequenceItem) stepItemIndent = keyIndent
+    } else {
+      stepItemIndent = null
+    }
+    keys.push({ indent: keyIndent, key })
+    const isRun =
+      key === 'run' &&
+      stepsIndex === 2 &&
+      ancestors[0] === 'jobs' &&
+      stepItemIndent !== null &&
+      keyIndent >= stepItemIndent &&
+      !ancestors.some((name) => name === 'with' || name === 'env')
+    if (/^[|>][+-]?\d*\s*(?:#.*)?$/.test(value)) {
+      // Folded scalars join physical lines, so a later line can be an echo argument.
+      const readable = !value.startsWith('>')
+      if (isRun && !readable) unsupported?.()
+      block = { indent: keyIndent, collectsCommands: isRun && readable, begin: out.length }
       continue
     }
+    if (!isRun) continue
+    // A flow collection is a mapping/sequence value, not a command scalar.
+    if (value.startsWith('{') || value.startsWith('[')) continue
     push(index + 1, inlineRun(value))
   }
   return out
@@ -1220,28 +1276,193 @@ export function workflowRunCommands(text: string): string {
 }
 
 /**
- * Append the bodies of the npm scripts a piece of text invokes.
- *
- * `npm run check` and `npm check` are both recognised, and each expanded body is itself
- * searched, so a script that chains resolves transitively. The depth and the visited set
- * are both bounded: a script that (directly or indirectly) invokes itself must not spin.
+ * npm options that consume the next word, so it is a value and never a subcommand or
+ * script name. `npm run --workspace test report` runs `report`, not the script named
+ * `test`, and `npm --prefix somewhere test` is still the `test` alias.
  */
-function expandNpmScripts(text: string, scripts: Readonly<Record<string, string>>, maxDepth = 3): string {
-  let out = text
-  const seen = new Set<string>()
-  for (let depth = 0; depth < maxDepth; depth++) {
-    let grew = false
-    for (const match of out.matchAll(/\bnpm\s+(?:run\s+|run-script\s+)?([a-z0-9:._-]+)/g)) {
-      const name = match[1] as string
-      if (seen.has(name)) continue
-      const body = scripts[name]
-      if (body === undefined) continue
-      seen.add(name)
-      out += `\n${stripDisplayOnly(stripYamlComment(body.toLowerCase())) ?? ''}`
-      grew = true
+const NPM_VALUE_OPTIONS = new Set([
+  '--prefix',
+  '-C',
+  '--workspace',
+  '-w',
+  '--userconfig',
+  '--globalconfig',
+  '--cache',
+  '--registry',
+  '--tag',
+  '--otp',
+  '--loglevel',
+  '--logs-dir',
+  '--logs-max',
+  '--include',
+  '--omit',
+  '--install-strategy',
+  '--scope',
+  '--location',
+  '--before',
+  '--save-prefix',
+  '--script-shell',
+  '--shell',
+  '--node-options',
+  '--global-style',
+  '--depth',
+  '--filter',
+  '--pkg',
+  '--package',
+])
+
+/** npm options known to take no value, so the next word is not consumed. */
+const NPM_BOOLEAN_OPTIONS = new Set([
+  '--silent',
+  '--quiet',
+  '--verbose',
+  '--json',
+  '--long',
+  '--parseable',
+  '--global',
+  '-g',
+  '--save',
+  '-S',
+  '--save-dev',
+  '-D',
+  '--save-prod',
+  '-P',
+  '--save-optional',
+  '-O',
+  '--save-bundle',
+  '-B',
+  '--force',
+  '-f',
+  '--dry-run',
+  '--ignore-scripts',
+  '--if-present',
+  '--foreground-scripts',
+  '--workspaces',
+  '--include-workspace-root',
+  '--progress',
+  '--color',
+  '--unicode',
+  '--timing',
+])
+
+/**
+ * The index of the first positional word after `from`, skipping npm options and their
+ * values, or null when the argv cannot be read without guessing.
+ */
+function npmPositional(words: readonly string[], from: number): number | null {
+  let index = from
+  while (index < words.length) {
+    const word = words[index] as string
+    if (word === '--') return index + 1 < words.length ? index + 1 : null
+    if (word === '-' || !word.startsWith('-')) return index
+    if (word.includes('=')) {
+      index += 1
+      continue
     }
-    if (!grew) break
+    if (word.startsWith('--')) {
+      if (NPM_VALUE_OPTIONS.has(word)) {
+        index += 2
+        continue
+      }
+      if (NPM_BOOLEAN_OPTIONS.has(word) || word.startsWith('--no-')) {
+        index += 1
+        continue
+      }
+      // An unknown long option might be a flag or might consume the next word. Either
+      // guess could name a script npm never runs, so decline to infer.
+      return null
+    }
+    const short = word.slice(0, 2)
+    if (NPM_VALUE_OPTIONS.has(short)) {
+      // `-w pkg` and the attached `-wpkg` both take one value.
+      index += word.length > 2 ? 1 : 2
+      continue
+    }
+    if (NPM_BOOLEAN_OPTIONS.has(short)) {
+      index += 1
+      continue
+    }
+    return null
   }
+  return null
+}
+
+interface NpmInvocation {
+  /** Script names npm would run for this invocation. */
+  scripts: string[]
+  /** The invocation with option values removed, for token matching. */
+  canonical: string[] | null
+  /** Where the case-sensitive script name sits in the argv, when there is one. */
+  scriptIndex: number | null
+}
+
+/**
+ * What one npm argv invokes.
+ *
+ * npm runs a script only for `npm run <name>` / `npm run-script <name>` and the shorthand
+ * aliases `test`, `start`, `stop` and `restart`. A built-in subcommand is not a script,
+ * however conveniently a repository names one: `npm ci` installs, so a `scripts.ci`
+ * entry must never satisfy a documented test command. Only the invocation's own script
+ * argument counts: `npm run report -- "npm test"` names only `report`. Script names keep
+ * their case, because npm script keys are case-sensitive.
+ */
+function npmInvocation(words: readonly string[]): NpmInvocation | null {
+  if ((words[0] ?? '').toLowerCase() !== 'npm') return null
+  const subIndex = npmPositional(words, 1)
+  if (subIndex === null) return null
+  const sub = (words[subIndex] ?? '').toLowerCase()
+  if (sub === 'run' || sub === 'run-script') {
+    const nameIndex = npmPositional(words, subIndex + 1)
+    const name = nameIndex === null ? undefined : words[nameIndex]
+    if (name === undefined || name === '') return { scripts: [], canonical: null, scriptIndex: null }
+    return { scripts: [name], canonical: ['npm', 'run', name], scriptIndex: nameIndex }
+  }
+  if (sub === 'test' || sub === 'start' || sub === 'stop' || sub === 'restart') {
+    // The aliases name npm's built-in script keys exactly, so they are always lower-case.
+    return { scripts: [sub], canonical: ['npm', sub], scriptIndex: null }
+  }
+  return { scripts: [], canonical: null, scriptIndex: null }
+}
+
+/**
+ * The executable commands of one workflow line plus the bodies of the npm scripts they
+ * invoke, to a bounded depth.
+ *
+ * Expansion is per structured command, not per joined text: in
+ * `node --version && npm run verify` the second command is an npm invocation even though
+ * the line does not begin with one. Keeping the argv intact is what makes
+ * `npm run "test report"` one script name rather than two words. A script body is itself
+ * split into structured commands, so a chain resolves transitively. The visited set and
+ * the depth bound stop a script that invokes itself. Only own string properties of the
+ * script map are read: `npm run constructor` runs nothing here.
+ */
+function expandExecutableScripts(
+  commands: readonly (readonly string[])[],
+  scripts: Readonly<Record<string, string>>,
+  maxDepth = 3,
+): string[][] {
+  const out: string[][] = []
+  const seen = new Set<string>()
+  const visit = (words: readonly string[], depth: number): void => {
+    if (words.length === 0) return
+    out.push([...words])
+    const invocation = npmInvocation(words)
+    // The same invocation without option values: `npm --prefix x test` is `npm test` and
+    // `npm run --workspace x report` is `npm run report`, for matching purposes.
+    if (invocation !== null && invocation.canonical !== null) out.push(invocation.canonical)
+    if (depth >= maxDepth) return
+    for (const name of invocation?.scripts ?? []) {
+      // Case-sensitive: npm script keys are, so TEST and test are different scripts.
+      if (seen.has(name) || !Object.hasOwn(scripts, name)) continue
+      const body = scripts[name]
+      if (typeof body !== 'string') continue
+      seen.add(name)
+      const stripped = stripDisplayOnlySegments(stripYamlComment(body))
+      if (stripped === null) continue
+      for (const nested of stripped) visit(nested, depth + 1)
+    }
+  }
+  for (const words of commands) visit(words, 0)
   return out
 }
 
@@ -1344,21 +1565,19 @@ const CI_PARITY: Rule = {
     // A composite script then hides what it runs from a token search. `npm run check` is
     // the most common setup there is, and reading it as "CI runs nothing" produces a
     // specific, confident, false gap -- the one kind of wrong output this tool exists to
-    // prevent. So the bodies of the scripts CI invokes are appended before searching, to a
-    // bounded depth, because a script may chain (`check` -> `verify` -> `test:unit`).
-    // Each line keeps its file and line, and its own npm-script expansion, so a matched
-    // token can be cited at the workflow line that actually runs it.
+    // prevent. So each executable segment carries the bodies of the scripts it invokes,
+    // expanded independently and to a bounded depth, because a script may chain
+    // (`check` -> `verify` -> `test:unit`). Each line keeps its file and line, so a
+    // matched token can be cited at the workflow line that actually runs it.
     let unsupported = false
     const executable = [...ctx.ciWorkflows.entries()].flatMap(([file, text]) =>
       workflowRunCommandLines(text, file, () => {
         unsupported = true
       }).map((entry) => ({
         ...entry,
-        // Only a command that invokes a package manager runs its scripts: `grep npm test
-        // package.json` names the script without running it.
-        expanded: /^(?:npm|npx|yarn|pnpm|bun)\b/.test(entry.text.toLowerCase())
-          ? expandNpmScripts(entry.text.toLowerCase(), ctx.npmScripts)
-          : entry.text.toLowerCase(),
+        // Case is preserved: an npm script name is case-sensitive, and so is the
+        // distinction between `npm run TEST` and `npm run test`.
+        segments: expandExecutableScripts(entry.commands, ctx.npmScripts),
       })),
     )
     if (executable.length === 0) {
@@ -1380,20 +1599,55 @@ const CI_PARITY: Rule = {
 
     // A token must start what a segment runs, not appear anywhere in its arguments:
     // `grep npm test README.md` must not satisfy the test check. Expanded npm scripts are
-    // appended as their own lines and are checked the same way.
-    const runsToken = (text: string, token: string): boolean =>
-      text.split('\n').some((line) => {
-        const command = line.trim()
-        // `./gradlew assembleDebug` runs the same task as `gradlew assemble...`.
-        return command.startsWith(token) || command.startsWith(`./${token}`)
+    // segments of their own and are checked the same way. The token also ends at a word
+    // boundary, so `npm run testimony` does not satisfy `npm run test`; Gradle alone
+    // matches task prefixes, because Gradle itself runs `assembleDebug` for `assemble`.
+    //
+    // Comparison is case-insensitive except for an npm script name: npm script keys are
+    // case-sensitive, so `npm run TEST` must not satisfy a documented `npm run test`.
+    const comparableWords = (words: readonly string[]): string[] => {
+      const normalized = words.map((word) => word.toLowerCase())
+      const invocation = npmInvocation(words)
+      if (invocation !== null && invocation.scriptIndex !== null) {
+        const name = words[invocation.scriptIndex]
+        if (name !== undefined) normalized[invocation.scriptIndex] = name
+      }
+      return normalized
+    }
+    const runsToken = (segments: string[][], token: string): boolean => {
+      const rawTokenWords = shellWords(token)
+      const tokenWords = rawTokenWords === null ? undefined : comparableWords(rawTokenWords)
+      if (tokenWords === undefined || tokenWords.length === 0) return false
+      return segments.some((segment) => {
+        const words = comparableWords(segment)
+        const prefixes = [tokenWords, [`./${tokenWords[0]}`, ...tokenWords.slice(1)]]
+        for (const prefix of prefixes) {
+          if (prefix.length > words.length) continue
+          // Gradle itself accepts a task prefix, so `gradlew assemble` runs
+          // `assembleDebug`; the prefix stays within the task word.
+          if (
+            prefix.length === 2 &&
+            /^(?:\.\/)?gradlew$/.test(prefix[0] as string) &&
+            words[0] === prefix[0] &&
+            (words[1] ?? '').startsWith(prefix[1] as string)
+          ) {
+            return true
+          }
+          if (!prefix.every((word, index) => words[index] === word)) continue
+          // Matching whole argv words always ends at a boundary; extra arguments are
+          // arguments to the matched runner, not another command.
+          return true
+        }
+        return false
       })
+    }
 
     for (const check of CHECKS) {
       const entries = ctx.profile.commands[check.kind] ?? []
       if (entries.length === 0) continue
-      const hit = check.tokens.find((t) => executable.some((entry) => runsToken(entry.expanded, t.toLowerCase())))
+      const hit = check.tokens.find((t) => executable.some((entry) => runsToken(entry.segments, t.toLowerCase())))
       const source =
-        hit === undefined ? undefined : executable.find((entry) => runsToken(entry.expanded, hit.toLowerCase()))
+        hit === undefined ? undefined : executable.find((entry) => runsToken(entry.segments, hit.toLowerCase()))
       if (hit !== undefined && source !== undefined) {
         satisfied.push(`${check.label} (${hit})`)
         const at = `${source.file}:${source.line}`

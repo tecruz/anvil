@@ -12,7 +12,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { type BigIntStats, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import type { OfficeDispatchSelection, OfficeSnapshot } from '@anvil/dashboard'
 import { claimAgentPid, readClaims } from '@anvil/worktrees'
@@ -245,23 +245,66 @@ export type DispatchClaimCheck = { ok: true } | { ok: false; code: string; reaso
  * whose HEAD belongs to the main worktree.
  */
 function checkedOutBranch(worktree: string): string | null {
+  const dotGit = join(worktree, '.git')
+  let info: ReturnType<typeof lstatSync>
   try {
-    const dotGit = join(worktree, '.git')
-    const info = lstatSync(dotGit)
-    if (info.isSymbolicLink()) return null
-    let gitDir = dotGit
-    if (info.isFile()) {
-      const match = /^gitdir:\s*(.+)$/im.exec(readFileSync(dotGit, 'utf8'))
-      if (match === null) return null
-      const named = (match[1] as string).trim()
-      gitDir = isAbsolute(named) ? named : join(worktree, named)
-    } else if (!info.isDirectory()) {
-      return null
-    }
-    const ref = /^ref:\s*refs\/heads\/(.+)$/.exec(readFileSync(join(gitDir, 'HEAD'), 'utf8').trim())
-    return ref === null ? null : (ref[1] as string).trim()
+    info = lstatSync(dotGit)
   } catch {
     return null
+  }
+  if (info.isSymbolicLink()) return null
+  let gitDir = dotGit
+  if (info.isFile()) {
+    const pointer = readBoundedMetadata(dotGit)
+    if (pointer === null) return null
+    const match = /^gitdir:\s*(.+)$/im.exec(pointer)
+    if (match === null) return null
+    const named = (match[1] as string).trim()
+    gitDir = isAbsolute(named) ? named : join(worktree, named)
+  } else if (!info.isDirectory()) {
+    return null
+  }
+  // The named metadata destination is used only as a real directory; HEAD inside it is a
+  // bounded regular file, never a link and never read past the bound.
+  try {
+    const target = lstatSync(gitDir)
+    if (target.isSymbolicLink() || !target.isDirectory()) return null
+  } catch {
+    return null
+  }
+  const head = readBoundedMetadata(join(gitDir, 'HEAD'))
+  if (head === null) return null
+  const ref = /^ref:\s*refs\/heads\/(.+)$/.exec(head.trim())
+  return ref === null ? null : (ref[1] as string).trim()
+}
+
+/** The largest Git metadata file (HEAD, a gitdir pointer) this reader accepts. */
+const MAX_GIT_METADATA_BYTES = 4 * 1024
+
+/**
+ * Read one bounded regular metadata file without following a link.
+ *
+ * lstat and open are two lookups, so the descriptor is checked against the inspected file
+ * afterwards: O_NOFOLLOW refuses a link swapped in between, and O_NONBLOCK keeps a FIFO
+ * from blocking before that check. The read itself is capped, so a file that grows after
+ * the check cannot consume unbounded memory either.
+ */
+function readBoundedMetadata(path: string): string | null {
+  let fd: number | undefined
+  try {
+    const inspected = lstatSync(path)
+    if (inspected.isSymbolicLink() || !inspected.isFile() || inspected.size > MAX_GIT_METADATA_BYTES) return null
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    const opened = fstatSync(fd)
+    if (!opened.isFile() || opened.dev !== inspected.dev || opened.ino !== inspected.ino) return null
+    const buffer = Buffer.alloc(MAX_GIT_METADATA_BYTES + 1)
+    const read = readSync(fd, buffer, 0, buffer.length, 0)
+    if (read > MAX_GIT_METADATA_BYTES) return null
+    return buffer.toString('utf8', 0, read)
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
 }
 

@@ -32,11 +32,12 @@ import {
   tokenizeCommand,
 } from '@anvil/core'
 import {
+  type GitRunner,
   git,
   gitDirFromMetadata,
+  noLazyFetchArgs,
   readOnlyGitEnv,
   sameCanonicalPath,
-  useNoLazyFetch,
   withDirectoryLock,
 } from '@anvil/git'
 import { buildProfile, verificationPlan } from '@anvil/profile'
@@ -384,16 +385,35 @@ export async function worktreeRevision(worktree: string): Promise<string | null>
  * page load must not call it. The same read-only guards the setup probe uses are applied here; the
  * result is a commit id, never a dirty-state claim.
  */
-export async function headRevision(worktree: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+export async function headRevision(
+  worktree: string,
+  env: NodeJS.ProcessEnv = process.env,
+  /** Test seam: the exact Git runner the capability probe and the read would use. */
+  run?: GitRunner,
+): Promise<string | null> {
   const readEnv = readOnlyGitEnv(env)
-  // --no-lazy-fetch keeps a promisor repository from fetching a missing commit. It is Git
-  // 2.45+, so an older Git gets it only for a promisor repository, where failing closed is
-  // better than an implicit fetch; otherwise the probe can still answer.
-  const lazyGuard = (await useNoLazyFetch(git, { cwd: worktree, env: readEnv })) ? ['--no-lazy-fetch'] : []
-  const head = await git(
-    ['--no-optional-locks', ...lazyGuard, '-c', 'core.fsmonitor=false', 'rev-parse', '--verify', 'HEAD^{commit}'],
-    { cwd: worktree, env: readEnv },
-  )
+  // `rev-parse HEAD^{commit}` peels to a commit and may read objects, so this is an
+  // object-reading operation: it refuses an older Git rather than trusting a
+  // point-in-time configuration probe it cannot enforce. The capability probe and the
+  // operation share the same runner, cwd and environment.
+  const lazyGuard = await noLazyFetchArgs({
+    cwd: worktree,
+    env: readEnv,
+    ...(run === undefined ? {} : { run }),
+  })
+  const args = [
+    '--no-optional-locks',
+    ...lazyGuard,
+    '-c',
+    'core.fsmonitor=false',
+    'rev-parse',
+    '--verify',
+    'HEAD^{commit}',
+  ]
+  const head =
+    run === undefined
+      ? await git(args, { cwd: worktree, env: readEnv })
+      : await run(args, { cwd: worktree, env: readEnv })
   return head.exitCode === 0 ? head.stdout.trim() : null
 }
 

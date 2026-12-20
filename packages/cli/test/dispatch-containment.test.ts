@@ -7,8 +7,8 @@
  */
 
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, spawnSync } from 'node:child_process'
+import { closeSync, constants, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -168,6 +168,34 @@ describe('the bubblewrap argv', () => {
     return index < 0 ? undefined : args[index + 1]
   }
 
+  test('a pinned worktree descriptor is bound by descriptor, not by path', () => {
+    const args = linuxSandboxArgs({ ...options, worktreeFd: 3 })
+    assert.equal(args.includes('--bind'), false)
+    const bindFd = args.indexOf('--bind-fd')
+    assert.deepEqual(args.slice(bindFd, bindFd + 3), ['--bind-fd', '3', options.worktree])
+    assert.equal(pairValue(args, '--chdir'), options.worktree)
+  })
+
+  test('an approved prompt descriptor is bound read-only at its sandbox path', () => {
+    const args = linuxSandboxArgs({
+      ...options,
+      worktreeFd: 3,
+      promptFd: 4,
+      promptPath: '/tmp/anvil-prompt.md',
+    })
+    const bind = args.indexOf('--ro-bind-fd')
+    assert.deepEqual(args.slice(bind, bind + 3), ['--ro-bind-fd', '4', '/tmp/anvil-prompt.md'])
+    // It comes after the writable worktree bind, so the read-only file mount wins.
+    assert.ok(bind > args.indexOf('--bind-fd'))
+  })
+
+  test('a prompt descriptor and path are required together and must be valid', () => {
+    assert.throws(() => linuxSandboxArgs({ ...options, promptFd: 4 }), /together/)
+    assert.throws(() => linuxSandboxArgs({ ...options, promptPath: '/tmp/prompt.md' }), /together/)
+    assert.throws(() => linuxSandboxArgs({ ...options, promptFd: 2, promptPath: '/tmp/prompt.md' }), /descriptor/)
+    assert.throws(() => linuxSandboxArgs({ ...options, promptFd: 4, promptPath: 'relative' }), /absolute/)
+  })
+
   test('it isolates namespaces, masks the user directories and clears the environment', () => {
     const args = linuxSandboxArgs(options)
     assert.deepEqual(args.slice(0, 3), ['--die-with-parent', '--new-session', '--unshare-all'])
@@ -277,6 +305,113 @@ describe('real bubblewrap confinement', { skip: process.platform !== 'linux' }, 
     assert.match(stdout, /root-readonly/)
     assert.match(stdout, /dns-blocked/)
     assert.match(stdout, /home-exists/)
+  })
+
+  test('the prompt mount is the descriptor file, and the sandbox cannot rewrite it', async (context) => {
+    let bubblewrap = false
+    try {
+      await run('bwrap', ['--version'])
+      bubblewrap = true
+    } catch {
+      bubblewrap = false
+    }
+    if (!bubblewrap) {
+      context.skip('bubblewrap is not installed on this host')
+      return
+    }
+    const root = temp('anvil-bwrap-prompt-')
+    const worktree = join(root, 'worktree')
+    const bridge = join(root, 'bridge')
+    mkdirSync(worktree)
+    mkdirSync(bridge)
+    writeFileSync(join(bridge, DISPATCH_FORWARDER_FILE), DISPATCH_FORWARDER_SOURCE)
+    const artifact = join(root, 'approved.md')
+    const fd = openSync(artifact, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL, 0o600)
+    try {
+      writeFileSync(fd, 'the approved prompt\n')
+      const script = [
+        'cat /tmp/approved.md',
+        'printf tamper > /tmp/approved.md 2>/dev/null && echo prompt-writable || echo prompt-readonly',
+      ].join('; ')
+      const result = spawnSync(
+        'bwrap',
+        linuxSandboxArgs({
+          worktree,
+          bridgeDir: bridge,
+          proxyPort: 39_481,
+          nodeBinary: process.execPath,
+          command: '/bin/bash',
+          args: ['-c', script],
+          env: { PATH: '/usr/bin:/bin' },
+          promptFd: 3,
+          promptPath: '/tmp/approved.md',
+        }),
+        { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe', fd] },
+      )
+      assert.equal(result.status, 0, result.stderr)
+      assert.match(result.stdout, /the approved prompt/)
+      assert.match(result.stdout, /prompt-readonly/)
+    } finally {
+      closeSync(fd)
+    }
+    assert.equal(readFileSync(artifact, 'utf8'), 'the approved prompt\n')
+  })
+
+  test('the prompt mount survives an in-place overwrite through the writable worktree alias', async (context) => {
+    let bubblewrap = false
+    try {
+      await run('bwrap', ['--version'])
+      bubblewrap = true
+    } catch {
+      bubblewrap = false
+    }
+    if (!bubblewrap) {
+      context.skip('bubblewrap is not installed on this host')
+      return
+    }
+    const root = temp('anvil-bwrap-prompt-alias-')
+    const worktree = join(root, 'worktree')
+    const bridge = join(root, 'bridge')
+    mkdirSync(worktree)
+    mkdirSync(bridge)
+    writeFileSync(join(bridge, DISPATCH_FORWARDER_FILE), DISPATCH_FORWARDER_SOURCE)
+    // The worktree artifact is the writable alias; the private copy is the consumed one.
+    const worktreeArtifact = join(worktree, 'approved.md')
+    writeFileSync(worktreeArtifact, 'the approved prompt\n', { mode: 0o600 })
+    const privateArtifact = join(bridge, 'approved-private.md')
+    const fd = openSync(privateArtifact, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL, 0o600)
+    try {
+      writeFileSync(fd, 'the approved prompt\n')
+      const script = [
+        'cat /tmp/approved.md',
+        `printf tamper > '${worktreeArtifact}'`,
+        'cat /tmp/approved.md',
+        'printf tamper > /tmp/approved.md 2>/dev/null && echo prompt-writable || echo prompt-readonly',
+      ].join('; ')
+      const result = spawnSync(
+        'bwrap',
+        linuxSandboxArgs({
+          worktree,
+          bridgeDir: bridge,
+          proxyPort: 39_481,
+          nodeBinary: process.execPath,
+          command: '/bin/bash',
+          args: ['-c', script],
+          env: { PATH: '/usr/bin:/bin' },
+          promptFd: 3,
+          promptPath: '/tmp/approved.md',
+        }),
+        { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe', fd] },
+      )
+      assert.equal(result.status, 0, result.stderr)
+      // The writable alias changed, but both reads of the mount are the approved bytes.
+      assert.equal(readFileSync(worktreeArtifact, 'utf8'), 'tamper')
+      assert.match(result.stdout, /^the approved prompt\nthe approved prompt\n/)
+      assert.match(result.stdout, /prompt-readonly/)
+    } finally {
+      closeSync(fd)
+    }
+    assert.equal(readFileSync(privateArtifact, 'utf8'), 'the approved prompt\n')
   })
 })
 

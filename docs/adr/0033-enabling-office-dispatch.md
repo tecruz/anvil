@@ -124,6 +124,13 @@ explicitly. It appends a separate resolution record and never rewrites the order
 terminal outcome stays `UNKNOWN`. Only that record releases the claim's dispatch block and
 lock.
 
+A block whose order is missing, or whose block or order cannot be read, is a damaged record
+rather than an uncertain one. Recovery names the exact block incarnation by the token shown
+for it; a block or order that cannot be read also requires explicit uncertainty acceptance.
+The discard is recorded in the order store before the block is removed. A readable uncertain
+order is never discarded this way: discarding it would skip the child-liveness check and the
+resolution record above.
+
 ### Implementation slices
 
 1. The store, order state machine, locks and retention. No HTTP, no spawn. Tests race two

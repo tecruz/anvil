@@ -9,9 +9,22 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { workflowRunCommandLines, workflowRunCommands } from '../src/rules.ts'
 
+/**
+ * Put a snippet under a real jobs.<job>.steps sequence. A `run` outside that structure
+ * is not a workflow step, so the parser rightly ignores it; the tests below stay written
+ * as step snippets and subtract the three wrapper lines from the reported line numbers.
+ */
+function steps(text: string): string {
+  const body = text
+    .split('\n')
+    .map((line) => (line === '' ? line : `      ${line}`))
+    .join('\n')
+  return ['jobs:', '  check:', '    steps:', body].join('\n')
+}
+
 function lines(text: string, unsupported: string[] = []): string[] {
-  return workflowRunCommandLines(text, 'ci.yml', () => unsupported.push('unsupported')).map(
-    (entry) => `${entry.file}:${entry.line} ${entry.text}`,
+  return workflowRunCommandLines(steps(text), 'ci.yml', () => unsupported.push('unsupported')).map(
+    (entry) => `${entry.file}:${entry.line - 3} ${entry.text}`,
   )
 }
 
@@ -62,9 +75,39 @@ describe('workflow run text', () => {
     }
   })
 
+  test('a job output named run is not a step command', () => {
+    const text = [
+      'jobs:',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    outputs:',
+      '      run: npm test',
+      '    steps:',
+      '      - run: npm ci',
+    ].join('\n')
+    assert.deepEqual(
+      workflowRunCommandLines(text, 'ci.yml').map((entry) => entry.text),
+      ['npm ci'],
+    )
+  })
+
+  test('run keys that are action input or data are not commands', () => {
+    const text = [
+      '- uses: example/action@v1',
+      '  with:',
+      '    body: |',
+      '      run: npm test',
+      '    run: npm run lint',
+      '  env:',
+      '    run: npm publish',
+      '- run: npm test',
+    ].join('\n')
+    assert.deepEqual(lines(text), ['ci.yml:8 npm test'])
+  })
+
   test('workflowRunCommands joins the executable lines', () => {
     assert.equal(
-      workflowRunCommands(['- run: npm ci', '- run: echo done', '- run: npm test'].join('\n')),
+      workflowRunCommands(steps(['- run: npm ci', '- run: echo done', '- run: npm test'].join('\n'))),
       'npm ci\nnpm test',
     )
   })

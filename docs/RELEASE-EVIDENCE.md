@@ -7,6 +7,11 @@ is not published until the maintainer explicitly approves that exact version and
 A review may only use evidence produced from one exact local commit. Mixing evidence from an
 earlier head makes a green result unusable, even when the later code differs by one line.
 
+Records under `docs/evidence/` are dated rehearsals: each one names the candidate it
+measured, and an older rehearsal never substantiates a later head. The 2026-12-19 record is
+`0.3.0` at `2629247`; the 2026-12-20 record is the `0.3.1` working tree. A final candidate
+needs its own record, with the source SHA and tarball hash from the same commit.
+
 ## Required on the exact candidate
 
 1. Focused tests for every changed package, using the candidate checkout.

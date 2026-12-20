@@ -164,10 +164,10 @@ async function linkedClaim(options: { agentPid?: number } = {}): Promise<LinkedC
   return { mainRepo, claimWorktree, store, selection }
 }
 
-function approved(store: DispatchStore, selection: DispatchSelection): string {
+function approved(store: DispatchStore, selection: DispatchSelection): { orderId: string; instructionDigest: string } {
   const order = createOrder({ store, target: selection, instruction: INSTRUCTION })
   transitionOrder({ store, orderId: order.orderId, to: 'LAUNCH-APPROVED' })
-  return order.orderId
+  return { orderId: order.orderId, instructionDigest: order.instructionDigest }
 }
 
 function runtimeFor(store: DispatchStore, overrides: Partial<DispatchRuntimeOptions> = {}): Promise<DispatchRuntime> {
@@ -200,11 +200,16 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
     timeout: 600_000,
   }, async () => {
     const { store, selection } = await linkedClaim()
-    const orderId = approved(store, selection)
+    const { orderId, instructionDigest } = approved(store, selection)
     const runtime = await runtimeFor(store)
     try {
       assert.equal(runtime.containment.ok, true, `containment: ${runtime.containment.reason ?? ''}`)
-      const result = await runtime.launch({ orderId, selection, signal: new AbortController().signal })
+      const result = await runtime.launch({
+        orderId,
+        selection,
+        instructionDigest,
+        signal: new AbortController().signal,
+      })
       assert.equal(result.outcome, 'COMPLETED', `launch outcome: ${result.outcome} (${result.detail})`)
       assert.equal(result.detail, 'exit-code:0')
       assert.equal(receiptOutcome(store, orderId), 'COMPLETED')
@@ -238,10 +243,15 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
         '',
       ].join('\n'),
     )
-    const orderId = approved(store, selection)
+    const { orderId, instructionDigest } = approved(store, selection)
     const runtime = await runtimeFor(store)
     try {
-      const result = await runtime.launch({ orderId, selection, signal: new AbortController().signal })
+      const result = await runtime.launch({
+        orderId,
+        selection,
+        instructionDigest,
+        signal: new AbortController().signal,
+      })
       assert.equal(result.outcome, 'COMPLETED', `launch outcome: ${result.outcome} (${result.detail})`)
       assert.equal(result.detail, 'exit-code:0')
       assert.equal(existsSync(marker), false, 'the project plugin must never load')
@@ -254,12 +264,17 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
     timeout: 600_000,
   }, async () => {
     const { store, selection } = await linkedClaim({ agentPid: process.pid })
-    const orderId = approved(store, selection)
+    const { orderId, instructionDigest } = approved(store, selection)
     const runtime = await runtimeFor(store, {
       run: async () => assert.fail('nothing may spawn while a recorded agent is alive'),
     })
     try {
-      const result = await runtime.launch({ orderId, selection, signal: new AbortController().signal })
+      const result = await runtime.launch({
+        orderId,
+        selection,
+        instructionDigest,
+        signal: new AbortController().signal,
+      })
       assert.equal(result.outcome, 'REFUSED')
       assert.equal(result.detail, 'claim-agent-alive')
       assert.equal(orderState(store, orderId), 'REFUSED')
@@ -273,10 +288,15 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
     timeout: 600_000,
   }, async () => {
     const { store, selection } = await linkedClaim()
-    const orderId = approved(store, selection)
+    const { orderId, instructionDigest } = approved(store, selection)
     const runtime = await runtimeFor(store, { runtimeMs: 100 })
     try {
-      const result = await runtime.launch({ orderId, selection, signal: new AbortController().signal })
+      const result = await runtime.launch({
+        orderId,
+        selection,
+        instructionDigest,
+        signal: new AbortController().signal,
+      })
       assert.equal(result.outcome, 'TIMED-OUT', `launch outcome: ${result.outcome} (${result.detail})`)
       assert.equal(result.detail, 'runtime-cap')
       assert.equal(receiptOutcome(store, orderId), 'TIMED-OUT')
@@ -289,7 +309,7 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
     timeout: 600_000,
   }, async () => {
     const { store, selection } = await linkedClaim()
-    const orderId = approved(store, selection)
+    const { orderId, instructionDigest } = approved(store, selection)
     const controller = new AbortController()
     let timer: NodeJS.Timeout | undefined
     const runtime = await runtimeFor(store, {
@@ -305,7 +325,7 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
         }),
     })
     try {
-      const result = await runtime.launch({ orderId, selection, signal: controller.signal })
+      const result = await runtime.launch({ orderId, selection, instructionDigest, signal: controller.signal })
       assert.equal(result.outcome, 'CANCELLED-RUNNING', `launch outcome: ${result.outcome} (${result.detail})`)
       assert.equal(result.detail, 'cancelled-after-teardown')
       assert.equal(receiptOutcome(store, orderId), 'CANCELLED-RUNNING')

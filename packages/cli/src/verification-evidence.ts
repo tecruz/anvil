@@ -21,7 +21,8 @@ export const VERIFICATION_EVIDENCE_MAX_RECORDS = 20
 export type LegacyEvidenceRecord = {
   command: string
   revision: string | null
-  exitCode: number | null
+  /** The reader only accepts a nonnegative safe integer: an unobserved exit has no legacy row. */
+  exitCode: number
   timestamp: string
 }
 
@@ -192,10 +193,14 @@ export function evidencePlanMatches(record: EvidenceRecord, plan: readonly { cmd
   return (
     record.commands.length === entries.length &&
     // The digest proves the plan the record was written for, not the commands it names:
-    // compare each recorded command and directory with its planned entry.
+    // compare each recorded command and directory with its planned entry. A record that
+    // names any directory must name every one, including an explicit '' for the root:
+    // an omitted field is "not recorded", never "the repository root".
     record.commands.every(
       (command, index) =>
-        command.command === entries[index]?.cmd && normalizePlanDir(command.dir ?? '') === entries[index]?.dir,
+        command.command === entries[index]?.cmd &&
+        command.dir !== undefined &&
+        normalizePlanDir(command.dir) === entries[index]?.dir,
     )
   )
 }
@@ -255,7 +260,7 @@ export function selectVerificationRecords(all: readonly EvidenceRecord[]): Evide
       )
     }
     const legacy = record as LegacyEvidenceRecord
-    return legacy.exitCode !== null && legacy.exitCode !== 0
+    return legacy.exitCode !== 0
   }
   const ordered = [...all].sort((left, right) => {
     const a = order(left)

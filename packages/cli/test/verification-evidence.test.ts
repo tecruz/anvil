@@ -88,6 +88,8 @@ describe('verification evidence contract', () => {
     assert.equal(verdictFor(legacy(), COMMIT), 'legacy')
     assert.equal(isLegacyEvidenceRecord(legacy()), true)
     assert.equal(isCurrentEvidenceRecord(legacy()), false)
+    // The legacy type has no null exit: the reader rejects an unobserved one.
+    assert.equal(isLegacyEvidenceRecord({ ...legacy(), exitCode: null }), false)
   })
 
   test('a record whose command or directory changed is rejected outright', () => {
@@ -216,6 +218,36 @@ describe('plan matching for mixed directories', () => {
       ],
     })
     assert.equal(evidencePlanMatches(wrong, plan), false)
+  })
+
+  test('a mixed record that omits one directory does not authorize a root command', () => {
+    // Regression: a missing `dir` was normalized to '' and accepted as an explicit
+    // repository root, so a record that never said where the second command ran
+    // authorized a plan whose second command ran at the root.
+    const plan = [
+      { cmd: 'npm test', dir: 'web' },
+      { cmd: 'npm test', dir: '' },
+    ]
+    const partial = record({
+      cwd: 'web',
+      planDigest: planDigestForEntries(plan),
+      commands: [
+        { command: 'npm test', exitCode: 0, exitObserved: true, dir: 'web' },
+        { command: 'npm test', exitCode: 0, exitObserved: true },
+      ],
+    })
+    assert.equal(evidencePlanMatches(partial, plan), false)
+    assert.equal(evidenceMatchesPlan(partial, plan, COMMIT), false)
+    // An explicit '' is the complete representation of the same plan, and it matches.
+    const explicit = record({
+      cwd: 'web',
+      planDigest: planDigestForEntries(plan),
+      commands: [
+        { command: 'npm test', exitCode: 0, exitObserved: true, dir: 'web' },
+        { command: 'npm test', exitCode: 0, exitObserved: true, dir: '' },
+      ],
+    })
+    assert.equal(evidencePlanMatches(explicit, plan), true)
   })
 })
 

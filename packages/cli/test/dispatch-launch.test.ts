@@ -8,7 +8,17 @@
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
@@ -335,9 +345,10 @@ describe('a supervised dispatch launch', () => {
   test('a separate process cannot dispatch a claim another process left uncertain', {
     timeout: 180_000,
   }, async () => {
-    // One fixture, two child processes. The first leaves an order DISPATCHED-UNCERTAIN
-    // with its durable block; the second, under a renamed slot (a different per-claim
-    // lock), must still refuse. Nothing here relies on in-process memory.
+    // One fixture, two child processes running at once. The first is inside a locked run
+    // with a durable block; the second, under a renamed slot (a different per-claim lock),
+    // starts while the first is still alive and must still refuse. Nothing here relies on
+    // in-process memory.
     const snap = snapshot()
     const selection = [...buildDispatchSelections(snap).selections.values()][0]
     assert.ok(selection)
@@ -352,7 +363,7 @@ describe('a supervised dispatch launch', () => {
     writeFileSync(
       childScript,
       `
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { launchDispatchOrder } from ${JSON.stringify(new URL('../src/office/dispatch-launch.ts', import.meta.url).href)}
 import { buildDispatchSelections } from ${JSON.stringify(new URL('../src/office/dispatch-selections.ts', import.meta.url).href)}
 import { prepareDispatchStore, readOrder } from ${JSON.stringify(new URL('../src/office/dispatch-store.ts', import.meta.url).href)}
@@ -380,6 +391,10 @@ if (process.env.MODE === 'hold') {
   const result = await launchDispatchOrder({
     ...common,
     run: async () => {
+      // Prove the first process is inside the locked run before the second starts, so the
+      // competition below is simultaneous, not a replay after this one exited.
+      writeFileSync(process.env.HOLDING, 'holding')
+      while (!existsSync(process.env.HOLD_UNTIL)) await new Promise((r) => setTimeout(r, 10))
       throw Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
     },
   })
@@ -389,6 +404,7 @@ if (process.env.MODE === 'hold') {
   }
   process.exit(0)
 }
+if (process.env.STARTED) writeFileSync(process.env.STARTED, 'started')
 let spawned = 0
 const result = await launchDispatchOrder({
   ...common,
@@ -411,6 +427,7 @@ if (result.outcome !== 'REFUSED' || result.detail !== 'claim-blocked' || spawned
       mode: string,
       orderId: string,
       slot: string,
+      extra: Record<string, string> = {},
     ): Promise<{ status: number | null; stderr: string }> =>
       new Promise((resolveRun, rejectRun) => {
         const child = spawn(process.execPath, [childScript], {
@@ -424,6 +441,7 @@ if (result.outcome !== 'REFUSED' || result.detail !== 'claim-blocked' || spawned
             ORDER_HOME: orderHome,
             REPO_ROOT: process.cwd(),
             MARKER_PATH: marker,
+            ...extra,
           },
           stdio: ['ignore', 'ignore', 'pipe'],
         })
@@ -436,16 +454,75 @@ if (result.outcome !== 'REFUSED' || result.detail !== 'claim-blocked' || spawned
         child.on('exit', (code) => resolveRun({ status: code, stderr }))
       })
 
-    const held = await runChild('hold', first, 'anvil')
+    // Both processes run at once: the holder is inside the locked run (its durable block
+    // exists) before the competitor starts, and the competitor waits on the same locks
+    // while the holder is still alive. The holder then records an uncertain outcome.
+    const holding = join(scriptDir, 'holding')
+    const started = join(scriptDir, 'competing-started')
+    const heldRun = runChild('hold', first, 'anvil', { HOLDING: holding, HOLD_UNTIL: started })
+    const deadline = Date.now() + 30_000
+    while (!existsSync(holding)) {
+      if (Date.now() > deadline) assert.fail('the holding launch never entered its run')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const competingRun = runChild('compete', second, renamed.slotId, { STARTED: started })
+    const [held, competing] = await Promise.all([heldRun, competingRun])
     assert.equal(held.status, 0, held.stderr)
-    assert.equal(existsSync(marker), false)
-    const competing = await runChild('compete', second, renamed.slotId)
     assert.equal(competing.status, 0, competing.stderr)
     assert.equal(existsSync(marker), false, 'the competing launch must spawn nothing')
     assert.equal(existsSync(worktree), true, 'the claim worktree stays intact')
     const block = readDispatchBlock(store, dispatchClaimIdentity(selection))
     assert.equal(block.state, 'present')
     assert.equal(block.state === 'present' ? block.block.orderId : null, first)
+  })
+
+  test('the pinned worktree descriptor is the one handed to the child', async () => {
+    const selection = freshSelection()
+    const { orderId } = approved(selection)
+    const fd = openSync(worktree, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0))
+    let seen: readonly number[] | undefined
+    try {
+      const result = await launchDispatchOrder({
+        store,
+        orderId,
+        selection,
+        command,
+        containment: contained,
+        agentVersion: '2.3.0',
+        worktreeFd: fd,
+        run: async (request) => {
+          seen = request.passFds
+          return { exitCode: 0 }
+        },
+      })
+      assert.equal(result.outcome, 'COMPLETED')
+      assert.deepEqual(seen, [fd])
+    } finally {
+      closeSync(fd)
+    }
+  })
+
+  test('a descriptor for another directory is refused before any spawn', async () => {
+    const selection = freshSelection()
+    const { orderId } = approved(selection)
+    const other = temp('anvil-launch-other-')
+    const fd = openSync(other, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0))
+    try {
+      const result = await launchDispatchOrder({
+        store,
+        orderId,
+        selection,
+        command,
+        containment: contained,
+        agentVersion: '2.3.0',
+        worktreeFd: fd,
+        run: failRun(),
+      })
+      assert.equal(result.outcome, 'REFUSED')
+      assert.equal(result.detail, 'selection-changed')
+    } finally {
+      closeSync(fd)
+    }
   })
 
   test('a receipt that cannot be written refuses the order and leaves no block', async () => {

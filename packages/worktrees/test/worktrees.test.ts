@@ -197,6 +197,62 @@ await updateClaims(process.env.ANVIL_TEST_REPO, (registry) => {
   })
 }
 
+/**
+ * Start one registry mutation in another process and return the markers it writes.
+ *
+ * The child writes `ready` before taking the claims lock and `done` after its update is
+ * durable. A release that holds the lock can therefore prove the mutation is still
+ * waiting, then let it finish and inspect what survived.
+ */
+function startClaimsUpdate(
+  repo: string,
+  body: string,
+  prefix: string,
+): { ready: string; done: string; exited: Promise<void> } {
+  const moduleUrl = new URL('../src/index.ts', import.meta.url).href
+  const dir = temp(prefix)
+  const ready = join(dir, 'ready')
+  const done = join(dir, 'done')
+  const script = `
+import { writeFileSync } from 'node:fs'
+import { updateClaims } from ${JSON.stringify(moduleUrl)}
+writeFileSync(process.env.ANVIL_TEST_READY, 'ready')
+await updateClaims(process.env.ANVIL_TEST_REPO, (registry) => {
+  ${body}
+})
+writeFileSync(process.env.ANVIL_TEST_DONE, 'done')
+`
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    env: {
+      ...process.env,
+      ANVIL_TEST_REPO: repo,
+      ANVIL_TEST_READY: ready,
+      ANVIL_TEST_DONE: done,
+    },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  let stderr = ''
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', (chunk: string) => {
+    stderr += chunk
+  })
+  const exited = new Promise<void>((resolve, reject) => {
+    child.on('error', reject)
+    child.on('close', (code) =>
+      code === 0 ? resolve() : reject(new Error(`claims writer exited ${String(code)}: ${stderr}`)),
+    )
+  })
+  return { ready, done, exited }
+}
+
+async function waitForFile(path: string, what: string, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!existsSync(path)) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
 /** A real repository with one commit, so worktrees can branch from it. */
 function makeRepo(): string {
   const dir = temp('anvil-m3-repo-')
@@ -1277,6 +1333,41 @@ describe('claims', () => {
     assert.equal(existsSync(result.claim.worktreePath), false)
   })
 
+  test('a release never tears down a replacement that took the same key', async () => {
+    // The dispatch guard resolves a claim under its lock, then the destructive step runs.
+    // If the registry is replaced in between, releasing the new incarnation would remove
+    // a worktree the block check never described.
+    const repo = makeRepo()
+    const claimed = await claimTicket({
+      repoRoot: repo,
+      ticket: ticket(),
+      worktreeRoot: join(temp('anvil-m2-rel-'), 'wt'),
+    })
+    const validated = claimed.claim
+    const replacement = join(temp('anvil-m2-replacement-'), 'wt')
+    mkdirSync(replacement, { recursive: true })
+    const registry = readClaims(repo)
+    writeClaims(repo, {
+      ...registry,
+      claims: registry.claims.map((entry) =>
+        entry.key === validated.key
+          ? {
+              ...entry,
+              branch: 'replacement-branch',
+              worktreePath: replacement,
+              createdAt: new Date(Date.now() + 1_000).toISOString(),
+            }
+          : entry,
+      ),
+    })
+    await assert.rejects(
+      releaseClaim({ repoRoot: repo, key: validated.key, force: true, claim: validated }),
+      /changed after it was validated/,
+    )
+    assert.ok(existsSync(validated.worktreePath), 'the validated worktree is untouched')
+    assert.ok(existsSync(replacement), 'the replacement is untouched')
+  })
+
   test('a forced release of a locked worktree preserves the worktree, branch and active claim', async () => {
     const repo = makeRepo()
     const result = await claimTicket({
@@ -1357,50 +1448,97 @@ describe('claims', () => {
     assert.equal(status?.orphaned, true, 'status identifies the stale claim for cleanup')
   })
 
-  test('release does not replace a newer claim registered after its worktree was removed', async () => {
+  test('a registry replacement waits for the destructive release, then survives it', async () => {
     const repo = makeRepo()
     const worktreeRoot = join(temp('anvil-release-reclaim-'), 'wt')
-    await claimTicket({ repoRoot: repo, ticket: ticket(), worktreeRoot })
-    let replacementBranch: string | undefined
+    const claimed = await claimTicket({ repoRoot: repo, ticket: ticket(), worktreeRoot })
+    const replacement = join(temp('anvil-release-replacement-'), 'wt')
+    mkdirSync(replacement, { recursive: true })
+    let writer: ReturnType<typeof startClaimsUpdate> | undefined
     await releaseClaim({
       repoRoot: repo,
       key: 'local-1',
       operations: {
         removeWorktree: async (...args) => {
-          const removed = await removeWorktree(...args)
-          assert.equal(removed.exitCode, 0)
-          const replacement = await claimTicket({
-            repoRoot: repo,
-            ticket: ticket({ title: 'Replacement' }),
-            worktreeRoot,
-          })
-          replacementBranch = replacement.claim.branch
-          return removed
-        },
-      },
-    })
-    const saved = readClaims(repo).claims[0]
-    assert.equal(saved?.branch, replacementBranch)
-    assert.equal(saved?.state, 'active')
-    assert.ok(existsSync(saved!.worktreePath))
-    assert.equal((await claimStatuses(repo))[0]?.branchMismatch, false)
-  })
-
-  test('release merges its state without losing concurrent launch metadata on the same claim', async () => {
-    const repo = makeRepo()
-    await claimTicket({ repoRoot: repo, ticket: ticket(), worktreeRoot: join(temp('anvil-release-launch-'), 'wt') })
-    await releaseClaim({
-      repoRoot: repo,
-      key: 'local-1',
-      operations: {
-        removeWorktree: async (...args) => {
-          await updateClaims(repo, (registry) => {
-            registry.claims[0]!.agent = { runner: 'opencode', pid: 12345 }
-          })
+          // The child announces itself, then blocks on the claims lock the release holds.
+          writer = startClaimsUpdate(
+            repo,
+            `const current = registry.claims.find((claim) => claim.key === 'local-1')
+             if (current) {
+               current.branch = 'replacement-branch'
+               current.worktreePath = ${JSON.stringify(replacement)}
+               current.createdAt = new Date(Date.now() + 1000).toISOString()
+               current.state = 'active'
+             }`,
+            'anvil-release-replacement-writer-',
+          )
+          await waitForFile(writer.ready, 'the replacement writer')
+          await new Promise((resolve) => setTimeout(resolve, 200))
+          assert.equal(existsSync(writer.done), false, 'replacement must not run during the destructive release')
           return removeWorktree(...args)
         },
       },
     })
+    assert.ok(writer !== undefined)
+    await writer.exited
+    const saved = readClaims(repo).claims[0]
+    assert.equal(saved?.branch, 'replacement-branch')
+    assert.equal(saved?.state, 'active')
+    assert.equal(saved?.worktreePath, replacement)
+    assert.equal(existsSync(claimed.claim.worktreePath), false, 'the released incarnation is gone')
+  })
+
+  test('a real re-claim after release leaves a consistent replacement worktree', async () => {
+    // The lock-timing regression above replaces the registry entry synthetically. This
+    // keeps the original test's end-to-end check: after the release, claim the same key
+    // again for real and verify the replacement exists on its own branch.
+    const repo = makeRepo()
+    const first = await claimTicket({
+      repoRoot: repo,
+      ticket: ticket(),
+      worktreeRoot: join(temp('anvil-reclaim-first-'), 'wt'),
+    })
+    await releaseClaim({ repoRoot: repo, key: 'local-1', deleteBranch: true })
+    assert.equal(existsSync(first.claim.worktreePath), false)
+    assert.equal(await branchExists(repo, first.claim.branch), false)
+
+    const second = await claimTicket({
+      repoRoot: repo,
+      ticket: ticket(),
+      worktreeRoot: join(temp('anvil-reclaim-second-'), 'wt'),
+    })
+    assert.notEqual(second.claim.worktreePath, first.claim.worktreePath)
+    assert.equal(existsSync(second.claim.worktreePath), true, 'the replacement worktree exists')
+    assert.equal(await currentBranch(second.claim.worktreePath), second.claim.branch)
+    const [status] = await claimStatuses(repo)
+    assert.equal(status?.claim.key, 'local-1')
+    assert.equal(status?.orphaned, false)
+    assert.equal(status?.branchMismatch, false)
+  })
+
+  test('release keeps concurrent launch metadata written while it removes the worktree', async () => {
+    const repo = makeRepo()
+    await claimTicket({ repoRoot: repo, ticket: ticket(), worktreeRoot: join(temp('anvil-release-launch-'), 'wt') })
+    let writer: ReturnType<typeof startClaimsUpdate> | undefined
+    await releaseClaim({
+      repoRoot: repo,
+      key: 'local-1',
+      operations: {
+        removeWorktree: async (...args) => {
+          writer = startClaimsUpdate(
+            repo,
+            `if (registry.claims[0]) registry.claims[0].agent = { runner: 'opencode', pid: 12345 }`,
+            'anvil-release-metadata-writer-',
+          )
+          await waitForFile(writer.ready, 'the metadata writer')
+          await new Promise((resolve) => setTimeout(resolve, 200))
+          assert.equal(existsSync(writer.done), false, 'the metadata update waits for the release lock')
+          return removeWorktree(...args)
+        },
+      },
+    })
+    assert.ok(writer !== undefined)
+    await writer.exited
     const saved = readClaims(repo).claims[0]
     assert.equal(saved?.state, 'released')
     assert.equal(saved?.agent?.pid, 12345)
@@ -1883,7 +2021,9 @@ describe('claim worktree membership', () => {
       const candidateCalls = calls.filter(
         (call) => call.cwd !== undefined && sameCanonicalPath(realpathSync.native(call.cwd), canonicalWorktree),
       )
-      assert.equal(candidateCalls.length, boundary === 'toplevel' ? 1 : 2, boundary)
+      // The capability probe runs through the same runner from the candidate too, so the
+      // count includes it before the boundary probe that triggers the swap.
+      assert.equal(candidateCalls.length, boundary === 'toplevel' ? 2 : 3, boundary)
       assert.equal(
         candidateCalls.some((call) => call.args.includes('symbolic-ref')),
         false,

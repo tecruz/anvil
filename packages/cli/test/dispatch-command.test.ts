@@ -6,7 +6,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +16,7 @@ import {
   createDispatchBlock,
   createOrder,
   type DispatchStore,
+  dispatchClaimIdentity,
   prepareDispatchStore,
   readDispatchBlock,
   readOrder,
@@ -195,5 +196,188 @@ describe('dispatch resolve', () => {
     const second = run(['resolve', orderId, '--json'])
     assert.equal(second.status, 2)
     assert.match(errorOf(second).message ?? '', /already exists/)
+  })
+
+  test('an approved order that never spawned is refused and its block released', () => {
+    sequence += 1
+    const key = `gh-approved-${sequence}`
+    const order = createOrder({
+      store,
+      target: {
+        slotId: 'anvil',
+        repositoryRoot: process.cwd(),
+        claimKey: key,
+        branch: `${key}-fix`,
+        ticket: { provider: 'github', id: String(sequence), key },
+      },
+      instruction: 'Fixture only.',
+    })
+    transitionOrder({ store, orderId: order.orderId, to: 'LAUNCH-APPROVED' })
+    createDispatchBlock({ store, claimIdentity: order.claimIdentity, orderId: order.orderId })
+    const result = run(['resolve', order.orderId, '--json'])
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
+    const data = result.json?.data as { orderState: string; block: string } | undefined
+    assert.equal(data?.orderState, 'REFUSED')
+    assert.equal(data?.block, 'released')
+    const read = readOrder(store, order.orderId)
+    assert.equal(read.state === 'present' ? read.order.state : null, 'REFUSED')
+    assert.equal(readDispatchBlock(store, order.claimIdentity).state, 'absent')
+  })
+})
+
+describe('dispatch resolution coordination', () => {
+  test('a replacement block cannot appear between the resolver validating and removing its block', {
+    timeout: 120_000,
+  }, async () => {
+    // The interprocess race: a resolver validated block A, then a reconciler released A,
+    // created B on the same claim, and the resolver unlinked B. Holding the global lock
+    // across the whole resolution is what prevents it; this pauses the resolver exactly
+    // in that window and proves the replacement waits.
+    const target = {
+      slotId: 'anvil',
+      repositoryRoot: process.cwd(),
+      claimKey: `gh-race-${++sequence}`,
+      branch: `gh-race-${sequence}-fix`,
+      ticket: null,
+    }
+    const claim = dispatchClaimIdentity(target)
+    const orderA = createOrder({ store, target, instruction: 'First incarnation.' })
+    transitionOrder({ store, orderId: orderA.orderId, to: 'LAUNCH-APPROVED' })
+    transitionOrder({ store, orderId: orderA.orderId, to: 'DISPATCHED-UNCERTAIN' })
+    createDispatchBlock({ store, claimIdentity: claim, orderId: orderA.orderId })
+    const orderB = createOrder({ store, target, instruction: 'Replacement incarnation.' })
+
+    const dir = temp('anvil-dispatch-race-')
+    const validated = join(dir, 'validated')
+    const finish = join(dir, 'finish')
+    const attempting = join(dir, 'attempting')
+    const replaced = join(dir, 'replaced')
+    const storeUrl = new URL('../src/office/dispatch-store.ts', import.meta.url).href
+    const commandUrl = new URL('../src/commands/dispatch.ts', import.meta.url).href
+    const resolverScript = join(dir, 'resolver.mjs')
+    writeFileSync(
+      resolverScript,
+      `
+import { existsSync, writeFileSync } from 'node:fs'
+import { prepareDispatchStore } from ${JSON.stringify(storeUrl)}
+import { resolveUncertainDispatch } from ${JSON.stringify(commandUrl)}
+const store = prepareDispatchStore(process.env.REPO_ROOT, { ANVIL_ORDER_HOME: process.env.ORDER_HOME })
+await resolveUncertainDispatch({
+  store,
+  orderId: process.env.ORDER_A,
+  acceptUncertainty: true,
+  onBlockValidated: () => {
+    writeFileSync(process.env.VALIDATED, '')
+    const cell = new Int32Array(new SharedArrayBuffer(4))
+    while (!existsSync(process.env.FINISH)) Atomics.wait(cell, 0, 0, 10)
+  },
+})
+`,
+    )
+    const replacerScript = join(dir, 'replacer.mjs')
+    writeFileSync(
+      replacerScript,
+      `
+import { writeFileSync } from 'node:fs'
+import {
+  createDispatchBlock,
+  prepareDispatchStore,
+  reconcileDispatchBlocks,
+  withDispatchGlobalLock,
+} from ${JSON.stringify(storeUrl)}
+const store = prepareDispatchStore(process.env.REPO_ROOT, { ANVIL_ORDER_HOME: process.env.ORDER_HOME })
+writeFileSync(process.env.ATTEMPTING, '')
+await withDispatchGlobalLock(store, async () => {
+  reconcileDispatchBlocks({ store })
+  if (createDispatchBlock({ store, claimIdentity: process.env.CLAIM, orderId: process.env.ORDER_B }) !== 'created') {
+    throw new Error('the replacement block was not created')
+  }
+  writeFileSync(process.env.REPLACED, '')
+})
+`,
+    )
+    const childEnv = {
+      ...process.env,
+      REPO_ROOT: process.cwd(),
+      ORDER_HOME: orderHome,
+      ORDER_A: orderA.orderId,
+      ORDER_B: orderB.orderId,
+      CLAIM: claim,
+      VALIDATED: validated,
+      FINISH: finish,
+      ATTEMPTING: attempting,
+      REPLACED: replaced,
+    }
+    const start = (script: string): { exited: Promise<void>; stderr: () => string } => {
+      const child = spawn(process.execPath, [script], { env: childEnv, stdio: ['ignore', 'ignore', 'pipe'] })
+      let stderr = ''
+      child.stderr.setEncoding('utf8')
+      child.stderr.on('data', (chunk: string) => {
+        stderr += chunk
+      })
+      const exited = new Promise<void>((resolve, reject) => {
+        child.on('error', reject)
+        child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`child exited ${code}: ${stderr}`))))
+      })
+      return { exited, stderr: () => stderr }
+    }
+    const waitFor = async (path: string, what: string): Promise<void> => {
+      const deadline = Date.now() + 30_000
+      while (!existsSync(path)) {
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    }
+    const resolver = start(resolverScript)
+    await waitFor(validated, 'the resolver to validate the block')
+    const replacer = start(replacerScript)
+    await waitFor(attempting, 'the replacement to attempt the lock')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal(existsSync(replaced), false, 'the replacement waits while the resolver holds the lock')
+    writeFileSync(finish, '')
+    await resolver.exited
+    await replacer.exited
+    const block = readDispatchBlock(store, claim)
+    assert.equal(block.state, 'present', replacer.stderr())
+    assert.equal(block.state === 'present' ? block.block.orderId : null, orderB.orderId)
+  })
+})
+
+describe('dispatch reconcile', () => {
+  test('a block with no order is preserved, and only an explicit discard removes it', () => {
+    sequence += 1
+    const claimIdentity = `b${String(sequence).padStart(63, '0')}`
+    createDispatchBlock({ store, claimIdentity, orderId: sequence.toString(16).padStart(32, '0') })
+    const kept = run(['reconcile', '--json'])
+    assert.equal(kept.status, 0, `${kept.stdout}\n${kept.stderr}`)
+    const keptData = kept.json?.data as
+      | { preserved: Array<{ claimIdentity: string; recoveryToken?: string }> }
+      | undefined
+    const token = keptData?.preserved.find((entry) => entry.claimIdentity === claimIdentity)?.recoveryToken
+    assert.ok(token)
+    assert.equal(readDispatchBlock(store, claimIdentity).state, 'present')
+    const discarded = run(['reconcile', '--discard-block', token, '--json'])
+    assert.equal(discarded.status, 0, `${discarded.stdout}\n${discarded.stderr}`)
+    const discardedData = discarded.json?.data as { discarded: Array<{ claimIdentity: string }> } | undefined
+    assert.ok(discardedData?.discarded.some((entry) => entry.claimIdentity === claimIdentity))
+    assert.equal(readDispatchBlock(store, claimIdentity).state, 'absent')
+  })
+
+  test('a malformed block is recovered only with its token and explicit uncertainty', () => {
+    const claimIdentity = `e${String(sequence).padStart(63, '0')}`
+    writeFileSync(join(store.locks, `${claimIdentity}.block`), '{not json\n')
+    const kept = run(['reconcile', '--json'])
+    assert.equal(kept.status, 0, `${kept.stdout}\n${kept.stderr}`)
+    const keptData = kept.json?.data as
+      | { preserved: Array<{ claimIdentity: string; recoveryToken?: string }> }
+      | undefined
+    const token = keptData?.preserved.find((entry) => entry.claimIdentity === claimIdentity)?.recoveryToken
+    assert.ok(token)
+    const refused = run(['reconcile', '--discard-block', token, '--json'])
+    assert.notEqual(refused.status, 0)
+    assert.match(errorOf(refused).message ?? '', /accept-uncertainty/)
+    const discarded = run(['reconcile', '--discard-block', token, '--accept-uncertainty', '--json'])
+    assert.equal(discarded.status, 0, `${discarded.stdout}\n${discarded.stderr}`)
+    assert.equal(readDispatchBlock(store, claimIdentity).state, 'absent')
   })
 })

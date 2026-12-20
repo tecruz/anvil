@@ -122,9 +122,9 @@ describe('the dashboard staging view', () => {
   })
 
   test('evidence retention keeps the newest result by completion time', () => {
-    const at = (seconds: number, exitCode: number | null, command = 'npm test'): LegacyEvidenceRecord => ({
+    const at = (seconds: number, exitCode: number, command = 'npm test'): LegacyEvidenceRecord => ({
       command,
-      revision: exitCode === null ? null : 'abcdef1234',
+      revision: 'abcdef1234',
       exitCode,
       timestamp: `2026-11-21T00:00:${String(seconds).padStart(2, '0')}.000Z`,
     })
@@ -136,22 +136,27 @@ describe('the dashboard staging view', () => {
   })
 
   test('evidence retention keeps incomplete rows so they are distinguishable from no run', () => {
-    const row: LegacyEvidenceRecord = {
+    // A row the reader rejects, not a legacy record: kept as history, never as a fact.
+    const row = {
       command: 'npm test',
       revision: null,
       exitCode: null,
       timestamp: '2026-11-21T00:00:00.000Z',
-    }
+    } as unknown as LegacyEvidenceRecord
     assert.deepEqual(selectVerificationRecords([row]), [row])
   })
 
   test('evidence retention does not let rejected rows evict a real failure', () => {
-    const rejected = Array.from({ length: 25 }, (_, index) => ({
-      command: '',
-      revision: null,
-      exitCode: null,
-      timestamp: `2026-11-21T00:01:${String(index).padStart(2, '0')}.000Z`,
-    }))
+    const rejected = Array.from(
+      { length: 25 },
+      (_, index) =>
+        ({
+          command: '',
+          revision: null,
+          exitCode: null,
+          timestamp: `2026-11-21T00:01:${String(index).padStart(2, '0')}.000Z`,
+        }) as unknown as LegacyEvidenceRecord,
+    )
     const failure: LegacyEvidenceRecord = {
       command: 'npm test',
       revision: 'abcdef1234',
@@ -176,7 +181,7 @@ describe('the dashboard staging view', () => {
       revision: null,
       exitCode: null,
       timestamp: stamp,
-    }
+    } as unknown as LegacyEvidenceRecord
     const selected = selectVerificationRecords([...facts, rejected]).filter(isLegacyEvidenceRecord)
     assert.equal(selected.length, 20)
     assert.deepEqual(
@@ -198,7 +203,7 @@ describe('the dashboard staging view', () => {
       revision: null,
       exitCode: null,
       timestamp: '2026-11-21T00:00:01.000Z',
-    }
+    } as unknown as LegacyEvidenceRecord
     const selected = selectVerificationRecords([failure, oversized])
     assert.deepEqual(selected, [failure])
   })

@@ -24,7 +24,7 @@ import {
 import { DISPATCH_MODEL_HOST } from './dispatch-agent.ts'
 import { createDispatchRuntime, type DispatchRuntime } from './dispatch-runtime.ts'
 import { createDispatchSession, type DispatchSession } from './dispatch-session.ts'
-import { expirePendingOrders, prepareDispatchStore, pruneTerminalOrders } from './dispatch-store.ts'
+import { maintainDispatchStore, prepareDispatchStore } from './dispatch-store.ts'
 import type { OfficeSlotFlag } from './options.ts'
 import { createOfficePortfolio, type OfficePortfolioLoad } from './portfolio-snapshot.ts'
 import { loadOfficeTheme, type OfficeThemeSelection } from './theme.ts'
@@ -190,12 +190,12 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
       .map((slot) => slot.root)
       .filter((root): root is string => typeof root === 'string')
     const store = prepareDispatchStore(roots.length === 0 ? [process.cwd()] : roots, options.env)
-    // ADR-0033: a listener start reconciles the store it is about to serve. Pending orders
-    // past their persisted deadline expire (including across a restart), and old terminal
-    // records are pruned -- except an unresolved UNKNOWN, which prune keeps.
+    // ADR-0033: a listener start reconciles the store it is about to serve, under the
+    // global lock. Crash leftovers behind provably finished orders are cleared, pending
+    // orders past their persisted deadline expire (including across a restart), and old
+    // terminal records are pruned -- except an unresolved UNKNOWN, which prune keeps.
     const maintenance = options.now === undefined ? {} : { now: options.now() }
-    expirePendingOrders({ store, ...maintenance })
-    pruneTerminalOrders({ store, ...maintenance })
+    await maintainDispatchStore({ store, ...maintenance })
     // The bridge and proxy live for the listener; a platform without containment still
     // gets a working Office, and the launch refuses each order with the reason.
     dispatchRuntime = await createDispatchRuntime({

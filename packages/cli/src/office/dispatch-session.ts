@@ -27,6 +27,7 @@ import {
   readOrder,
   releaseDispatchBlock,
   transitionOrder,
+  withDispatchGlobalLock,
   withDispatchLock,
 } from './dispatch-store.ts'
 
@@ -48,6 +49,8 @@ export interface DispatchSessionOptions {
   launch?: (input: {
     orderId: string
     selection: DispatchSelection
+    /** The instruction digest the operator approved. */
+    instructionDigest: string
     isCurrent: () => boolean
     signal: AbortSignal
   }) => Promise<{ outcome: string; detail: string }>
@@ -118,11 +121,23 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
     // approval cannot skip every later prompt or make close() reject.
     draining = draining.then(async () => {
       if (closed) return
+      // The queue can wait behind another approval while the page refreshes. Recheck the
+      // review this order was queued for before showing its prompt: an obsolete order is
+      // cancelled silently instead of asking for a confirmation that no longer means
+      // anything (and cannot name its worktree).
+      const reviewed = current.selections.get(binding.selectionId)
+      if (reviewed === undefined || current.generation !== binding.snapshotGeneration) {
+        try {
+          transitionOrder({ store: options.store, orderId, to: 'CANCELLED', detail: 'selection-changed-before-review' })
+        } catch {
+          // The order was already resolved or expired; nothing is left to cancel.
+        }
+        return
+      }
       let approvedSelection: DispatchSelection | undefined
       try {
         // The prompt names the worktree it is about and what approval permits, so the
         // operator is not asked to type an id for an unstated action.
-        const reviewed = current.selections.get(binding.selectionId)
         const result = await approveDispatchOrder({
           store: options.store,
           orderId,
@@ -134,7 +149,7 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
           // A refresh replaces the whole selection set, so an approval typed against the
           // old one is cancelled instead of quietly applying to a new review.
           isCurrent: () => current.generation === binding.snapshotGeneration,
-          ...(reviewed === undefined ? {} : { worktreePath: reviewed.rootIdentity.path }),
+          worktreePath: reviewed.rootIdentity.path,
           launchNote:
             options.launch === undefined
               ? 'This session has no launch step: approval only, nothing starts.'
@@ -175,6 +190,7 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
         const launched = await options.launch({
           orderId,
           selection,
+          instructionDigest: binding.instructionDigest,
           signal: shutdown.signal,
           isCurrent: () =>
             !closed &&
@@ -189,17 +205,22 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
         // child started (a spawn moves it to DISPATCHED-UNCERTAIN first), so resolve it
         // and drop the block a failed attempt may have taken.
         try {
-          const read = readOrder(options.store, orderId)
-          if (read.state === 'present' && read.order.state === 'LAUNCH-APPROVED') {
-            transitionOrder({ store: options.store, orderId, to: 'REFUSED', detail: 'launch-failed' })
-            if (approvedSelection !== undefined) {
-              releaseDispatchBlock({
-                store: options.store,
-                claimIdentity: dispatchClaimIdentity(approvedSelection),
-                orderId,
-              })
+          // The same global lock as a launch or a reconciliation: the order is re-read
+          // and the block removed as one protocol, never between another writer's check
+          // and its replacement.
+          await withDispatchGlobalLock(options.store, async () => {
+            const read = readOrder(options.store, orderId)
+            if (read.state === 'present' && read.order.state === 'LAUNCH-APPROVED') {
+              transitionOrder({ store: options.store, orderId, to: 'REFUSED', detail: 'launch-failed' })
+              if (approvedSelection !== undefined) {
+                releaseDispatchBlock({
+                  store: options.store,
+                  claimIdentity: dispatchClaimIdentity(approvedSelection),
+                  orderId,
+                })
+              }
             }
-          }
+          })
         } catch {
           // The order moved or the store is unreadable; nothing more can be proven here.
         }
@@ -243,6 +264,13 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
       // The lock is held from revalidation until the order exists, and the same lock is
       // what a release or removal of this claim must take.
       return withDispatchLock({ store: options.store, claimIdentity }, async () => {
+        // The lock may have waited behind a launch or a release. Recheck what was true
+        // before waiting: the session may be shutting down, or a refresh may have replaced
+        // the selection this order would be created from.
+        if (closed) throw new Error('The Office is shutting down; no new order was created.')
+        if (current.selections.get(selection.id) !== selection) {
+          throw new Error('The selection is no longer available.')
+        }
         const again = verifyDispatchSelection(selection)
         if (!again.ok) {
           current.selections.delete(selection.id)

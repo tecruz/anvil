@@ -6,7 +6,7 @@
  * would be lost if it were released now.
  */
 
-import { mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { AnvilError, ErrorCode, loadConfig, parseCliArgs, renderTable } from '@anvil/core'
 import { currentBranch, mainWorktreeRoot, withDirectoryLock } from '@anvil/git'
@@ -16,6 +16,7 @@ import type { NormalizedState, Ticket } from '@anvil/tickets'
 import { repositoryOf } from '@anvil/tickets'
 import { AGENTS_OVERLAY, CONTEXT_FILE, renderAgentsOverlay, renderContextBundle } from '@anvil/tickets/context'
 import {
+  type Claim,
   claimStatuses,
   claimTicket,
   findOrphanWorktrees,
@@ -25,9 +26,10 @@ import {
 } from '@anvil/worktrees'
 import {
   type DispatchHold,
+  type DispatchStore,
   findUnresolvedDispatchForClaim,
-  orderStoreDir,
-  prepareDispatchStore,
+  prepareDispatchLocks,
+  reconcileDispatchBlocks,
 } from '../office/dispatch-store.ts'
 import {
   fetchTicket,
@@ -289,20 +291,6 @@ export const releaseCommand: Command = {
 /** How long a release waits for a dispatch operation before refusing. */
 const DISPATCH_RELEASE_LOCK_MS = 5_000
 
-/**
- * Whether the order store exists, as a three-valued answer.
- *
- * `existsSync` is false for both "missing" and "unreadable", which would let a release
- * skip dispatch coordination on a store it merely failed to stat.
- */
-function orderStorePresence(): 'present' | 'absent' | 'unknown' {
-  try {
-    return statSync(orderStoreDir()).isDirectory() ? 'present' : 'unknown'
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unknown'
-  }
-}
-
 function dispatchHoldError(key: string, worktreePath: string, hold: DispatchHold): AnvilError {
   if (hold.kind === 'unreadable') {
     // An unreadable inventory has no block to name; an unreadable block does.
@@ -331,46 +319,54 @@ function dispatchHoldError(key: string, worktreePath: string, hold: DispatchHold
  * removal, so a launch cannot start between the check and `git worktree remove`, and
  * refuses rather than waits out a 45-minute run when a launch already holds it. ADR-0030
  * forbids exactly this: an operation that removes a worktree out from under a child.
+ *
+ * The lock is taken even when no order store exists yet: an absent store can be created
+ * by a dispatch during the release, so absence is never permission to skip coordination.
+ * The claim is resolved under the lock and handed to the destructive step, so the
+ * incarnation checked against dispatch blocks is the one that is released.
  */
-async function releaseWithDispatchGuard(options: {
+export async function releaseWithDispatchGuard(options: {
   repoRoot: string
   key: string
   force: boolean
   deleteBranch: boolean
+  /** Test seam: the destructive step, with the claim validated under the lock. */
+  release?: (claim: Claim) => Promise<ReleaseResult>
 }): Promise<ReleaseResult> {
-  const release = () => releaseClaim(options)
-  // No order store means no dispatch has ever run on this machine: nothing to coordinate.
-  // Only a confirmed absence may skip the guard; a failed stat (permissions, a damaged
-  // path) must refuse, because it cannot prove that no dispatch holds the claim.
-  const presence = orderStorePresence()
-  if (presence === 'absent') return release()
-  if (presence === 'unknown') {
-    throw new AnvilError(
-      ErrorCode.PreflightFailed,
-      `Refusing to release ${options.key}: the dispatch order store cannot be inspected`,
-      {
-        hint: 'Check ANVIL_ORDER_HOME and its permissions, then retry. A release never skips dispatch coordination on an unreadable store.',
-      },
-    )
-  }
-  const store = prepareDispatchStore(options.repoRoot)
-  const claim = readClaims(options.repoRoot).claims.find((entry) => entry.key === options.key)
-  // A missing claim is releaseClaim's own error to report.
-  if (claim === undefined) return release()
-  const target = {
-    repositoryRoot: options.repoRoot,
-    claimKey: claim.key,
-    branch: claim.branch,
-    ticket: { provider: claim.ticket.provider, id: claim.ticket.id, key: claim.ticket.key },
+  const release = options.release ?? ((claim: Claim) => releaseClaim({ ...options, claim }))
+  // The lock directory is the shared coordination point, created on first use. Only the
+  // lock is needed here; the order and receipt directories belong to a launch.
+  const { root, locks } = prepareDispatchLocks(options.repoRoot)
+  const store: DispatchStore = {
+    root,
+    orders: join(root, 'orders'),
+    receipts: join(root, 'receipts'),
+    locks,
   }
   try {
     return await withDirectoryLock(
-      join(store.locks, 'global.lock'),
-      { root: store.root, timeoutMs: DISPATCH_RELEASE_LOCK_MS, pollMs: 50, name: 'dispatch' },
+      join(locks, 'global.lock'),
+      { root, timeoutMs: DISPATCH_RELEASE_LOCK_MS, pollMs: 50, name: 'dispatch' },
       async () => {
-        const hold = findUnresolvedDispatchForClaim(store, target)
+        // Crash leftovers behind provably finished orders are cleared before the check,
+        // so a terminal block cannot refuse a release forever.
+        reconcileDispatchBlocks({ store })
+        // Resolve the claim only now: the target checked for a dispatch block must be the
+        // incarnation the destructive step consumes, not one read before the lock.
+        const claim = readClaims(options.repoRoot).claims.find((entry) => entry.key === options.key)
+        if (claim === undefined) {
+          throw new AnvilError(ErrorCode.Usage, `No claim for "${options.key}"`, {
+            hint: 'Run `anvil status` to list active claims.',
+          })
+        }
+        const hold = findUnresolvedDispatchForClaim(store, {
+          repositoryRoot: options.repoRoot,
+          claimKey: claim.key,
+          branch: claim.branch,
+          ticket: { provider: claim.ticket.provider, id: claim.ticket.id, key: claim.ticket.key },
+        })
         if (hold !== null) throw dispatchHoldError(options.key, claim.worktreePath, hold)
-        return release()
+        return await release(claim)
       },
     )
   } catch (error) {

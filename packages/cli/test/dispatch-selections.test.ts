@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
@@ -218,6 +218,29 @@ describe('revalidating the registered claim before a launch', () => {
     execFileSync('git', ['switch', '--quiet', '--create', 'other'], { cwd: switched, stdio: 'pipe' })
     const check = verifyRegisteredClaim(selection)
     assert.equal(check.ok === false ? check.code : null, 'claim-worktree-branch-changed')
+  })
+
+  test('HEAD is read as a bounded regular file, never through a link', () => {
+    const root = temp('anvil-claim-head-')
+    const wt = join(root, 'wt')
+    mkdirSync(wt)
+    execFileSync('git', ['init', '--quiet', '--initial-branch=gh-42-fix', wt], { stdio: 'pipe' })
+    writeClaims(root, { schemaVersion: 1, claims: [claim({ worktreePath: wt })] })
+    const selection = [...buildDispatchSelections(snapshot([row({ worktree: wt })], {}, root)).selections.values()][0]
+    assert.ok(selection)
+    assert.deepEqual(verifyRegisteredClaim(selection), { ok: true })
+    const head = join(wt, '.git', 'HEAD')
+    const outside = join(root, 'outside-head')
+    writeFileSync(outside, 'ref: refs/heads/gh-42-fix\n')
+    rmSync(head)
+    symlinkSync(outside, head)
+    const linked = verifyRegisteredClaim(selection)
+    assert.equal(linked.ok === false ? linked.code : null, 'claim-worktree-head-unreadable')
+    // An oversized HEAD is refused rather than read into memory.
+    rmSync(head)
+    writeFileSync(head, 'x'.repeat(8 * 1024))
+    const huge = verifyRegisteredClaim(selection)
+    assert.equal(huge.ok === false ? huge.code : null, 'claim-worktree-head-unreadable')
   })
 
   test('a recorded agent that is alive or of unknown liveness is refused', () => {

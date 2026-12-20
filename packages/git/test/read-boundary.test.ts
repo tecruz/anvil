@@ -416,6 +416,26 @@ describe('portfolio worktree status', () => {
     assert.equal(status.lastCommitAgeSeconds, null)
   })
 
+  test('capability probing uses the injected runner and refuses an older Git', async () => {
+    const { env, git } = isolated()
+    const repo = makeRepo(git, join(env.HOME as string, 'old-git-repo'))
+    const calls: Array<{ args: string[]; env?: NodeJS.ProcessEnv }> = []
+    const runner: GitRunner = async (args, options) => {
+      calls.push({ args, ...(options?.env === undefined ? {} : { env: options.env }) })
+      if (args[0] === '--version') return { stdout: 'git version 2.43.0\n', stderr: '', exitCode: 0 }
+      return runGit(args, options)
+    }
+    await assert.rejects(() => worktreeStatus(repo, runner, { portfolioRead: true, env }), /2\.45/)
+    // The version probe went through the runner the operation would have used, with the
+    // same read-only environment, and no object-reading command ran once the no-fetch
+    // guarantee was unavailable.
+    assert.deepEqual(
+      calls.map((call) => call.args),
+      [['--version']],
+    )
+    assert.equal(calls[0]?.env?.GIT_NO_LAZY_FETCH, '1')
+  })
+
   test('an unmarked rejected status still rejects as before', async () => {
     const { env, git } = isolated()
     const repo = makeRepo(git, join(env.HOME as string, 'unmarked-status-throw-repo'))

@@ -16,9 +16,11 @@ import { buildDispatchSelections } from '../src/office/dispatch-selections.ts'
 import { createDispatchSession } from '../src/office/dispatch-session.ts'
 import {
   type DispatchStore,
+  dispatchClaimIdentity,
   dispatchInstructionDigest,
   prepareDispatchStore,
   readOrder,
+  withDispatchLock,
 } from '../src/office/dispatch-store.ts'
 
 const roots: string[] = []
@@ -461,6 +463,88 @@ describe('the dispatch session', () => {
           'shutdown approves and launches nothing',
         )
       }
+    } finally {
+      term.input.end()
+      await session.close()
+    }
+  })
+
+  test('a queued approval whose review was replaced is cancelled without a prompt', async () => {
+    const term = terminal()
+    const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const create = async (): Promise<string> =>
+        (
+          await wiring.createPendingOrder({
+            selection,
+            instruction: INSTRUCTION,
+            instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+            sessionId: 's',
+          })
+        ).orderId
+      const first = await create()
+      const second = await create()
+      await new Promise((resolve) => setImmediate(resolve))
+      // A refresh replaces the whole selection set while the first prompt waits.
+      const refreshed = snapshot()
+      refreshed.snapshotAt = '2026-12-16T10:00:01.000Z'
+      session.update(refreshed)
+      // Answering the first prompt finds the review stale; the queued second order must
+      // then be cancelled silently rather than shown as another terminal prompt.
+      term.input.write(`${first}\n`)
+      const deadline = Date.now() + 5_000
+      for (;;) {
+        const read = readOrder(store, second)
+        if (read.state === 'present' && read.order.state === 'CANCELLED') break
+        if (Date.now() > deadline) assert.fail(`the stale queued order was not cancelled: ${JSON.stringify(read)}`)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.doesNotMatch(term.text(), new RegExp(`Type the order id \\(${second}\\)`))
+    } finally {
+      term.input.end()
+      await session.close()
+    }
+  })
+
+  test('an order is not created from a selection a refresh replaced while it waited for the lock', async () => {
+    const term = terminal()
+    const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      let release: () => void = () => {}
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let holding: () => void = () => {}
+      const held = new Promise<void>((resolve) => {
+        holding = resolve
+      })
+      const lock = withDispatchLock({ store, claimIdentity: dispatchClaimIdentity(selection) }, async () => {
+        holding()
+        await gate
+      })
+      await held
+      const creating = wiring.createPendingOrder({
+        selection,
+        instruction: INSTRUCTION,
+        instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+        sessionId: 's',
+      })
+      const refreshed = snapshot()
+      refreshed.snapshotAt = '2026-12-16T10:00:01.000Z'
+      session.update(refreshed)
+      release()
+      await assert.rejects(creating, /no longer available/)
+      await lock
     } finally {
       term.input.end()
       await session.close()
