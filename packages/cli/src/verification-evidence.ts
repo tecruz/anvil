@@ -191,7 +191,12 @@ export function evidencePlanMatches(record: EvidenceRecord, plan: readonly { cmd
   }
   return (
     record.commands.length === entries.length &&
-    record.commands.every((command, index) => normalizePlanDir(command.dir ?? '') === entries[index]?.dir)
+    // The digest proves the plan the record was written for, not the commands it names:
+    // compare each recorded command and directory with its planned entry.
+    record.commands.every(
+      (command, index) =>
+        command.command === entries[index]?.cmd && normalizePlanDir(command.dir ?? '') === entries[index]?.dir,
+    )
   )
 }
 

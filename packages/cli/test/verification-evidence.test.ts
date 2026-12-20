@@ -187,6 +187,21 @@ describe('plan matching for mixed directories', () => {
     assert.equal(evidencePlanMatches(truncated, plan), false)
   })
 
+  test('a mixed record must name the planned commands, not just the planned directories', () => {
+    // Regression: the per-command branch compared directories only, after trusting the
+    // digest, so a record that named other commands still authorized the plan.
+    const forged = record({
+      cwd: 'ci',
+      planDigest: planDigestForEntries(plan),
+      commands: [
+        { command: 'node --version', exitCode: 0, exitObserved: true, dir: 'ci' },
+        { command: 'node --version', exitCode: 0, exitObserved: true, dir: 'packages/api' },
+      ],
+    })
+    assert.equal(evidencePlanMatches(forged, plan), false)
+    assert.equal(evidenceMatchesPlan(forged, plan, COMMIT), false)
+  })
+
   test('a per-command record with one wrong directory is rejected even at a shared cwd', () => {
     const plan = [
       { cmd: 'npm test', dir: 'web' },

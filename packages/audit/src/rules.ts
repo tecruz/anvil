@@ -1028,7 +1028,7 @@ export interface WorkflowRunLine {
  * commands. A compound line keeps its other segments (`echo done && npm test` still runs
  * the test), so this filters per `&&`/`||`/`;`/`|` segment rather than per line.
  */
-function stripDisplayOnly(command: string): string | null {
+function stripDisplayOnly(command: string, depth = 0): string | null {
   const kept: string[] = []
   let quote = ''
   let start = 0
@@ -1042,11 +1042,99 @@ function stripDisplayOnly(command: string): string | null {
       quote = c
     } else if (c === undefined || c === '&' || c === '|' || c === ';' || c === '\n') {
       const segment = command.slice(start, i).trim()
-      if (segment && !/^(?:echo|printf|write-host|write-output)\b/i.test(segment)) kept.push(segment)
+      if (segment !== '') {
+        const executable = executableSegment(segment, depth)
+        if (executable === null) return null
+        if (executable !== '') kept.push(executable)
+      }
       start = i + 1
     }
   }
   return quote ? null : kept.join('\n')
+}
+
+/** Split one shell segment into words, dropping quotes; null when a quote never closes. */
+function shellWords(segment: string): string[] | null {
+  const words: string[] = []
+  let word = ''
+  let started = false
+  let quote = ''
+  for (let i = 0; i < segment.length; i++) {
+    const c = segment[i] as string
+    if (c === '\\' && quote !== "'") {
+      const next = segment[++i]
+      if (next === undefined) return null
+      word += next
+      started = true
+    } else if (quote !== '') {
+      if (c === quote) quote = ''
+      else word += c
+    } else if (c === '"' || c === "'") {
+      quote = c
+      started = true
+    } else if (/\s/.test(c)) {
+      if (started) words.push(word)
+      word = ''
+      started = false
+    } else {
+      word += c
+      started = true
+    }
+  }
+  if (quote !== '') return null
+  if (started) words.push(word)
+  return words
+}
+
+/**
+ * What one segment actually executes, or '' when it only displays text.
+ *
+ * This is a shallow reading of the common shapes, not a shell: wrappers that only set up
+ * the real command (`env`, `VAR=value`), display commands, inline code (`node -e "..."`,
+ * `python -c "..."`) and a nested shell program (`bash -c "..."`, parsed recursively) are
+ * handled. Anything else is kept verbatim, so a false positive needs the token to be an
+ * ordinary argument of a command this does not know.
+ */
+function executableSegment(segment: string, depth: number): string | null {
+  const words = shellWords(segment)
+  if (words === null) return null
+  let index = 0
+  for (;;) {
+    const word = words[index] ?? ''
+    if (word.toLowerCase() === 'env') {
+      index++
+      while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index] ?? '')) index++
+      continue
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+      index++
+      continue
+    }
+    break
+  }
+  const head = (words[index] ?? '').toLowerCase()
+  if (head === '') return ''
+  if (head === 'echo' || head === 'printf' || head === 'write-host' || head === 'write-output') return ''
+  const rest = words.slice(index + 1)
+  // Inline code is a program in a string: whatever it names is not a workflow command.
+  if (
+    head === 'node' &&
+    rest.some((word) => word === '-e' || word === '--eval' || word === '-p' || word === '--print')
+  ) {
+    return ''
+  }
+  if (/^python(\d(\.\d+)?)?$/.test(head) && rest[0] === '-c') return ''
+  if ((head === 'ruby' || head === 'perl') && rest[0] === '-e') return ''
+  // A nested shell program is executable: `bash -c "npm test"` runs the test.
+  if (
+    ['sh', 'bash', 'zsh', 'dash', 'ksh', 'pwsh', 'powershell'].includes(head) &&
+    (rest[0] === '-c' || rest[0] === '-command') &&
+    rest[1] !== undefined &&
+    depth < 2
+  ) {
+    return stripDisplayOnly(rest[1], depth + 1)
+  }
+  return segment
 }
 
 // Inline YAML quotes surround the entire shell program. Block scalar lines are

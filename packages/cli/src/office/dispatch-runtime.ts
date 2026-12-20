@@ -13,7 +13,7 @@
  */
 
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { resolveCommand, runProcess } from '@anvil/core'
 import { verifyClaimWorktreeMembership } from '@anvil/worktrees'
@@ -104,6 +104,28 @@ export function dispatchPrompt(options: {
     'Do not push, open a pull request or release the worktree; a human runs anvil ship.',
     '',
   ].join('\n')
+}
+
+/**
+ * Make sure `path` is a real directory, creating only the last component.
+ *
+ * Returns false for a symlink (even to a directory), a non-directory, or any unreadable
+ * state. `mkdirSync` without `recursive` never creates through a missing parent, so each
+ * caller must have checked its own parent first.
+ */
+function ensureRealDirectory(path: string): boolean {
+  try {
+    const info = lstatSync(path)
+    return info.isDirectory() && !info.isSymbolicLink()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+    try {
+      mkdirSync(path, { mode: 0o700 })
+      return true
+    } catch {
+      return false
+    }
+  }
 }
 
 /**
@@ -262,7 +284,15 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
           : {
               prepare: () => {
                 try {
-                  mkdirSync(dirname(artifactPath), { recursive: true, mode: 0o700 })
+                  // Each parent must be a real directory: a recursive mkdir would follow a
+                  // symlink out of the worktree, and the exclusive file create alone does
+                  // not contain where the file lands.
+                  if (!ensureRealDirectory(join(worktree, '.anvil'))) {
+                    return { ok: false as const, detail: 'prompt-artifact-failed' }
+                  }
+                  if (!ensureRealDirectory(dirname(artifactPath))) {
+                    return { ok: false as const, detail: 'prompt-artifact-failed' }
+                  }
                   writeFileSync(
                     artifactPath,
                     dispatchPrompt({ orderId: input.orderId, instruction, selection: input.selection }),

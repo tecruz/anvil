@@ -1051,8 +1051,16 @@ export function findUnresolvedDispatchForClaim(store: DispatchStore, target: Dis
   let entries: string[]
   try {
     entries = readdirSync(store.locks)
-  } catch {
-    return null
+  } catch (error) {
+    // A missing lock directory means no block was ever written here. Any other failure
+    // (permissions, a damaged store) cannot prove that, and treating it as an empty
+    // inventory would let a release or a renamed-slot launch pass a held claim.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    return {
+      kind: 'unreadable',
+      claimIdentity: '',
+      reason: `the dispatch lock directory cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    }
   }
   for (const entry of entries.sort()) {
     if (!entry.endsWith('.block')) continue

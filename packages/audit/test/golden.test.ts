@@ -773,6 +773,8 @@ describe('CI_PARITY', () => {
         '      - run: "echo npm test"',
         `      - run: 'printf "ready; npm test"'`,
         '      - run: echo "ready && npm test"',
+        '      - run: node -e "console.log(\'npm test\')"',
+        '      - run: env echo npm test',
         '      - run: |',
         `          printf 'ready | npm test'`,
         '',
@@ -785,6 +787,25 @@ describe('CI_PARITY', () => {
     )
     assert.equal(f.status, 'warn', f.detail)
     assert.match(f.detail, /test/)
+  })
+
+  test('a nested shell program is executable', () => {
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'nested-shell', scripts: { test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: bash -c "npm test"', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'pass', f.detail)
   })
 
   test('a multiline run block is executable text', () => {

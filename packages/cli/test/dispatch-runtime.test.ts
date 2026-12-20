@@ -9,7 +9,19 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
@@ -276,6 +288,34 @@ describe('the dispatch runtime', () => {
       assert.equal(existsSync(join(wt, '.anvil', 'dispatch', `${orderId}-prompt.md`)), false)
     } finally {
       await runtime.close()
+    }
+  })
+
+  test('a symlinked artifact directory is refused, never followed out of the worktree', async () => {
+    // The worktree's `.anvil/dispatch` links outside. A recursive mkdir would write the
+    // prompt through it even though the file create itself is exclusive.
+    const outside = temp('anvil-artifact-outside-')
+    const directory = join(worktree, '.anvil', 'dispatch')
+    rmSync(join(worktree, '.anvil'), { recursive: true, force: true })
+    mkdirSync(join(worktree, '.anvil'), { recursive: true })
+    symlinkSync(outside, directory, process.platform === 'win32' ? 'junction' : 'dir')
+    const selection = freshSelection()
+    const orderId = approved(selection)
+    const runtime = await createDispatchRuntime(
+      runtimeOptions({ run: async () => assert.fail('a linked artifact directory spawned a child') }),
+    )
+    try {
+      const result = await runtime.launch({ orderId, selection, signal })
+      assert.equal(result.detail, 'prompt-artifact-failed')
+      assert.equal(stateOf(orderId), 'REFUSED')
+      assert.equal(receiptOf(orderId), 'absent')
+      assert.deepEqual(readdirSync(outside), [], 'nothing may be written outside the worktree')
+    } finally {
+      await runtime.close()
+      // Remove the link itself, never through it: a Windows junction is a directory
+      // to rmSync, and a POSIX directory symlink is unlinked.
+      if (process.platform === 'win32') rmdirSync(directory)
+      else unlinkSync(directory)
     }
   })
 
