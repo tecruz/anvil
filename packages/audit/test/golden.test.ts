@@ -795,6 +795,40 @@ describe('CI_PARITY', () => {
     assert.match(f.detail, /test/)
   })
 
+  test('a workflow built only from uses steps is unknown, not a gap', () => {
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'uses-only', scripts: { test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - uses: actions/checkout@v6', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'na', f.detail)
+  })
+
+  test('a folded scalar is uncertain, not a guess', () => {
+    // A folded block joins physical lines, so a later line can be an echo argument.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: >', '          echo npm test', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'na', f.detail)
+  })
+
   test('a nested shell program is executable', () => {
     const dir = materialize('node-npm')
     writeFileSync(
