@@ -1382,7 +1382,11 @@ const CI_PARITY: Rule = {
     // `grep npm test README.md` must not satisfy the test check. Expanded npm scripts are
     // appended as their own lines and are checked the same way.
     const runsToken = (text: string, token: string): boolean =>
-      text.split('\n').some((line) => line.trim().startsWith(token))
+      text.split('\n').some((line) => {
+        const command = line.trim()
+        // `./gradlew assembleDebug` runs the same task as `gradlew assemble...`.
+        return command.startsWith(token) || command.startsWith(`./${token}`)
+      })
 
     for (const check of CHECKS) {
       const entries = ctx.profile.commands[check.kind] ?? []

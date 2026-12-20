@@ -174,6 +174,9 @@ describe('release versus an Office dispatch', () => {
     const repo = join(base, 'app')
     const env = { ...process.env, ANVIL_ORDER_HOME: join(base, 'orders'), ANVIL_CONFIG_HOME: join(base, 'config') }
     execFileSync('git', ['init', '--quiet', '--initial-branch=main', repo], { env })
+    // A fresh environment may have no global identity (Linux CI), so set it here.
+    execFileSync('git', ['-C', repo, 'config', 'user.email', 'test@example.invalid'], { env })
+    execFileSync('git', ['-C', repo, 'config', 'user.name', 'Anvil review'], { env })
     execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', 'init'], { cwd: repo, env })
     mkdirSync(join(base, 'orders'), { recursive: true })
     // The store's v1 directory is a plain file: it cannot be inspected.
