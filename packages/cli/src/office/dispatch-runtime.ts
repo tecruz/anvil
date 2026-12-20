@@ -14,6 +14,7 @@
 
 import { randomBytes } from 'node:crypto'
 import {
+  chmodSync,
   closeSync,
   constants,
   fchmodSync,
@@ -170,7 +171,8 @@ function ensureRealDirectory(path: string): boolean {
  * A pathname check proves what a directory was, not what a later write or spawn will
  * use: another process can rename it in between. The descriptor keeps naming the verified
  * instance, and the launch hands it to the sandbox so the bind comes from it. Null when
- * the host has no directory descriptors (Windows) or the instance cannot be pinned.
+ * the instance cannot be pinned. Directory handles are supported on Windows too; it is
+ * only the `/proc/self/fd` path used to inspect them that is Linux-specific.
  */
 function pinWorktree(path: string, identity: DispatchSelection['rootIdentity']): number | null {
   let fd: number | undefined
@@ -262,6 +264,29 @@ function descriptorWithin(rootFd: number, parentFd: number): boolean {
   return parent === root || pathWithin(root, parent)
 }
 
+/**
+ * Is the opened file still the one named beneath the pinned parent?
+ *
+ * Checking only the parent is not enough: the file itself can be renamed outside the root
+ * while its parent stays in place, and the descriptor keeps naming the moved inode. The
+ * file must be beneath the root, and its name must still identify the opened instance
+ * (same device and inode, and not a symlink), so a replaced name is neither written
+ * through nor unlinked by cleanup.
+ */
+function fileStillAt(rootFd: number, parentFd: number, name: string, fileFd: number): boolean {
+  if (!descriptorWithin(rootFd, parentFd)) return false
+  if (!descriptorWithin(rootFd, fileFd)) return false
+  const root = descriptorRoot()
+  if (root === null) return false
+  try {
+    const opened = fstatSync(fileFd, { bigint: true })
+    const named = lstatSync(join(root, String(parentFd), name), { bigint: true })
+    return !named.isSymbolicLink() && named.dev === opened.dev && named.ino === opened.ino
+  } catch {
+    return false
+  }
+}
+
 /** Remove one directory through its descriptor, only when this call created it. */
 function removeCreatedDirectory(fd: number, created: boolean): void {
   if (!created) return
@@ -280,11 +305,16 @@ function removeCreatedDirectory(fd: number, created: boolean): void {
  * Node has no `openat`, but on Linux `/proc/self/fd/<fd>` names the open directory itself:
  * resolving a child through it cannot be redirected by renaming the path outside.
  * A descriptor pins a directory *instance*, not its location, so containment is checked
- * against the pinned root after every step that can create something and again after the
- * content write. A directory this call created outside the root is removed; a file that
- * left the root before the final check is unlinked and the write fails. No successful
- * write is reported unless the containing directory was still beneath the root after the
- * bytes were written.
+ * against the pinned root after every step that can create something, again immediately
+ * before the content write, and again after it. Both checks cover the parent directory and
+ * the opened file: the file can be renamed outside the root while its parent stays in
+ * place, so its live descriptor path and its name's device/inode identity are verified
+ * too. A directory this call created outside the root is removed; no content is written
+ * through a parent already known to be outside, and a file that left the root during the
+ * write is unlinked and the write fails. No successful write is reported unless both the
+ * containing directory and the opened file were still beneath the root after the bytes
+ * were written. Cleanup unlinks only the opened instance, never a name that now identifies
+ * another file.
  *
  * On success the returned descriptor is the open file, positioned at the end of the
  * written content. The caller owns it and keeps it open through consumption.
@@ -302,11 +332,24 @@ export function writeContainedFile(
   let fileFd: number | undefined
   let parentFd: number | undefined
   const removeFile = (): void => {
-    if (parentFd === undefined) return
+    if (parentFd === undefined || fileFd === undefined) return
+    const path = join(root, String(parentFd), name)
     try {
-      unlinkSync(join(root, String(parentFd), name))
+      // Unlink only the instance this call opened. The name may have been replaced with
+      // an unrelated file after the parent moved, and cleanup must not delete that one.
+      const opened = fstatSync(fileFd, { bigint: true })
+      const named = lstatSync(path, { bigint: true })
+      if (opened.dev !== named.dev || opened.ino !== named.ino) return
+      unlinkSync(path)
     } catch {
       // The path already changed again; the descriptor is still not consumed.
+    }
+  }
+  const discardFile = (): void => {
+    removeFile()
+    if (fileFd !== undefined) {
+      closeSync(fileFd)
+      fileFd = undefined
     }
   }
   try {
@@ -331,19 +374,24 @@ export function writeContainedFile(
       0o600,
     )
     if (!descriptorWithin(rootFd, parentFd)) {
-      removeFile()
-      closeSync(fileFd)
-      fileFd = undefined
+      discardFile()
       return { status: 'failed' }
     }
     options.onFileCreated?.(fileFd, parentFd)
+    // Check again immediately before the content write, after any test seam or other
+    // caller code: neither a parent that moved outside the root nor the file itself
+    // renamed out from under it may receive the approved bytes. Unlinking afterwards
+    // cannot retract a write that already happened.
+    if (!fileStillAt(rootFd, parentFd, name, fileFd)) {
+      discardFile()
+      return { status: 'failed' }
+    }
     writeSync(fileFd, content)
-    if (!descriptorWithin(rootFd, parentFd)) {
-      // The parent moved between the create and the write. Remove the file through the
-      // same descriptor path and report no write, never leave the content outside.
-      removeFile()
-      closeSync(fileFd)
-      fileFd = undefined
+    if (!fileStillAt(rootFd, parentFd, name, fileFd)) {
+      // The parent or the file moved during the write. Remove the file through the same
+      // descriptor path (only while the name still identifies it) and report no write;
+      // the launch never treats this as success.
+      discardFile()
       return { status: 'failed' }
     }
     const written = fileFd
@@ -367,6 +415,26 @@ export function writeContainedFile(
 interface PrivatePrompt {
   fd: number
   path: string
+}
+
+/**
+ * Remove a private prompt path, clearing its read-only mode first.
+ *
+ * The descriptor must already be closed. On Windows a read-only file cannot be unlinked,
+ * and the mode was set to 0o400, so it is reset before the unlink there (on POSIX the
+ * chmod is harmless). The bridge directory is removed when the runtime closes anyway.
+ */
+function removePrivatePrompt(path: string): void {
+  try {
+    chmodSync(path, 0o600)
+  } catch {
+    // Already absent.
+  }
+  try {
+    unlinkSync(path)
+  } catch {
+    // Already absent.
+  }
 }
 
 /**
@@ -402,11 +470,7 @@ function writePrivatePrompt(bridgeDir: string, orderId: string, content: string)
         // Already closed.
       }
     }
-    try {
-      unlinkSync(path)
-    } catch {
-      // The file may never have been created.
-    }
+    removePrivatePrompt(path)
     return null
   }
 }
@@ -596,29 +660,56 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
             : {
                 prepare: (order) => {
                   const content = dispatchPrompt({ order })
-                  if (pinnedFd !== undefined && descriptorRoot() !== null) {
+                  const failed = (detail: 'prompt-artifact-exists' | 'prompt-artifact-failed') => ({
+                    ok: false as const,
+                    detail,
+                  })
+                  // The private copy is the prompt the sandbox consumes; the worktree
+                  // artifact is inspection only. It is created whenever the launch has a
+                  // pinned worktree descriptor to pass it after, on every host -- not only
+                  // where /proc makes the worktree write containable. Otherwise the argv
+                  // would advertise a prompt descriptor that was never passed.
+                  if (pinnedFd !== undefined) {
                     const copy = writePrivatePrompt(bridgeDir, input.orderId, content)
-                    if (copy === null) return { ok: false as const, detail: 'prompt-artifact-failed' }
-                    const written = writeContainedFile(
-                      pinnedFd,
-                      ['.anvil', 'dispatch', `${input.orderId}-prompt.md`],
-                      content,
-                    )
-                    if (written.status !== 'written') {
+                    if (copy === null) return failed('prompt-artifact-failed')
+                    const failCopy = (detail: 'prompt-artifact-exists' | 'prompt-artifact-failed') => {
                       closeSync(copy.fd)
-                      try {
-                        unlinkSync(copy.path)
-                      } catch {
-                        // The private file is already gone.
+                      removePrivatePrompt(copy.path)
+                      return { ok: false as const, detail }
+                    }
+                    if (descriptorRoot() !== null) {
+                      const written = writeContainedFile(
+                        pinnedFd,
+                        ['.anvil', 'dispatch', `${input.orderId}-prompt.md`],
+                        content,
+                      )
+                      if (written.status !== 'written') {
+                        return failCopy(
+                          written.status === 'exists' ? 'prompt-artifact-exists' : 'prompt-artifact-failed',
+                        )
                       }
-                      return {
-                        ok: false as const,
-                        detail: written.status === 'exists' ? 'prompt-artifact-exists' : 'prompt-artifact-failed',
+                      // The worktree artifact stays for inspection; its descriptor is not
+                      // what the sandbox sees.
+                      closeSync(written.fd)
+                    } else {
+                      // No descriptor path on this host: the inspection artifact is written
+                      // by name. The private copy above is still the consumed prompt.
+                      try {
+                        if (!ensureRealDirectory(join(worktree, '.anvil'))) {
+                          return failCopy('prompt-artifact-failed')
+                        }
+                        if (!ensureRealDirectory(dirname(artifactPath))) {
+                          return failCopy('prompt-artifact-failed')
+                        }
+                        writeFileSync(artifactPath, content, { flag: 'wx', mode: 0o600 })
+                      } catch (error) {
+                        return failCopy(
+                          (error as NodeJS.ErrnoException).code === 'EEXIST'
+                            ? 'prompt-artifact-exists'
+                            : 'prompt-artifact-failed',
+                        )
                       }
                     }
-                    // The worktree artifact stays for inspection; its descriptor is not
-                    // what the sandbox sees.
-                    closeSync(written.fd)
                     privatePrompt = copy
                     promptFd = copy.fd
                     return { ok: true as const, passFds: [copy.fd] }
@@ -628,21 +719,19 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
                     // symlink out of the worktree, and the exclusive file create alone does
                     // not contain where the file lands.
                     if (!ensureRealDirectory(join(worktree, '.anvil'))) {
-                      return { ok: false as const, detail: 'prompt-artifact-failed' }
+                      return failed('prompt-artifact-failed')
                     }
                     if (!ensureRealDirectory(dirname(artifactPath))) {
-                      return { ok: false as const, detail: 'prompt-artifact-failed' }
+                      return failed('prompt-artifact-failed')
                     }
                     writeFileSync(artifactPath, content, { flag: 'wx', mode: 0o600 })
                     return { ok: true as const }
                   } catch (error) {
-                    return {
-                      ok: false as const,
-                      detail:
-                        (error as NodeJS.ErrnoException).code === 'EEXIST'
-                          ? 'prompt-artifact-exists'
-                          : 'prompt-artifact-failed',
-                    }
+                    return failed(
+                      (error as NodeJS.ErrnoException).code === 'EEXIST'
+                        ? 'prompt-artifact-exists'
+                        : 'prompt-artifact-failed',
+                    )
                   }
                 },
               }),
@@ -655,13 +744,7 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
         return { outcome: result.outcome, detail: result.detail }
       } finally {
         if (promptFd !== undefined) closeSync(promptFd)
-        if (privatePrompt !== undefined) {
-          try {
-            unlinkSync(privatePrompt.path)
-          } catch {
-            // The bridge directory is removed when the runtime closes anyway.
-          }
-        }
+        if (privatePrompt !== undefined) removePrivatePrompt(privatePrompt.path)
         if (worktreeFd !== undefined) closeSync(worktreeFd)
       }
     },

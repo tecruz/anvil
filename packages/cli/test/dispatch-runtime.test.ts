@@ -14,6 +14,7 @@ import {
   constants,
   existsSync,
   fstatSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -420,23 +421,84 @@ describe('the dispatch runtime', () => {
     }
   })
 
-  test('moving the parent after the file is created removes the written content', {
+  test('moving the parent after the file is created prevents the content write', {
     skip: process.platform !== 'linux',
   }, () => {
-    // The final check and the content write used to be separate operations: a move in
-    // between left the approved bytes in a file outside the verified worktree.
+    // The check and the content write used to be separate operations: a move in between
+    // published the approved bytes in a file outside the verified worktree. A hard link
+    // keeps the created inode reachable after cleanup, so the assertion proves the bytes
+    // were never written -- not merely that the original name was unlinked.
     const root = temp('anvil-artifact-write-window-')
     const parent = join(root, '.anvil', 'dispatch')
     mkdirSync(parent, { recursive: true })
     const outside = temp('anvil-artifact-write-window-outside-')
     const moved = join(outside, 'dispatch')
+    const probe = join(outside, 'probe.md')
     const rootFd = openSync(root, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0))
     try {
       const result = writeContainedFile(rootFd, ['.anvil', 'dispatch', 'prompt.md'], 'approved\n', {
-        onFileCreated: () => renameSync(parent, moved),
+        onFileCreated: () => {
+          renameSync(parent, moved)
+          linkSync(join(moved, 'prompt.md'), probe)
+        },
       })
       assert.deepEqual(result, { status: 'failed' })
-      assert.equal(existsSync(join(moved, 'prompt.md')), false, 'the content is removed, not left outside')
+      assert.equal(existsSync(join(moved, 'prompt.md')), false)
+      assert.equal(readFileSync(probe, 'utf8'), '', 'approved content is never written through the moved parent')
+    } finally {
+      closeSync(rootFd)
+    }
+  })
+
+  test('moving only the opened file outside the pinned root prevents the content write', {
+    skip: process.platform !== 'linux',
+  }, () => {
+    // The parent stays exactly where it was verified, so a parent-only containment check
+    // passes. The opened file itself is renamed outside the root; its descriptor keeps
+    // naming the moved inode. Both the file's live path and its name identity must be
+    // checked before the approved bytes are written.
+    const root = temp('anvil-artifact-file-move-')
+    const parent = join(root, '.anvil', 'dispatch')
+    mkdirSync(parent, { recursive: true })
+    const outside = temp('anvil-artifact-file-move-outside-')
+    const moved = join(outside, 'prompt.md')
+    const rootFd = openSync(root, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0))
+    try {
+      const result = writeContainedFile(rootFd, ['.anvil', 'dispatch', 'prompt.md'], 'approved\n', {
+        onFileCreated: () => {
+          renameSync(join(parent, 'prompt.md'), moved)
+        },
+      })
+      assert.deepEqual(result, { status: 'failed' })
+      assert.equal(readFileSync(moved, 'utf8'), '', 'approved content is never written to the relocated file')
+    } finally {
+      closeSync(rootFd)
+    }
+  })
+
+  test('cleanup never unlinks a different file that replaced the opened name', {
+    skip: process.platform !== 'linux',
+  }, () => {
+    // The parent moved, then the opened file was renamed and an unrelated file took its
+    // name. Cleanup by filename would delete the unrelated file; it must prove identity
+    // through the descriptor first.
+    const root = temp('anvil-artifact-cleanup-identity-')
+    const parent = join(root, '.anvil', 'dispatch')
+    mkdirSync(parent, { recursive: true })
+    const outside = temp('anvil-artifact-cleanup-identity-outside-')
+    const moved = join(outside, 'dispatch')
+    const rootFd = openSync(root, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0))
+    try {
+      const result = writeContainedFile(rootFd, ['.anvil', 'dispatch', 'prompt.md'], 'approved\n', {
+        onFileCreated: () => {
+          renameSync(parent, moved)
+          renameSync(join(moved, 'prompt.md'), join(moved, 'opened.md'))
+          writeFileSync(join(moved, 'prompt.md'), 'an unrelated file\n')
+        },
+      })
+      assert.deepEqual(result, { status: 'failed' })
+      assert.equal(readFileSync(join(moved, 'prompt.md'), 'utf8'), 'an unrelated file\n')
+      assert.equal(readFileSync(join(moved, 'opened.md'), 'utf8'), '', 'the opened file never received content')
     } finally {
       closeSync(rootFd)
     }
@@ -493,9 +555,11 @@ describe('the dispatch runtime', () => {
     const selection = freshSelection()
     const { orderId, instructionDigest } = approved(selection)
     const proxy = fakeProxy()
+    const bridgeDir = temp('anvil-runtime-bridge-')
     let captured: DispatchLaunchRequest | undefined
     const runtime = await createDispatchRuntime(
       runtimeOptions({
+        bridgeDir,
         startProxy: async () => proxy,
         run: async (request) => {
           captured = request
@@ -547,6 +611,13 @@ describe('the dispatch runtime', () => {
 
       assert.equal(stateOf(orderId), 'COMPLETED')
       assert.equal(receiptOf(orderId), 'COMPLETED:exit-code:0')
+      // The private prompt is read-only while it exists; its cleanup clears that mode
+      // before unlinking, which Windows requires.
+      assert.deepEqual(
+        readdirSync(bridgeDir).filter((name) => name.includes('-prompt-')),
+        [],
+        'the private prompt is removed after the launch',
+      )
     } finally {
       await runtime.close()
     }

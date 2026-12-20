@@ -1378,7 +1378,10 @@ function npmPositional(words: readonly string[], from: number): number | null {
       index += word.length > 2 ? 1 : 2
       continue
     }
-    if (NPM_BOOLEAN_OPTIONS.has(short)) {
+    // Only the exact short flag is known to take no value. `-git` is not `-g`: npm parses
+    // `-git test report` as `git: test`, leaving `report` as the script, so treating the
+    // prefix as a boolean flag would make the next word look like a script npm never runs.
+    if (NPM_BOOLEAN_OPTIONS.has(word)) {
       index += 1
       continue
     }

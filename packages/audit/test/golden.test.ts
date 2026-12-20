@@ -1128,6 +1128,31 @@ describe('CI_PARITY', () => {
     assert.match(f.detail, /test/)
   })
 
+  test('an unsupported compound short option is not a boolean flag', () => {
+    // npm parses `-git test report` as `git: test`, leaving `report` positional and the
+    // invoked script. Matching the `-g` prefix as a boolean flag made `test` look like
+    // the invoked script and produced a false pass. The same holds for `-globalconfig`.
+    for (const option of ['-git', '-globalconfig']) {
+      const dir = materialize('node-npm')
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ name: 'compound-short-option', scripts: { test: 'vitest run', report: 'node report.js' } }),
+        'utf8',
+      )
+      writeFileSync(
+        join(dir, '.github', 'workflows', 'ci.yml'),
+        ['name: CI', 'jobs:', '  check:', '    steps:', `      - run: npm run ${option} test report`, ''].join('\n'),
+        'utf8',
+      )
+      const f = findFinding(
+        audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+        'CI_PARITY',
+      )
+      assert.equal(f.status, 'warn', `${option}: ${f.detail}`)
+      assert.match(f.detail, /test/, option)
+    }
+  })
+
   test('an npm option value is not the invoked script', () => {
     // `npm run --workspace test report` runs report; `test` is the workspace selector.
     // Reading it as the script expanded vitest and produced a confident false pass.
