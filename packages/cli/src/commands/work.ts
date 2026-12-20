@@ -291,8 +291,11 @@ const DISPATCH_RELEASE_LOCK_MS = 5_000
 
 function dispatchHoldError(key: string, worktreePath: string, hold: DispatchHold): AnvilError {
   if (hold.kind === 'unreadable') {
+    // An unreadable inventory has no block to name; an unreadable block does.
     const where = hold.claimIdentity === '' ? 'the dispatch lock directory' : `${hold.claimIdentity}.block`
-    return new AnvilError(ErrorCode.PreflightFailed, `Refusing to release ${key}: a dispatch record cannot be read`, {
+    const what =
+      hold.claimIdentity === '' ? 'the dispatch lock directory cannot be read' : 'a dispatch block cannot be read'
+    return new AnvilError(ErrorCode.PreflightFailed, `Refusing to release ${key}: ${what}`, {
       hint: `Inspect ${where} before retrying (${hold.reason}); removing the worktree under it could pull the tree from a running dispatch.`,
     })
   }
