@@ -6,7 +6,7 @@
  * would be lost if it were released now.
  */
 
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { AnvilError, ErrorCode, loadConfig, parseCliArgs, renderTable } from '@anvil/core'
 import { currentBranch, mainWorktreeRoot, withDirectoryLock } from '@anvil/git'
@@ -289,6 +289,20 @@ export const releaseCommand: Command = {
 /** How long a release waits for a dispatch operation before refusing. */
 const DISPATCH_RELEASE_LOCK_MS = 5_000
 
+/**
+ * Whether the order store exists, as a three-valued answer.
+ *
+ * `existsSync` is false for both "missing" and "unreadable", which would let a release
+ * skip dispatch coordination on a store it merely failed to stat.
+ */
+function orderStorePresence(): 'present' | 'absent' | 'unknown' {
+  try {
+    return statSync(orderStoreDir()).isDirectory() ? 'present' : 'unknown'
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unknown'
+  }
+}
+
 function dispatchHoldError(key: string, worktreePath: string, hold: DispatchHold): AnvilError {
   if (hold.kind === 'unreadable') {
     // An unreadable inventory has no block to name; an unreadable block does.
@@ -326,7 +340,19 @@ async function releaseWithDispatchGuard(options: {
 }): Promise<ReleaseResult> {
   const release = () => releaseClaim(options)
   // No order store means no dispatch has ever run on this machine: nothing to coordinate.
-  if (!existsSync(orderStoreDir())) return release()
+  // Only a confirmed absence may skip the guard; a failed stat (permissions, a damaged
+  // path) must refuse, because it cannot prove that no dispatch holds the claim.
+  const presence = orderStorePresence()
+  if (presence === 'absent') return release()
+  if (presence === 'unknown') {
+    throw new AnvilError(
+      ErrorCode.PreflightFailed,
+      `Refusing to release ${options.key}: the dispatch order store cannot be inspected`,
+      {
+        hint: 'Check ANVIL_ORDER_HOME and its permissions, then retry. A release never skips dispatch coordination on an unreadable store.',
+      },
+    )
+  }
   const store = prepareDispatchStore(options.repoRoot)
   const claim = readClaims(options.repoRoot).claims.find((entry) => entry.key === options.key)
   // A missing claim is releaseClaim's own error to report.

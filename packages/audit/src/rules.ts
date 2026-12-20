@@ -1090,29 +1090,37 @@ function shellWords(segment: string): string[] | null {
  * What one segment actually executes, or '' when it only displays text.
  *
  * This is a shallow reading of the common shapes, not a shell: wrappers that only set up
- * the real command (`env`, `VAR=value`), display commands, inline code (`node -e "..."`,
- * `python -c "..."`) and a nested shell program (`bash -c "..."`, parsed recursively) are
- * handled. Anything else is kept verbatim, so a false positive needs the token to be an
- * ordinary argument of a command this does not know.
+ * the real command (`env`, `npx`, `VAR=value`), display commands, inline code
+ * (`node -e "..."`, `python -c "..."`) and a nested shell program (`bash -lc "..."`,
+ * parsed recursively) are handled. The result is the command as words, so a token is
+ * matched at the start of what runs rather than anywhere in an argument list.
  */
 function executableSegment(segment: string, depth: number): string | null {
   const words = shellWords(segment)
   if (words === null) return null
   let index = 0
   for (;;) {
-    const word = words[index] ?? ''
-    if (word.toLowerCase() === 'env') {
+    const word = (words[index] ?? '').toLowerCase()
+    if (word === 'env') {
       index++
-      while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index] ?? '')) index++
+      // Options first (`-i`, `-u NAME`), then `VAR=value` assignments.
+      while ((words[index] ?? '').startsWith('-')) {
+        index += words[index] === '-u' || words[index] === '--unset' ? 2 : 1
+      }
       continue
     }
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+    if (word === 'command' || word === 'exec' || word === 'nohup' || word === 'npx' || word === 'pnpx') {
+      index++
+      continue
+    }
+    if (/^[a-z_][a-z0-9_]*=/i.test(words[index] ?? '')) {
       index++
       continue
     }
     break
   }
-  const head = (words[index] ?? '').toLowerCase()
+  // `/bin/echo` is the same command as `echo`.
+  const head = (words[index] ?? '').toLowerCase().split(/[\\/]/).pop() ?? ''
   if (head === '') return ''
   if (head === 'echo' || head === 'printf' || head === 'write-host' || head === 'write-output') return ''
   const rest = words.slice(index + 1)
@@ -1125,16 +1133,20 @@ function executableSegment(segment: string, depth: number): string | null {
   }
   if (/^python(\d(\.\d+)?)?$/.test(head) && rest[0] === '-c') return ''
   if ((head === 'ruby' || head === 'perl') && rest[0] === '-e') return ''
-  // A nested shell program is executable: `bash -c "npm test"` runs the test.
-  if (
-    ['sh', 'bash', 'zsh', 'dash', 'ksh', 'pwsh', 'powershell'].includes(head) &&
-    (rest[0] === '-c' || rest[0] === '-command') &&
-    rest[1] !== undefined &&
-    depth < 2
-  ) {
-    return stripDisplayOnly(rest[1], depth + 1)
+  // A nested shell program is executable: `bash -lc "npm test"` runs the test. Combined
+  // flags count (`-lc`), and the command follows the flag that carries `c`.
+  if (depth < 2) {
+    const posix = ['sh', 'bash', 'zsh', 'dash', 'ksh'].includes(head)
+    const powershell = head === 'pwsh' || head === 'powershell'
+    if (posix || powershell) {
+      const at = rest.findIndex((word) =>
+        posix ? /^-[a-z]*c[a-z]*$/.test(word) : word === '-c' || word.toLowerCase() === '-command',
+      )
+      const nested = at < 0 ? undefined : rest[at + 1]
+      if (nested !== undefined) return stripDisplayOnly(stripYamlComment(nested), depth + 1)
+    }
   }
-  return segment
+  return words.slice(index).join(' ')
 }
 
 // Inline YAML quotes surround the entire shell program. Block scalar lines are
@@ -1342,7 +1354,11 @@ const CI_PARITY: Rule = {
         unsupported = true
       }).map((entry) => ({
         ...entry,
-        expanded: expandNpmScripts(entry.text.toLowerCase(), ctx.npmScripts),
+        // Only a command that invokes a package manager runs its scripts: `grep npm test
+        // package.json` names the script without running it.
+        expanded: /^(?:npm|npx|yarn|pnpm|bun)\b/.test(entry.text.toLowerCase())
+          ? expandNpmScripts(entry.text.toLowerCase(), ctx.npmScripts)
+          : entry.text.toLowerCase(),
       })),
     )
     if (executable.length === 0) {
@@ -1362,12 +1378,18 @@ const CI_PARITY: Rule = {
     const citations: string[] = []
     const unsatisfied: Array<{ label: string; evidence: string[] }> = []
 
+    // A token must start what a segment runs, not appear anywhere in its arguments:
+    // `grep npm test README.md` must not satisfy the test check. Expanded npm scripts are
+    // appended as their own lines and are checked the same way.
+    const runsToken = (text: string, token: string): boolean =>
+      text.split('\n').some((line) => line.trim().startsWith(token))
+
     for (const check of CHECKS) {
       const entries = ctx.profile.commands[check.kind] ?? []
       if (entries.length === 0) continue
-      const hit = check.tokens.find((t) => executable.some((entry) => entry.expanded.includes(t.toLowerCase())))
+      const hit = check.tokens.find((t) => executable.some((entry) => runsToken(entry.expanded, t.toLowerCase())))
       const source =
-        hit === undefined ? undefined : executable.find((entry) => entry.expanded.includes(hit.toLowerCase()))
+        hit === undefined ? undefined : executable.find((entry) => runsToken(entry.expanded, hit.toLowerCase()))
       if (hit !== undefined && source !== undefined) {
         satisfied.push(`${check.label} (${hit})`)
         const at = `${source.file}:${source.line}`

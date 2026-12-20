@@ -1070,9 +1070,12 @@ export function findUnresolvedDispatchForClaim(store: DispatchStore, target: Dis
     if (block.state === 'unknown') return { kind: 'unreadable', claimIdentity, reason: block.reason }
     if (block.state === 'absent') continue
     const read = readOrder(store, block.block.orderId)
-    // A record pruned after its 90 days cannot name a running child; a damaged one may,
-    // so it refuses every release rather than being skipped as if it held nothing.
-    if (read.state === 'absent') continue
+    // A block without its order can name a running child whose record was lost; nothing
+    // proves the hold ended, so it refuses like a damaged record instead of being skipped
+    // as if it held nothing.
+    if (read.state === 'absent') {
+      return { kind: 'unreadable', claimIdentity, reason: 'the order named by the block is missing' }
+    }
     if (read.state === 'unknown') return { kind: 'unreadable', claimIdentity, reason: read.reason }
     const order = read.order
     if (order.claimKey !== target.claimKey || order.branch !== target.branch) continue

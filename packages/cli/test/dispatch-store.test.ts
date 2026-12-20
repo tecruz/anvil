@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import {
+  createDispatchBlock,
   type DispatchClaimMatch,
   type DispatchStore,
   findUnresolvedDispatchForClaim,
@@ -41,6 +42,16 @@ test('a missing lock directory is an empty inventory', () => {
   const store = freshStore()
   rmSync(store.locks, { recursive: true, force: true })
   assert.equal(findUnresolvedDispatchForClaim(store, target), null)
+})
+
+test('a block without its order is a refusal, never an empty inventory', () => {
+  // The order record may have been lost or pruned while a child still runs: the block
+  // alone cannot prove the hold ended.
+  const store = freshStore()
+  assert.equal(createDispatchBlock({ store, claimIdentity: 'a'.repeat(64), orderId: '1'.repeat(32) }), 'created')
+  const hold = findUnresolvedDispatchForClaim(store, target)
+  assert.equal(hold?.kind, 'unreadable')
+  assert.match(hold?.kind === 'unreadable' ? hold.reason : '', /order named by the block is missing/)
 })
 
 test('an unreadable lock directory is a refusal, not an empty inventory', () => {

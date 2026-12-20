@@ -298,6 +298,44 @@ describe('the dispatch session', () => {
     }
   })
 
+  test('a launch that throws ends the approved order instead of leaving it approved', async () => {
+    const term = terminal()
+    let reachedLaunch: () => void = () => {}
+    const launched = new Promise<void>((resolve) => {
+      reachedLaunch = resolve
+    })
+    const session = createDispatchSession({
+      store,
+      sessionId: 's',
+      input: term.input,
+      output: term.output,
+      launch: async () => {
+        reachedLaunch()
+        throw new Error('Timed out waiting for the dispatch lock')
+      },
+    })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const { orderId } = await wiring.createPendingOrder({
+        selection,
+        instruction: INSTRUCTION,
+        instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+        sessionId: 's',
+      })
+      term.input.write(`${orderId}\n`)
+      await launched
+      await session.close()
+      const after = readOrder(store, orderId)
+      assert.equal(after.state === 'present' ? after.order.state : null, 'REFUSED')
+    } finally {
+      await session.close()
+    }
+  })
+
   test('closing the session aborts a launch that is still running', async () => {
     const term = terminal()
     let aborted = false

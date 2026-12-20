@@ -24,6 +24,8 @@ import {
   DISPATCH_LIMITS,
   type DispatchStore,
   dispatchClaimIdentity,
+  readOrder,
+  releaseDispatchBlock,
   transitionOrder,
   withDispatchLock,
 } from './dispatch-store.ts'
@@ -116,6 +118,7 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
     // approval cannot skip every later prompt or make close() reject.
     draining = draining.then(async () => {
       if (closed) return
+      let approvedSelection: DispatchSelection | undefined
       try {
         // The prompt names the worktree it is about and what approval permits, so the
         // operator is not asked to type an id for an unstated action.
@@ -168,6 +171,7 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
           options.output.write('\nDispatch not launched: the selection changed after it was approved.\n')
           return
         }
+        approvedSelection = selection
         const launched = await options.launch({
           orderId,
           selection,
@@ -180,6 +184,25 @@ export function createDispatchSession(options: DispatchSessionOptions): Dispatch
         options.output.write(`\nDispatch ${orderId}: ${launched.outcome} (${launched.detail}).\n`)
       } catch (error) {
         options.output.write(`\nDispatch approval failed: ${error instanceof Error ? error.message : String(error)}\n`)
+        // An approved order that never reached the launch would otherwise stay
+        // LAUNCH-APPROVED forever: nothing expires or prunes it. That state proves no
+        // child started (a spawn moves it to DISPATCHED-UNCERTAIN first), so resolve it
+        // and drop the block a failed attempt may have taken.
+        try {
+          const read = readOrder(options.store, orderId)
+          if (read.state === 'present' && read.order.state === 'LAUNCH-APPROVED') {
+            transitionOrder({ store: options.store, orderId, to: 'REFUSED', detail: 'launch-failed' })
+            if (approvedSelection !== undefined) {
+              releaseDispatchBlock({
+                store: options.store,
+                claimIdentity: dispatchClaimIdentity(approvedSelection),
+                orderId,
+              })
+            }
+          }
+        } catch {
+          // The order moved or the store is unreadable; nothing more can be proven here.
+        }
       }
     })
   }

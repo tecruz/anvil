@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -165,5 +165,26 @@ describe('release versus an Office dispatch', () => {
     assert.equal(existsSync(worktree), false, 'a resolved claim can be released')
     const read = readOrder(store, order.orderId)
     assert.equal(read.state === 'present' ? read.order.state : read.state, 'DISPATCHED-UNCERTAIN')
+  })
+
+  test('an order store that cannot be inspected refuses the release', () => {
+    // existsSync would be false for this path too, which is exactly why the guard
+    // distinguishes a confirmed absence from a failed probe.
+    const base = temp('anvil-release-unreadable-')
+    const repo = join(base, 'app')
+    const env = { ...process.env, ANVIL_ORDER_HOME: join(base, 'orders'), ANVIL_CONFIG_HOME: join(base, 'config') }
+    execFileSync('git', ['init', '--quiet', '--initial-branch=main', repo], { env })
+    execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', 'init'], { cwd: repo, env })
+    mkdirSync(join(base, 'orders'), { recursive: true })
+    // The store's v1 directory is a plain file: it cannot be inspected.
+    writeFileSync(join(base, 'orders', 'v1'), 'not a directory')
+    const result = spawnSync(process.execPath, [CLI, 'release', 'gh-42', '--json'], {
+      cwd: repo,
+      encoding: 'utf8',
+      env,
+      timeout: 60_000,
+    })
+    assert.notEqual(result.status, 0, result.stdout + result.stderr)
+    assert.match(result.stdout, /cannot be inspected/)
   })
 })

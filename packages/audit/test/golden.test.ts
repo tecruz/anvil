@@ -775,6 +775,12 @@ describe('CI_PARITY', () => {
         '      - run: echo "ready && npm test"',
         '      - run: node -e "console.log(\'npm test\')"',
         '      - run: env echo npm test',
+        '      - run: env -i echo npm test',
+        '      - run: /bin/echo npm test',
+        '      - run: bash -lc "echo npm test"',
+        '      - run: bash -c "node --version # npm test"',
+        // The token is an argument, not the command that runs.
+        '      - run: grep npm test package.json',
         '      - run: |',
         `          printf 'ready | npm test'`,
         '',
@@ -798,7 +804,15 @@ describe('CI_PARITY', () => {
     )
     writeFileSync(
       join(dir, '.github', 'workflows', 'ci.yml'),
-      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: bash -c "npm test"', ''].join('\n'),
+      [
+        'name: CI',
+        'jobs:',
+        '  check:',
+        '    steps:',
+        '      - run: bash -c "npm test"',
+        '      - run: bash -lc "npm test"',
+        '',
+      ].join('\n'),
       'utf8',
     )
     const f = findFinding(
