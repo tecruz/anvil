@@ -754,6 +754,108 @@ describe('CI_PARITY', () => {
     assert.match(f.detail, /test/)
   })
 
+  test('echoing a command is not running it', () => {
+    // `echo "npm test"` prints the text; only the other side of a compound line executes.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'echo-only', scripts: { test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      [
+        'name: CI',
+        'jobs:',
+        '  check:',
+        '    steps:',
+        '      - run: echo "npm test"',
+        '      - run: "echo npm test"',
+        `      - run: 'printf "ready; npm test"'`,
+        '      - run: echo "ready && npm test"',
+        '      - run: node -e "console.log(\'npm test\')"',
+        '      - run: env echo npm test',
+        '      - run: env -i echo npm test',
+        '      - run: /bin/echo npm test',
+        '      - run: bash -lc "echo npm test"',
+        '      - run: bash -c "node --version # npm test"',
+        // The token is an argument, not the command that runs.
+        '      - run: grep npm test package.json',
+        '      - run: |',
+        `          printf 'ready | npm test'`,
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+  })
+
+  test('a workflow built only from uses steps is unknown, not a gap', () => {
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'uses-only', scripts: { test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - uses: actions/checkout@v6', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'na', f.detail)
+  })
+
+  test('a folded scalar is uncertain, not a guess', () => {
+    // A folded block joins physical lines, so a later line can be an echo argument.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: >', '          echo npm test', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'na', f.detail)
+  })
+
+  test('a nested shell program is executable', () => {
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'nested-shell', scripts: { test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      [
+        'name: CI',
+        'jobs:',
+        '  check:',
+        '    steps:',
+        '      - run: bash -c "npm test"',
+        '      - run: bash -lc "npm test"',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'pass', f.detail)
+  })
+
   test('a multiline run block is executable text', () => {
     const dir = materialize('node-npm')
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'block', scripts: { test: 'vitest run' } }), 'utf8')
@@ -766,7 +868,7 @@ describe('CI_PARITY', () => {
         '    steps:',
         '      - run: |',
         '          npm ci',
-        '          npm test',
+        '          echo "ready && waiting" && npm test',
         '',
       ].join('\n'),
       'utf8',
@@ -776,6 +878,8 @@ describe('CI_PARITY', () => {
       'CI_PARITY',
     )
     assert.equal(f.status, 'pass', f.detail)
+    // The citation is the workflow line that runs the command, not just the file.
+    assert.ok(f.evidence?.includes('.github/workflows/ci.yml:7'), JSON.stringify(f.evidence))
   })
 
   test('sees through a composite script', () => {
@@ -811,6 +915,327 @@ describe('CI_PARITY', () => {
     assert.equal(f.status, 'pass', f.detail)
     // And the expansion is what satisfied it: the workflow itself never names eslint.
     assert.match(f.detail, /lint/)
+  })
+
+  test('a compound line expands the npm script in a later segment', () => {
+    // Regression: expansion was decided from the first word of the joined line, so
+    // `node --version && npm run verify` never expanded verify.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'compound', scripts: { verify: 'vitest run', test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: node --version && npm run verify', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'pass', f.detail)
+  })
+
+  test('a command named only as an argument is not executed', () => {
+    // `npm run report -- "npm test"` runs report. The npm test is an argument to it.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'argument-only', scripts: { report: 'node report.js', test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: npm run report -- "npm test"', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+  })
+
+  test('a script-name prefix is not the script', () => {
+    // `npm run testimony` starts with the text `npm run test` but runs testimony.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'prefix', scripts: { testimony: 'node testimony.js', test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: npm run testimony', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+  })
+
+  test('action input text is not a command the workflow runs', () => {
+    // The `run: npm test` lives inside a `with:` block scalar: it is input to another
+    // action, not a step this workflow executes, so it must not be cited as evidence.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'action-input', scripts: { test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      [
+        'name: CI',
+        'jobs:',
+        '  check:',
+        '    steps:',
+        '      - uses: example/action@v1',
+        '        with:',
+        '          body: |',
+        '            run: npm test',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+    assert.equal(
+      f.evidence?.some((entry) => entry.endsWith('ci.yml:8')),
+      false,
+      JSON.stringify(f.evidence),
+    )
+  })
+
+  test('a job output named run is not executable CI evidence', () => {
+    // `outputs.run` is data another step may consume, not a command this workflow runs.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'job-output', scripts: { test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      [
+        'name: CI',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-latest',
+        '    outputs:',
+        '      run: npm test',
+        '    steps:',
+        '      - run: npm ci',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+    assert.equal(
+      f.evidence?.some((entry) => entry.endsWith('ci.yml:6')),
+      false,
+      JSON.stringify(f.evidence),
+    )
+  })
+
+  test('npm built-in subcommands never expand a same-named custom script', () => {
+    // These are npm's own commands. A repository may also have scripts with those names,
+    // but npm does not run them for these invocations.
+    const builtins = ['ci', 'install', 'i', 'publish', 'pack', 'version']
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        name: 'npm-builtin',
+        scripts: Object.fromEntries([['test', 'vitest run'], ...builtins.map((name) => [name, 'vitest run'])]),
+      }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', ...builtins.map((name) => `      - run: npm ${name}`), ''].join(
+        '\n',
+      ),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+  })
+
+  test('a quoted script name stays one argument and cannot satisfy a shorter script', () => {
+    // `npm run "test report"` runs the script named `test report`, not `test` with an
+    // argument. Rejoining and re-splitting the shell words turned one name into two.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        name: 'quoted-script',
+        scripts: { test: 'vitest run', 'test report': 'echo ok' },
+      }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: npm run "test report"', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+  })
+
+  test('npm script names keep their case', () => {
+    // npm script keys are case-sensitive: TEST is not test, so running TEST must not
+    // report that CI runs the documented test command.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'case-sensitive', scripts: { test: 'vitest run', TEST: 'echo ok' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: npm run TEST', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+  })
+
+  test('an unsupported compound short option is not a boolean flag', () => {
+    // npm parses `-git test report` as `git: test`, leaving `report` positional and the
+    // invoked script. Matching the `-g` prefix as a boolean flag made `test` look like
+    // the invoked script and produced a false pass. The same holds for `-globalconfig`.
+    for (const option of ['-git', '-globalconfig']) {
+      const dir = materialize('node-npm')
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ name: 'compound-short-option', scripts: { test: 'vitest run', report: 'node report.js' } }),
+        'utf8',
+      )
+      writeFileSync(
+        join(dir, '.github', 'workflows', 'ci.yml'),
+        ['name: CI', 'jobs:', '  check:', '    steps:', `      - run: npm run ${option} test report`, ''].join('\n'),
+        'utf8',
+      )
+      const f = findFinding(
+        audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+        'CI_PARITY',
+      )
+      assert.equal(f.status, 'warn', `${option}: ${f.detail}`)
+      assert.match(f.detail, /test/, option)
+    }
+  })
+
+  test('an npm option value is not the invoked script', () => {
+    // `npm run --workspace test report` runs report; `test` is the workspace selector.
+    // Reading it as the script expanded vitest and produced a confident false pass.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'option-value', scripts: { test: 'vitest run', report: 'node report.js' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: npm run --workspace test report', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+  })
+
+  test('an option value before the subcommand does not hide the real alias', () => {
+    // `npm --prefix somewhere test` is still `npm test`; the prefix is not a script.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'prefix-value', scripts: { test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: npm --prefix somewhere test', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'pass', f.detail)
+  })
+
+  test('a workspace option value is not the invoked script', () => {
+    // `npm -w test run build` runs build in the workspace named test; it does not run the
+    // `test` script. Skipping only words that start with `-` expanded vitest instead.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'workspace-value', scripts: { test: 'vitest run', build: 'node build.js' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: npm -w test run build', ''].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+  })
+
+  test('an inherited object property is not a script', () => {
+    // `scripts['constructor']` used to resolve Object.prototype.constructor, and calling
+    // toLowerCase on it threw instead of evaluating the rule.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'inherited', scripts: { test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: npm run constructor', ''].join('\n'),
+      'utf8',
+    )
+    const report = audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile)
+    const f = findFinding(report, 'CI_PARITY')
+    assert.equal(f.status, 'warn', f.detail)
+    assert.doesNotMatch(f.detail, /could not be evaluated/i)
+    assert.deepEqual(report.degraded, [])
   })
 })
 

@@ -7,7 +7,8 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
@@ -34,6 +35,8 @@ let worktree: string
 before(() => {
   worktree = join(temp('anvil-selections-worktree-'), 'wt')
   mkdirSync(worktree)
+  // A real claim worktree has Git metadata: the live branch check reads HEAD from it.
+  execFileSync('git', ['init', '--quiet', '--initial-branch=gh-42-fix', worktree], { stdio: 'pipe' })
 })
 
 const AT = '2026-12-17T10:00:00.000Z'
@@ -197,6 +200,47 @@ describe('revalidating the registered claim before a launch', () => {
     const { selection } = registered({ worktreePath: other })
     const check = verifyRegisteredClaim(selection)
     assert.equal(check.ok === false ? check.code : null, 'claim-worktree-changed')
+  })
+
+  test('a branch switched in place is refused, even though the directory instance is unchanged', () => {
+    // The registry still says gh-42-fix, but the checkout was switched to another branch.
+    // Path and inode are identical, so only reading HEAD can see it.
+    const root = temp('anvil-claim-switch-')
+    const switched = join(root, 'wt')
+    mkdirSync(switched)
+    execFileSync('git', ['init', '--quiet', '--initial-branch=gh-42-fix', switched], { stdio: 'pipe' })
+    writeClaims(root, { schemaVersion: 1, claims: [claim({ worktreePath: switched })] })
+    const selection = [
+      ...buildDispatchSelections(snapshot([row({ worktree: switched })], {}, root)).selections.values(),
+    ][0]
+    assert.ok(selection)
+    assert.deepEqual(verifyRegisteredClaim(selection), { ok: true })
+    execFileSync('git', ['switch', '--quiet', '--create', 'other'], { cwd: switched, stdio: 'pipe' })
+    const check = verifyRegisteredClaim(selection)
+    assert.equal(check.ok === false ? check.code : null, 'claim-worktree-branch-changed')
+  })
+
+  test('HEAD is read as a bounded regular file, never through a link', () => {
+    const root = temp('anvil-claim-head-')
+    const wt = join(root, 'wt')
+    mkdirSync(wt)
+    execFileSync('git', ['init', '--quiet', '--initial-branch=gh-42-fix', wt], { stdio: 'pipe' })
+    writeClaims(root, { schemaVersion: 1, claims: [claim({ worktreePath: wt })] })
+    const selection = [...buildDispatchSelections(snapshot([row({ worktree: wt })], {}, root)).selections.values()][0]
+    assert.ok(selection)
+    assert.deepEqual(verifyRegisteredClaim(selection), { ok: true })
+    const head = join(wt, '.git', 'HEAD')
+    const outside = join(root, 'outside-head')
+    writeFileSync(outside, 'ref: refs/heads/gh-42-fix\n')
+    rmSync(head)
+    symlinkSync(outside, head)
+    const linked = verifyRegisteredClaim(selection)
+    assert.equal(linked.ok === false ? linked.code : null, 'claim-worktree-head-unreadable')
+    // An oversized HEAD is refused rather than read into memory.
+    rmSync(head)
+    writeFileSync(head, 'x'.repeat(8 * 1024))
+    const huge = verifyRegisteredClaim(selection)
+    assert.equal(huge.ok === false ? huge.code : null, 'claim-worktree-head-unreadable')
   })
 
   test('a recorded agent that is alive or of unknown liveness is refused', () => {

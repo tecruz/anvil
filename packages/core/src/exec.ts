@@ -28,7 +28,7 @@
  * one.
  */
 
-import { type ChildProcess, execFile, spawn } from 'node:child_process'
+import { type ChildProcess, execFile, type StdioOptions, spawn } from 'node:child_process'
 import { addAbortListener } from 'node:events'
 import { statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
@@ -78,6 +78,15 @@ export interface RunProcessOptions {
    * target, so a recorded pid means "this tree may be running", never "this is the agent".
    */
   onSpawn?: (pid: number | undefined) => void
+  /**
+   * Extra file descriptors to keep open in the child, as child fds 3, 4, ... in order.
+   *
+   * A launch uses this to hand a pinned directory descriptor to a sandbox helper, so the
+   * helper binds the verified filesystem instance rather than a path that can be renamed
+   * under it. A spawn path is used even without a signal, because `execFile` cannot
+   * express extra descriptors.
+   */
+  passFds?: readonly number[]
   /** Overridable for tests. Defaults to the real platform. */
   platform?: NodeJS.Platform
 }
@@ -524,6 +533,10 @@ function spawnCancellable(
         // Only the signal path detaches: it is what gives POSIX a process group to signal,
         // and the no-signal path must keep its original behaviour.
         detached: posix,
+        ...(options.passFds === undefined || options.passFds.length === 0
+          ? {}
+          : // The child sees them as 3, 4, ...; the parent's numbers are not inherited.
+            { stdio: ['pipe', 'pipe', 'pipe', ...options.passFds] as StdioOptions }),
       }
       if (
         shepherd !== undefined &&
@@ -792,9 +805,10 @@ export async function runProcess(
   options: RunProcessOptions = {},
 ): Promise<ProcessResult> {
   // Cancellation is an opt-in path. Without a signal, execution below is unchanged --
-  // unless the caller asks for the spawn observer, which only the cancellable path reports.
+  // unless the caller asks for the spawn observer or extra descriptors, which only the
+  // cancellable path reports.
   if (options.signal !== undefined) return runProcessWithSignal(bin, args, options, options.signal)
-  if (options.onSpawn !== undefined) {
+  if (options.onSpawn !== undefined || (options.passFds?.length ?? 0) > 0) {
     return runProcessWithSignal(bin, args, options, new AbortController().signal)
   }
 

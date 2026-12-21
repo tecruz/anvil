@@ -13,6 +13,7 @@
  * Tests inject the run seam; they never start an agent.
  */
 
+import { fstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { AnvilError, ErrorCode, runProcess } from '@anvil/core'
 import { readPrivateStoreRecord, writePrivateStoreFileOnce } from '@anvil/derive'
@@ -22,11 +23,14 @@ import {
   createDispatchBlock,
   createDispatchReceipt,
   DISPATCH_LIMITS,
+  type DispatchOrder,
   type DispatchOrderState,
   type DispatchStore,
   dispatchClaimIdentity,
   finalizeDispatchReceipt,
+  findUnresolvedDispatchForClaim,
   readOrder,
+  reconcileDispatchBlocks,
   releaseDispatchBlock,
   transitionOrder,
   withDispatchLock,
@@ -34,6 +38,16 @@ import {
 
 /** The only OpenCode version the launch supports (ADR-0030). */
 export const DISPATCH_SUPPORTED_AGENT_VERSION = '2.3.0'
+
+/**
+ * The child descriptor a pinned worktree directory is passed as.
+ *
+ * {@link runProcess} hands `passFds` to the child as 3, 4, ... in order, and the launch
+ * passes exactly one: the verified worktree directory.
+ */
+export const DISPATCH_WORKTREE_FD = 3
+/** The child descriptor the approved prompt artifact is bound from, immediately after it. */
+export const DISPATCH_PROMPT_FD = 4
 
 const MAX_CHILD_BYTES = 8 * 1024
 
@@ -87,6 +101,8 @@ export interface DispatchLaunchRequest {
   timeoutMs: number
   maxBuffer: number
   signal: AbortSignal
+  /** Directory descriptors kept open in the child as 3, 4, ... (the pinned worktree). */
+  passFds?: readonly number[]
   /** Called once with the direct child's pid as soon as it exists. */
   onSpawn: (pid: number | undefined) => void
 }
@@ -100,6 +116,7 @@ const defaultRun: DispatchLaunchRun = (request) =>
     timeoutMs: request.timeoutMs,
     maxBuffer: request.maxBuffer,
     signal: request.signal,
+    ...(request.passFds === undefined ? {} : { passFds: request.passFds }),
     onSpawn: request.onSpawn,
   })
 
@@ -133,6 +150,28 @@ export interface LaunchDispatchOptions {
    * artifact and receipt. Omitted by callers that have no registry (unit tests).
    */
   verifyClaim?: () => { ok: true } | { ok: false; detail: string }
+  verifyMembership?: () => Promise<boolean>
+  isCurrent?: () => boolean
+  /**
+   * A directory descriptor already pinned to the selected worktree. It is re-proved
+   * against the selection identity here and handed to the child, so the launch binds the
+   * verified filesystem instance rather than a path that another process can replace.
+   */
+  worktreeFd?: number
+  /**
+   * The instruction digest the operator approved. The locked order must still carry it,
+   * so a changed order can never launch under the earlier preview.
+   */
+  instructionDigest?: string
+  /**
+   * The order-specific artifact write (the prompt), run under the locks after every
+   * revalidation and the durable block, with the exact locked order it describes. A
+   * refusal here launches nothing: the block is released again because no child exists.
+   * On success it may return descriptors that must stay open in the child after the
+   * pinned worktree descriptor; the caller owns and closes them.
+   * Omitted by callers with nothing to write.
+   */
+  prepare?: (order: DispatchOrder) => { ok: true; passFds?: readonly number[] } | { ok: false; detail: string }
   runtimeMs?: number
   outputBytes?: number
   signal?: AbortSignal
@@ -167,6 +206,11 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
   const { store, orderId } = options
 
   return withDispatchLock({ store, claimIdentity }, async () => {
+    // A crash can leave a block behind an order that is provably past it (a terminal
+    // outcome, or an approval that never spawned). Reconcile before reading this order so
+    // such a leftover cannot refuse a legitimate launch, and so a retried order is seen in
+    // its reconciled state rather than as approved forever.
+    reconcileDispatchBlocks({ store, ...(options.now === undefined ? {} : { now: now() }) })
     const read = readOrder(store, orderId)
     if (read.state !== 'present' || read.order.state !== 'LAUNCH-APPROVED') {
       throw new AnvilError(
@@ -180,6 +224,42 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
       return { orderId, outcome: 'REFUSED', detail, exitCode: null }
     }
 
+    // The locked order is the authority: it must still describe the selection and the
+    // instruction the operator approved. parseOrder() proves internal consistency only,
+    // never equality with that earlier preview.
+    if (order.claimIdentity !== claimIdentity) return refuse('selection-changed')
+    if (options.instructionDigest !== undefined && order.instructionDigest !== options.instructionDigest) {
+      return refuse('instruction-changed')
+    }
+    // The descriptor is the instance the child will see: once it matches the selection,
+    // no later rename can redirect the launch, so this check has no use window.
+    if (options.worktreeFd !== undefined) {
+      let matches = false
+      try {
+        const stat = fstatSync(options.worktreeFd, { bigint: true })
+        const identity = options.selection.rootIdentity
+        matches =
+          stat.isDirectory() &&
+          stat.dev === identity.dev &&
+          stat.ino === identity.ino &&
+          stat.birthtimeNs === identity.birthtimeNs
+      } catch {
+        matches = false
+      }
+      if (!matches) return refuse('selection-changed')
+    }
+
+    if (options.verifyMembership && options.containment.ok && options.preflight?.ok !== false) {
+      if (!verifyDispatchSelection(options.selection).ok) return refuse('selection-changed')
+      try {
+        if (!(await options.verifyMembership())) return refuse('claim-membership-unverified')
+      } catch {
+        return refuse('claim-membership-unverified')
+      }
+    }
+    // Nothing may yield between the final snapshot/identity checks and the spawn.
+    if (options.signal?.aborted) return refuse('session-shutdown')
+    if (options.isCurrent && !options.isCurrent()) return refuse('selection-changed')
     const verified = verifyDispatchSelection(options.selection)
     if (!verified.ok) return refuse('selection-changed')
     if (options.verifyClaim !== undefined) {
@@ -194,8 +274,42 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
     const command = options.command
     if (command === undefined) return refuse('command-unavailable')
 
+    // The per-claim lock and block are keyed by the selection identity, which includes the
+    // slot id. A claim selected from a renamed slot would therefore take a different lock
+    // and never see the block another unresolved order holds. Scan unresolved blocks for
+    // the same repository, claim, branch and ticket first, so a renamed slot cannot start a
+    // second agent in a held worktree.
+    const hold = findUnresolvedDispatchForClaim(store, {
+      repositoryRoot: options.selection.repositoryRoot,
+      claimKey: options.selection.claimKey,
+      branch: options.selection.branch,
+      ticket: options.selection.ticket,
+    })
+    if (hold !== null) return refuse(hold.kind === 'unreadable' ? 'claim-blocked-unreadable' : 'claim-blocked')
+
     if (createDispatchBlock({ store, claimIdentity, orderId, now: now() }) === 'exists') {
       return refuse('claim-blocked')
+    }
+
+    // The prompt artifact is written only now, under the locks and after revalidation, so a
+    // refused target never leaves one behind. A failure here launches nothing, so the block
+    // just taken is provably safe to drop.
+    let preparedFds: readonly number[] = []
+    if (options.prepare !== undefined) {
+      const prepared = options.prepare(order)
+      if (!prepared.ok) {
+        const refused = refuse(prepared.detail)
+        releaseDispatchBlock({ store, claimIdentity, orderId })
+        return refused
+      }
+      preparedFds = prepared.passFds ?? []
+      if (preparedFds.length > 0 && options.worktreeFd === undefined) {
+        // Descriptor numbering starts at 3, so an artifact descriptor without the first
+        // one would be handed to the child under the wrong number.
+        const refused = refuse('prompt-descriptor-without-worktree')
+        releaseDispatchBlock({ store, claimIdentity, orderId })
+        return refused
+      }
     }
 
     let receiptWritten = false
@@ -228,6 +342,9 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
         timeoutMs: options.runtimeMs ?? DISPATCH_LIMITS.runtimeMs,
         maxBuffer: options.outputBytes ?? DISPATCH_LIMITS.outputBytes,
         signal: options.signal ?? new AbortController().signal,
+        ...(options.worktreeFd === undefined && preparedFds.length === 0
+          ? {}
+          : { passFds: [...(options.worktreeFd === undefined ? [] : [options.worktreeFd]), ...preparedFds] }),
         onSpawn: (pid) => {
           try {
             writePrivateStoreFileOnce(

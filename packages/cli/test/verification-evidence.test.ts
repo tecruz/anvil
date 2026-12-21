@@ -88,6 +88,8 @@ describe('verification evidence contract', () => {
     assert.equal(verdictFor(legacy(), COMMIT), 'legacy')
     assert.equal(isLegacyEvidenceRecord(legacy()), true)
     assert.equal(isCurrentEvidenceRecord(legacy()), false)
+    // The legacy type has no null exit: the reader rejects an unobserved one.
+    assert.equal(isLegacyEvidenceRecord({ ...legacy(), exitCode: null }), false)
   })
 
   test('a record whose command or directory changed is rejected outright', () => {
@@ -174,6 +176,34 @@ describe('plan matching for mixed directories', () => {
     assert.equal(evidenceMatchesPlan(old, moved, COMMIT), false)
   })
 
+  test('a single-cwd record must name the same command list', () => {
+    // Regression: a one-command record whose digest was computed over the two-command plan
+    // matched because only the directory was compared.
+    const commands = ['npm test', 'npm run lint']
+    const truncated = record({
+      cwd: 'web',
+      planDigest: planDigestFor('web', commands),
+      commands: [{ command: commands[0] as string, exitCode: 0, exitObserved: true }],
+    })
+    const plan = commands.map((cmd) => ({ cmd, dir: 'web' }))
+    assert.equal(evidencePlanMatches(truncated, plan), false)
+  })
+
+  test('a mixed record must name the planned commands, not just the planned directories', () => {
+    // Regression: the per-command branch compared directories only, after trusting the
+    // digest, so a record that named other commands still authorized the plan.
+    const forged = record({
+      cwd: 'ci',
+      planDigest: planDigestForEntries(plan),
+      commands: [
+        { command: 'node --version', exitCode: 0, exitObserved: true, dir: 'ci' },
+        { command: 'node --version', exitCode: 0, exitObserved: true, dir: 'packages/api' },
+      ],
+    })
+    assert.equal(evidencePlanMatches(forged, plan), false)
+    assert.equal(evidenceMatchesPlan(forged, plan, COMMIT), false)
+  })
+
   test('a per-command record with one wrong directory is rejected even at a shared cwd', () => {
     const plan = [
       { cmd: 'npm test', dir: 'web' },
@@ -188,6 +218,36 @@ describe('plan matching for mixed directories', () => {
       ],
     })
     assert.equal(evidencePlanMatches(wrong, plan), false)
+  })
+
+  test('a mixed record that omits one directory does not authorize a root command', () => {
+    // Regression: a missing `dir` was normalized to '' and accepted as an explicit
+    // repository root, so a record that never said where the second command ran
+    // authorized a plan whose second command ran at the root.
+    const plan = [
+      { cmd: 'npm test', dir: 'web' },
+      { cmd: 'npm test', dir: '' },
+    ]
+    const partial = record({
+      cwd: 'web',
+      planDigest: planDigestForEntries(plan),
+      commands: [
+        { command: 'npm test', exitCode: 0, exitObserved: true, dir: 'web' },
+        { command: 'npm test', exitCode: 0, exitObserved: true },
+      ],
+    })
+    assert.equal(evidencePlanMatches(partial, plan), false)
+    assert.equal(evidenceMatchesPlan(partial, plan, COMMIT), false)
+    // An explicit '' is the complete representation of the same plan, and it matches.
+    const explicit = record({
+      cwd: 'web',
+      planDigest: planDigestForEntries(plan),
+      commands: [
+        { command: 'npm test', exitCode: 0, exitObserved: true, dir: 'web' },
+        { command: 'npm test', exitCode: 0, exitObserved: true, dir: '' },
+      ],
+    })
+    assert.equal(evidencePlanMatches(explicit, plan), true)
   })
 })
 

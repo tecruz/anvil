@@ -40,19 +40,21 @@ repository you have never seen and cannot modify.
 
 ## Install
 
+The version pins below apply after the 0.3.1 release. Until then, use `npm install -g @anvil-workflows/cli@latest`.
+
 Two channels install the `anvil` CLI, with no runtime dependencies. They are not
 necessarily the same bytes: the npm channel pins the published release, while the GitHub
 channel tracks the default branch unless you pin a tag:
 
 ```bash
-npm install -g @anvil-workflows/cli@0.3.0   # prebuilt from npm
+npm install -g @anvil-workflows/cli@0.3.1   # prebuilt from npm
 npm install -g github:tecruz/anvil          # builds from source
 ```
 
 or, for one run without installing:
 
 ```bash
-npx @anvil-workflows/cli@0.3.0 doctor
+npx @anvil-workflows/cli@0.3.1 doctor
 npx github:tecruz/anvil doctor
 ```
 
@@ -61,7 +63,7 @@ Three things to know:
 - **Do not `npm install -g anvil`.** That name belongs to an unrelated package on npm.
 - **Pin a tag if you care what you get.** A git install with no ref tracks the default
   branch, so a breaking change reaches you on someone else's schedule:
-  `npm install -g github:tecruz/anvil#v0.3.0`.
+  `npm install -g github:tecruz/anvil#v0.3.1`.
 - **Both channels need Node 22.18 or newer.** The registry channel ships a prebuilt
   bundle and needs no build toolchain; the GitHub channel builds from source (`dist/` is
   not committed), which is why its first install takes a minute. Either way the result is

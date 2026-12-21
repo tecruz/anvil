@@ -19,6 +19,8 @@ import {
   parseWorktreeListPorcelainZ,
   probePromisorRemote,
   readOnlyGitEnv,
+  resetNoLazyFetchSupportForTests,
+  useNoLazyFetch,
 } from '@anvil/git'
 
 const roots: string[] = []
@@ -93,6 +95,16 @@ describe('git', () => {
 })
 
 describe('hasPromisorRemote', () => {
+  test('the lazy-fetch guard follows configuration changes in the same process', async () => {
+    const cwd = tempDir()
+    initRepo(cwd)
+    const baseline = await useNoLazyFetch({ cwd })
+    execFileSync('git', ['config', 'remote.origin.promisor', 'true'], { cwd })
+    assert.equal(await useNoLazyFetch({ cwd }), true)
+    execFileSync('git', ['config', '--unset', 'remote.origin.promisor'], { cwd })
+    assert.equal(await useNoLazyFetch({ cwd }), baseline)
+  })
+
   test('is false without promisor configuration', async () => {
     const dir = tempDir()
     initRepoWithCommit(dir)
@@ -146,6 +158,179 @@ describe('hasPromisorRemote', () => {
     const dir = tempDir()
     initRepoWithCommit(dir)
     assert.deepEqual(await probePromisorRemote(dir), { present: false, complete: true })
+  })
+})
+
+describe('the no-lazy-fetch capability', () => {
+  const version = (major: number, minor: number) => ({
+    stdout: `git version ${major}.${minor}.0\n`,
+    stderr: '',
+    exitCode: 0,
+  })
+  const ordinary = async () => ({ present: false, complete: true })
+
+  test('a new Git gets the guard for ordinary and promisor repositories alike', async () => {
+    resetNoLazyFetchSupportForTests()
+    const cwd = tempDir()
+    initRepo(cwd)
+    let promisorProbes = 0
+    const probePromisor = async () => {
+      promisorProbes++
+      return { present: false, complete: true }
+    }
+    const probeVersion = async () => version(2, 45)
+    assert.equal(await useNoLazyFetch({ cwd, executable: '/fake/new-git', probeVersion, probePromisor }), true)
+    assert.equal(await useNoLazyFetch({ cwd, executable: '/fake/new-git', probeVersion, probePromisor }), true)
+    // The flag is supported, so configuration never needs a probe.
+    assert.equal(promisorProbes, 0)
+  })
+
+  test('an old Git keeps an ordinary repository working and fails closed for a promisor one', async () => {
+    resetNoLazyFetchSupportForTests()
+    const cwd = tempDir()
+    initRepo(cwd)
+    const probeVersion = async () => version(2, 43)
+    assert.equal(
+      await useNoLazyFetch({ cwd, executable: '/fake/old-git', probeVersion, probePromisor: ordinary }),
+      false,
+    )
+    assert.equal(
+      await useNoLazyFetch({
+        cwd,
+        executable: '/fake/old-git',
+        probeVersion,
+        probePromisor: async () => ({ present: true, complete: true }),
+      }),
+      true,
+    )
+    // Configuration is not cached: a promisor removed again is seen too.
+    assert.equal(
+      await useNoLazyFetch({ cwd, executable: '/fake/old-git', probeVersion, probePromisor: ordinary }),
+      false,
+    )
+  })
+
+  test('an old Git with unreadable configuration fails closed', async () => {
+    resetNoLazyFetchSupportForTests()
+    const cwd = tempDir()
+    initRepo(cwd)
+    const probeVersion = async () => version(2, 43)
+    assert.equal(
+      await useNoLazyFetch({
+        cwd,
+        executable: '/fake/old-git',
+        probeVersion,
+        probePromisor: async () => {
+          throw new Error('configuration unreadable')
+        },
+      }),
+      true,
+    )
+    assert.equal(
+      await useNoLazyFetch({
+        cwd,
+        executable: '/fake/old-git',
+        probeVersion,
+        probePromisor: async () => ({ present: true, complete: false }),
+      }),
+      true,
+    )
+  })
+
+  test('the capability is per executable instance, not per path or process', async () => {
+    resetNoLazyFetchSupportForTests()
+    const cwd = tempDir()
+    initRepo(cwd)
+    const bin = tempDir()
+    const oldGit = join(bin, 'old-git')
+    const newGit = join(bin, 'new-git')
+    writeFileSync(oldGit, 'old git\n')
+    writeFileSync(newGit, 'new git\n')
+    const probed: string[] = []
+    const oldProbe = async (executable: string) => {
+      probed.push(executable)
+      return version(2, 43)
+    }
+    assert.equal(
+      await useNoLazyFetch({ cwd, executable: oldGit, probeVersion: oldProbe, probePromisor: ordinary }),
+      false,
+    )
+    // Cached for that executable instance.
+    assert.equal(
+      await useNoLazyFetch({ cwd, executable: oldGit, probeVersion: oldProbe, probePromisor: ordinary }),
+      false,
+    )
+    assert.deepEqual(probed, [oldGit])
+    // A different executable is probed on its own and cannot inherit the old answer.
+    assert.equal(
+      await useNoLazyFetch({
+        cwd,
+        executable: newGit,
+        probeVersion: async () => version(2, 45),
+        probePromisor: ordinary,
+      }),
+      true,
+    )
+    assert.deepEqual(probed, [oldGit])
+    // Replacing the file at the same pathname changes its identity, so the answer is not
+    // reused from the binary that used to live there.
+    writeFileSync(oldGit, 'a different git build, with a different size\n')
+    assert.equal(
+      await useNoLazyFetch({
+        cwd,
+        executable: oldGit,
+        probeVersion: async () => version(2, 45),
+        probePromisor: ordinary,
+      }),
+      true,
+    )
+  })
+
+  test('the old-Git decision reads the configuration of the directory the operation runs in', async () => {
+    resetNoLazyFetchSupportForTests()
+    const main = tempDir()
+    initRepoWithCommit(main)
+    execFileSync('git', ['config', 'extensions.worktreeConfig', 'true'], { cwd: main, stdio: 'pipe' })
+    const linked = tempDir()
+    execFileSync('git', ['worktree', 'add', '-b', 'claim', linked], { cwd: main, stdio: 'pipe' })
+    execFileSync('git', ['config', '--worktree', 'remote.origin.promisor', 'true'], {
+      cwd: linked,
+      stdio: 'pipe',
+    })
+    const probeVersion = async () => version(2, 43)
+    try {
+      // The slot root's configuration proves no promisor...
+      assert.equal(await useNoLazyFetch({ cwd: main, probeVersion }), false)
+      // ...but the linked worktree carries its own, and the read there must fail closed.
+      assert.equal(await useNoLazyFetch({ cwd: linked, probeVersion }), true)
+    } finally {
+      resetNoLazyFetchSupportForTests()
+    }
+  })
+
+  test('a spawn failure keeps the guard and is not cached', async () => {
+    resetNoLazyFetchSupportForTests()
+    const cwd = tempDir()
+    initRepo(cwd)
+    let attempts = 0
+    const failing = async () => {
+      attempts++
+      throw new Error('spawn git ENOENT')
+    }
+    assert.equal(
+      await useNoLazyFetch({ cwd, executable: '/fake/git', probeVersion: failing, probePromisor: ordinary }),
+      true,
+    )
+    assert.equal(
+      await useNoLazyFetch({
+        cwd,
+        executable: '/fake/git',
+        probeVersion: async () => version(2, 45),
+        probePromisor: ordinary,
+      }),
+      true,
+    )
+    assert.equal(attempts, 1)
   })
 })
 
@@ -329,12 +514,22 @@ describe('worktree list porcelain -z', () => {
         ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),
         ...(options?.env === undefined ? {} : { env: options.env }),
       })
+      if (args[0] === '--version') return { stdout: 'git version 2.45.0\n', stderr: '', exitCode: 0 }
       return { stdout: output, stderr: '', exitCode: 0 }
     }
+    // A real repository with a promisor remote makes the guard deterministic: a Git that
+    // supports the flag passes it, and an older one must pass it too rather than fetch.
+    const cwd = tempDir()
+    initRepo(cwd)
+    execFileSync('git', ['config', 'remote.origin.promisor', 'true'], { cwd, stdio: 'pipe' })
 
-    const entries = await listWorktreesPorcelainZ('/repos/main', { env: { PATH: '/bin' }, run })
+    const entries = await listWorktreesPorcelainZ(cwd, { env: { PATH: '/bin' }, run })
     assert.deepEqual(entries, [{ path: '/repos/main', branchRef: 'refs/heads/main', prunable: false, locked: false }])
-    assert.deepEqual(calls[0]?.args, [
+    // The capability probe runs through the same injected runner, with the same
+    // read-only environment as the operation it decides for.
+    assert.deepEqual(calls[0]?.args, ['--version'])
+    assert.equal(calls[0]?.env?.GIT_NO_LAZY_FETCH, '1')
+    assert.deepEqual(calls[1]?.args, [
       '--no-pager',
       '--no-optional-locks',
       '--no-lazy-fetch',
@@ -345,9 +540,29 @@ describe('worktree list porcelain -z', () => {
       '--porcelain',
       '-z',
     ])
-    assert.equal(calls[0]?.cwd, '/repos/main')
-    assert.equal(calls[0]?.env?.GIT_NO_LAZY_FETCH, '1')
-    assert.deepEqual(calls[0]?.env, readOnlyGitEnv({ PATH: '/bin' }))
+    assert.equal(calls[1]?.cwd, cwd)
+    assert.equal(calls[1]?.env?.GIT_NO_LAZY_FETCH, '1')
+    // Node adds its own coverage variable to an environment it hands to a child; the
+    // read-only env is otherwise exactly the caller's, with no repository override left.
+    const recorded = { ...calls[1]?.env }
+    delete recorded.NODE_V8_COVERAGE
+    assert.deepEqual(recorded, readOnlyGitEnv({ PATH: '/bin' }))
+  })
+
+  test('an older Git refuses the metadata read instead of risking an implicit fetch', async () => {
+    const calls: string[][] = []
+    const run: GitRunner = async (args) => {
+      calls.push(args)
+      if (args[0] === '--version') return { stdout: 'git version 2.43.0\n', stderr: '', exitCode: 0 }
+      return {
+        stdout: record('/repos/main', 'a'.repeat(40), 'refs/heads/main'),
+        stderr: '',
+        exitCode: 0,
+      }
+    }
+    await assert.rejects(() => listWorktreesPorcelainZ('/repos/main', { run }), /2\.45/)
+    // No worktree command ran: the no-fetch guarantee could not be established.
+    assert.deepEqual(calls, [['--version']])
   })
 
   test('a failing command or stderr warning fails closed', async () => {

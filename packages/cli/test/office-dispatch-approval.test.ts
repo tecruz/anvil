@@ -93,7 +93,12 @@ describe('terminal-safe rendering', () => {
 
   test('the review shows the exact target and instruction, escaped', () => {
     const order = pendingOrder()
-    const rendered = renderDispatchApproval({ ...order, instruction: 'line one\nline two\u202e' })
+    const rendered = renderDispatchApproval(
+      { ...order, instruction: 'line one\nline two\u202e' },
+      { worktreePath: '/repo/worktrees/gh-42', launchNote: 'Approval authorizes a launch.' },
+    )
+    assert.match(rendered, /Worktree: {4}\/repo\/worktrees\/gh-42/)
+    assert.match(rendered, /Approval authorizes a launch\./)
     assert.match(rendered, /Dispatch order b{31}1/)
     assert.match(rendered, /Repository: {2}.*\(slot anvil\)/)
     assert.match(rendered, /Issue: {7}gh-42 \(github 42\)/)

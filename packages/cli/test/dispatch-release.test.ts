@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -23,7 +23,15 @@ import {
   recordDispatchResolution,
   releaseDispatchBlock,
   transitionOrder,
+  withDispatchLock,
 } from '../src/office/dispatch-store.ts'
+import {
+  describeDispatchChild,
+  type ManagedDispatchChild,
+  startDispatchChild,
+  waitForMarker,
+  withDispatchChildren,
+} from './dispatch-process-helper.ts'
 
 const CLI = join(import.meta.dirname, '..', 'src', 'main.ts')
 const roots: string[] = []
@@ -165,5 +173,146 @@ describe('release versus an Office dispatch', () => {
     assert.equal(existsSync(worktree), false, 'a resolved claim can be released')
     const read = readOrder(store, order.orderId)
     assert.equal(read.state === 'present' ? read.order.state : read.state, 'DISPATCHED-UNCERTAIN')
+  })
+
+  test('an order store that cannot be inspected refuses the release', () => {
+    // existsSync would be false for this path too, which is exactly why the guard never
+    // treats an unreadable store as an absent one it may skip.
+    const base = temp('anvil-release-unreadable-')
+    const repo = join(base, 'app')
+    const env = { ...process.env, ANVIL_ORDER_HOME: join(base, 'orders'), ANVIL_CONFIG_HOME: join(base, 'config') }
+    execFileSync('git', ['init', '--quiet', '--initial-branch=main', repo], { env })
+    // A fresh environment may have no global identity (Linux CI), so set it here.
+    execFileSync('git', ['-C', repo, 'config', 'user.email', 'test@example.invalid'], { env })
+    execFileSync('git', ['-C', repo, 'config', 'user.name', 'Anvil review'], { env })
+    execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', 'init'], { cwd: repo, env })
+    mkdirSync(join(base, 'orders'), { recursive: true })
+    // The store's v1 directory is a plain file: it cannot be inspected.
+    writeFileSync(join(base, 'orders', 'v1'), 'not a directory')
+    const result = spawnSync(process.execPath, [CLI, 'release', 'gh-42', '--json'], {
+      cwd: repo,
+      encoding: 'utf8',
+      env,
+      timeout: 60_000,
+    })
+    assert.notEqual(result.status, 0, result.stdout + result.stderr)
+    // The store path is a file, so preparing the shared lock refuses it: a release never
+    // treats an unreadable store as permission to skip coordination.
+    assert.match(result.stdout, /not a directory/)
+  })
+
+  test('a release holds the dispatch lock through its destructive step, even on first use', {
+    timeout: 180_000,
+  }, async (t) => {
+    // The regression: with no order store yet, release used to skip the lock entirely, so
+    // a dispatch could create the store and start between release's check and removal.
+    const base = temp('anvil-release-first-use-')
+    const repo = join(base, 'app')
+    const worktree = join(base, 'claim')
+    const orderHome = join(base, 'orders')
+    const env = { ...process.env, ANVIL_ORDER_HOME: orderHome, ANVIL_CONFIG_HOME: join(base, 'config') }
+    execFileSync('git', ['init', '--quiet', '--initial-branch=main', repo], { env })
+    execFileSync('git', ['-C', repo, 'config', 'user.email', 'test@example.invalid'], { env })
+    execFileSync('git', ['-C', repo, 'config', 'user.name', 'Anvil review'], { env })
+    execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', 'init'], { cwd: repo, env })
+    execFileSync('git', ['worktree', 'add', '--quiet', '-b', 'fixture', worktree], { cwd: repo, env })
+    const key = 'gh-7'
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key,
+          branch: 'fixture',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', env }).trim(),
+          ticket: { provider: 'github', id: '7', key },
+          state: 'active',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    })
+    assert.equal(existsSync(orderHome), false, 'the store starts absent')
+
+    const entered = join(base, 'entered')
+    const finish = join(base, 'finish')
+    const script = join(base, 'release-hold.mjs')
+    writeFileSync(
+      script,
+      `
+import { existsSync, writeFileSync } from 'node:fs'
+import { releaseWithDispatchGuard } from ${JSON.stringify(new URL('../src/commands/work.ts', import.meta.url).href)}
+await releaseWithDispatchGuard({
+  repoRoot: process.env.REPO_ROOT,
+  key: process.env.CLAIM_KEY,
+  force: true,
+  deleteBranch: false,
+  release: async (claim) => {
+    writeFileSync(process.env.ENTERED, claim.key)
+    // Bounded on purpose: a failed assertion in the parent must not leave this gate
+    // holding the dispatch lock forever.
+    const deadline = Date.now() + Number(process.env.GATE_TIMEOUT_MS)
+    while (!existsSync(process.env.FINISH)) {
+      if (Date.now() >= deadline) throw new Error('the release gate was never opened')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    return { claim, worktreeRemoved: true, branchDeleted: false }
+  },
+})
+`,
+    )
+    const children: ManagedDispatchChild[] = []
+    let dispatched: Promise<void> | undefined
+    let dispatchedSettled: Promise<void> | undefined
+    let finishWritten = false
+    await withDispatchChildren(children, async () => {
+      const release = startDispatchChild({
+        file: process.execPath,
+        args: [script],
+        env: { ...env, REPO_ROOT: repo, CLAIM_KEY: key, ENTERED: entered, FINISH: finish, GATE_TIMEOUT_MS: '120000' },
+        role: 'release holder',
+      })
+      children.push(release)
+      try {
+        await waitForMarker({ path: entered, child: release, timeoutMs: 120_000, signal: t.signal })
+
+        // The release is now between its check and its removal, holding the lock. A dispatch
+        // that starts here must wait, not create a block and spawn.
+        const store = prepareDispatchStore(repo, env)
+        let dispatchEntered = false
+        dispatched = withDispatchLock({ store, claimIdentity: 'a'.repeat(64) }, async () => {
+          dispatchEntered = true
+        })
+        // Observe a rejection even if an intervening assertion fails before awaiting it.
+        dispatchedSettled = dispatched.then(
+          () => undefined,
+          () => undefined,
+        )
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        assert.equal(dispatchEntered, false, 'the release still holds the dispatch lock')
+        writeFileSync(finish, '')
+        finishWritten = true
+        await dispatched
+        assert.equal(dispatchEntered, true, 'the dispatch proceeds once the release is done')
+        const result = await release.closedWithin(120_000, t.signal)
+        assert.equal(result.code, 0, describeDispatchChild(release.role, result))
+      } finally {
+        // Open the gate first so a live release can finish, then settle the pending lock
+        // operation. A failed gate write must still terminate the release: its lock is what
+        // lets the dispatch settle. `withDispatchChildren` surfaces a termination failure.
+        if (!finishWritten) {
+          try {
+            writeFileSync(finish, '')
+            finishWritten = true
+          } catch {
+            await release.stop().catch(() => {
+              // The cached stop failure is reported by `withDispatchChildren`.
+            })
+          }
+        }
+        await Promise.allSettled([dispatched, dispatchedSettled])
+      }
+    })
   })
 })

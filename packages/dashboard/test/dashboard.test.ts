@@ -895,6 +895,27 @@ describe('the snapshot reader', () => {
     assert.match(unknown.reason, /different or unknown commit/)
   })
 
+  test('a failed claim is not hidden by another claim passing', async () => {
+    // The aggregate used to prefer any "current" row, so one claim's pass masked another's
+    // failure at the same commit. The per-claim rows stay visible either way.
+    const result = await verification([
+      current({ claim: 'local-1' }),
+      current({
+        claim: 'local-2',
+        outcome: 'failed',
+        commands: [{ command: 'npm test', exitCode: 1, exitObserved: true }],
+      }),
+    ])
+    assert.equal(result.verdict, 'failed')
+    assert.deepEqual(
+      result.evidence.map((item) => [item.claim, item.verdict]),
+      [
+        ['local-1', 'current'],
+        ['local-2', 'failed'],
+      ],
+    )
+  })
+
   test('an unobserved exit is incomplete and a failed exit is failed', async () => {
     const incomplete = await verification([
       current({ commands: [{ command: 'npm test', exitCode: null, exitObserved: false }] }),

@@ -46,6 +46,7 @@ import {
   git,
   listWorktrees,
   listWorktreesPorcelainZ,
+  noLazyFetchArgs,
   normalizeGitPath,
   type PreflightCheck,
   preflightClaim,
@@ -1079,6 +1080,12 @@ export interface ReleaseOptions {
   /** Also delete the branch. */
   deleteBranch?: boolean
   /**
+   * The claim already resolved under external coordination (the dispatch release
+   * guard). When provided, this exact incarnation is torn down instead of resolving the
+   * key again, and the registry is rechecked against it before anything is removed.
+   */
+  claim?: Claim
+  /**
    * Injected git operations, for failure tests. Production callers never pass this.
    *
    * A locked worktree already fails the real removal; overriding branch deletion is the
@@ -1115,6 +1122,28 @@ export interface ReleaseResult {
  * a failed registry write says which part already happened.
  */
 export async function releaseClaim(options: ReleaseOptions): Promise<ReleaseResult> {
+  // The claims lock spans the whole release, including the destructive Git steps. A
+  // concurrent `updateClaims()` replacing this incarnation therefore either finishes
+  // before the final identity check or waits until the removal and registry update are
+  // done; it cannot slip between the check and the removal.
+  return withClaimsLock(options.repoRoot, async () => releaseClaimLocked(options))
+}
+
+/** The identity fields that make a claim the incarnation a caller validated. */
+function sameClaimIncarnation(left: Claim, right: Claim): boolean {
+  return (
+    left.key === right.key &&
+    left.branch === right.branch &&
+    left.worktreePath === right.worktreePath &&
+    left.createdAt === right.createdAt &&
+    left.worktreeId === right.worktreeId &&
+    left.ticket.provider === right.ticket.provider &&
+    left.ticket.id === right.ticket.id &&
+    left.ticket.key === right.ticket.key
+  )
+}
+
+async function releaseClaimLocked(options: ReleaseOptions): Promise<ReleaseResult> {
   const { repoRoot, key } = options
   const operations: ReleaseOperations = {
     removeWorktree,
@@ -1123,12 +1152,28 @@ export async function releaseClaim(options: ReleaseOptions): Promise<ReleaseResu
     ...options.operations,
   }
   const registry = readClaims(repoRoot)
-  const claim = registry.claims.find((c) => c.key === key)
+  const claim = options.claim ?? registry.claims.find((c) => c.key === key)
   if (claim === undefined) {
     throw new AnvilError(ErrorCode.Usage, `No claim for "${key}"`, {
       hint: 'Run `anvil status` to list active claims.',
     })
   }
+  // The caller may have resolved this claim under coordination. Then the registry must
+  // still name that exact incarnation: if it now names another one, the block check
+  // described the other one, and nothing may be removed under the earlier identity.
+  const assertStillValidated = (): void => {
+    if (options.claim === undefined) return
+    const current = readClaims(repoRoot).claims.find((c) => c.key === key)
+    if (current !== undefined && sameClaimIncarnation(current, claim)) return
+    throw new AnvilError(
+      ErrorCode.PreflightFailed,
+      `Refusing to release ${key}: the claim changed after it was validated`,
+      {
+        hint: 'Run `anvil status`, then retry the release for the claim it now lists.',
+      },
+    )
+  }
+  assertStillValidated()
 
   const exists = existsSync(claim.worktreePath)
   let status: WorktreeStatus | null = null
@@ -1165,6 +1210,9 @@ export async function releaseClaim(options: ReleaseOptions): Promise<ReleaseResu
   let retainedBecause: string | undefined
 
   if (exists) {
+    // The registry can be replaced between the dispatch guard's read and this removal;
+    // recheck right before the destructive step rather than only at entry.
+    assertStillValidated()
     if (losing.length > 0 && options.force !== true) {
       retainedBecause = `worktree has ${losing.join(' and ')}`
     } else {
@@ -1201,20 +1249,11 @@ export async function releaseClaim(options: ReleaseOptions): Promise<ReleaseResu
 
   claim.state = worktreeRemoved ? 'released' : 'active'
   try {
-    // Re-read inside the lock: the registry may have gained another process's claim since
-    // this release started, and writing the earlier snapshot would discard it.
-    await withClaimsLock(repoRoot, async () => {
-      const current = readClaims(repoRoot)
-      current.claims = current.claims.map((c) =>
-        c.key === key &&
-        c.branch === claim.branch &&
-        c.worktreePath === claim.worktreePath &&
-        c.createdAt === claim.createdAt
-          ? { ...c, state: claim.state }
-          : c,
-      )
-      operations.writeRegistry(repoRoot, current)
-    })
+    // The claims lock is already held for the whole release, so this read-modify-write
+    // cannot be interleaved with another registry mutation.
+    const current = readClaims(repoRoot)
+    current.claims = current.claims.map((c) => (sameClaimIncarnation(c, claim) ? { ...c, state: claim.state } : c))
+    operations.writeRegistry(repoRoot, current)
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err)
     throw new AnvilError(
@@ -1255,8 +1294,6 @@ export interface ClaimMembershipResult {
   rootIdentity: ClaimWorktreeRootIdentity | null
   reason: string | null
 }
-
-const MEMBERSHIP_GUARD = ['--no-pager', '--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false'] as const
 
 const CLAIM_ROOT_CHANGED_REASON = 'claim worktree root changed while it was being read'
 
@@ -1384,10 +1421,44 @@ export async function verifyClaimWorktreeMembership(
     return rootChanged()
   }
 
+  // `--no-lazy-fetch` is Git 2.45+; on an older Git it is kept only for a promisor
+  // repository, where failing closed beats an implicit fetch. The decision is made for
+  // each directory a probe runs in: a linked worktree can carry worktree-specific
+  // configuration and conditional includes, so the slot root's answer is not the
+  // candidate's. A configuration probe reads no objects, but it does run Git in the
+  // directory, so the candidate's is bracketed by the pinned identity like every other
+  // probe there.
+  let identityChanged = false
+  const guardFor = async (cwd: string): Promise<string> => {
+    const candidate = sameCanonicalPath(cwd, canonicalClaim)
+    if (candidate && !verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: rootLstat })) {
+      identityChanged = true
+      return ''
+    }
+    const lazyGuard = await noLazyFetchArgs({ cwd, env, run })
+    if (candidate && !verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: rootLstat })) {
+      identityChanged = true
+    }
+    return lazyGuard[0] ?? ''
+  }
+  const candidateGuard = await guardFor(canonicalClaim)
+  if (identityChanged) return rootChanged()
+  const slotGuard = await guardFor(canonicalSlot)
   const read = async (cwd: string, args: string[]): Promise<string | null> => {
+    const lazyGuard = sameCanonicalPath(cwd, canonicalClaim) ? candidateGuard : slotGuard
     let result: RunResult
     try {
-      result = await run([...MEMBERSHIP_GUARD, ...args], { cwd, env })
+      result = await run(
+        [
+          '--no-pager',
+          '--no-optional-locks',
+          ...(lazyGuard === '' ? [] : [lazyGuard]),
+          '-c',
+          'core.fsmonitor=false',
+          ...args,
+        ],
+        { cwd, env },
+      )
     } catch {
       return null
     }
@@ -1395,7 +1466,6 @@ export async function verifyClaimWorktreeMembership(
   }
   // Every probe whose cwd is the candidate is bracketed by the pinned identity. If the root
   // changes before or after a probe, that probe's output is untrusted and no later probe runs.
-  let identityChanged = false
   const readCandidate = async (args: string[]): Promise<string | null> => {
     if (!verifyClaimWorktreeRootIdentity(rootIdentity, { lstat: rootLstat })) {
       identityChanged = true

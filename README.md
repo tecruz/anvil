@@ -12,16 +12,18 @@ rather than guessing.
 
 Two channels are supported. Both install the same `anvil` binary, with no runtime dependencies.
 
+The pins below target **0.3.1** once released. Until then, use `npm install -g @anvil-workflows/cli@latest` for the published CLI.
+
 ### Prebuilt from npm
 
 ```bash
-npm install -g @anvil-workflows/cli@0.3.0
+npm install -g @anvil-workflows/cli@0.3.1
 ```
 
 or without installing, for one run:
 
 ```bash
-npx @anvil-workflows/cli@0.3.0 doctor
+npx @anvil-workflows/cli@0.3.1 doctor
 ```
 
 The registry package is the prebuilt
@@ -47,7 +49,7 @@ so a breaking change reaches you on someone else's schedule — the same reason 
 exists:
 
 ```bash
-npm install -g github:tecruz/anvil#v0.3.0
+npm install -g github:tecruz/anvil#v0.3.1
 ```
 
 Three things worth knowing:
@@ -61,11 +63,11 @@ Three things worth knowing:
 - **The binary is one file with zero runtime dependencies**, so once installed it runs in a
   locked-down network with no further installs.
 
-**Both channels above install 0.3.0, which includes the Office.** The Office board
+**The published 0.3.0 CLI includes the Office.** The Office board
 (`anvil dashboard --office` and the flags around it) is part of this release, so a pinned
 install opens it too. Run `anvil dashboard --help` to see what your install supports; the
-manual is [docs/USAGE.md](docs/USAGE.md). `0.3.0` is a prepared candidate, not yet
-published: until the release is approved, the npm registry still serves `0.2.1`.
+manual is [docs/USAGE.md](docs/USAGE.md). The publication record for this version is
+[docs/evidence/2026-12-18-release-publication.md](docs/evidence/2026-12-18-release-publication.md).
 
 ## What a finding looks like
 

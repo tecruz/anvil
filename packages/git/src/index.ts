@@ -25,9 +25,10 @@ import {
   readdirSync,
   readSync,
   realpathSync,
+  statSync,
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import { AnvilError, ErrorCode, pathWithin, runProcess } from '@anvil/core'
+import { AnvilError, ErrorCode, pathWithin, resolveCommand, runProcess } from '@anvil/core'
 import { withDirectoryLock } from './lock.ts'
 
 export interface RunResult {
@@ -114,6 +115,164 @@ export function clearGitRepositoryOverrides(env: NodeJS.ProcessEnv = process.env
     if (overrides.has(key.toUpperCase())) delete copy[key]
   }
   return copy
+}
+
+/**
+ * The version support seen per Git execution identity.
+ *
+ * The key includes the executable's file identity (not just its pathname), the directory
+ * and environment the probe ran in, and which runner function will execute. Replacing the
+ * binary or switching wrappers therefore cannot inherit an obsolete answer.
+ */
+const noLazyFetchSupport = new Map<string, boolean>()
+const runnerIdentities = new WeakMap<GitRunner, number>()
+let nextRunnerIdentity = 0
+
+function runnerIdentity(run: GitRunner | undefined): string {
+  if (run === undefined) return 'default'
+  let identity = runnerIdentities.get(run)
+  if (identity === undefined) {
+    nextRunnerIdentity += 1
+    identity = nextRunnerIdentity
+    runnerIdentities.set(run, identity)
+  }
+  return String(identity)
+}
+
+/** A cache key for this exact execution, or null when the executable cannot be identified. */
+function noLazyFetchCacheKey(options: NoLazyFetchOptions, executable: string): string | null {
+  let instance: string
+  try {
+    const real = realpathSync.native(executable)
+    const info = statSync(real, { bigint: true })
+    instance = [real, info.dev, info.ino, info.size, info.mtimeNs].join(':')
+  } catch {
+    // A path that does not name a real file cannot be checked for replacement, so its
+    // answer is never reused.
+    return null
+  }
+  const env = options.env ?? process.env
+  const environment = Object.keys(env)
+    .sort()
+    .map((name) => `${name}=${env[name] ?? ''}`)
+    .join('\0')
+  return [instance, options.cwd, environment, runnerIdentity(options.run)].join('\0')
+}
+
+/** Test seam: forget the cached version answers. */
+export function resetNoLazyFetchSupportForTests(): void {
+  noLazyFetchSupport.clear()
+}
+
+export interface NoLazyFetchOptions {
+  cwd: string
+  env?: NodeJS.ProcessEnv
+  /** The Git executable the operation will run; resolved from `env` when omitted. */
+  executable?: string
+  /**
+   * The exact runner the operation will use. When supplied, both the version probe and
+   * the promisor probe run through it, so an injected Git cannot disagree with the one
+   * whose capabilities were checked.
+   */
+  run?: GitRunner
+  /**
+   * Refuse (throw) when this Git predates `--no-lazy-fetch`. Without it the call keeps the
+   * older compatibility answer: no flag for an ordinary repository, the flag (and thus a
+   * failed command) for a promisor one. Object-reading callers set this.
+   */
+  requireSupported?: boolean
+  /** Test seam: the `git --version` probe for that executable. */
+  probeVersion?: (executable: string, options: RunOptions) => Promise<RunResult>
+  /** Test seam: the promisor configuration probe for that repository. */
+  probePromisor?: (cwd: string, options: { env?: NodeJS.ProcessEnv }) => Promise<PromisorRemoteProbe>
+}
+
+/**
+ * Whether `--no-lazy-fetch` may be passed in this environment.
+ *
+ * The flag is Git 2.45+. On an older Git an ordinary repository must keep working, so the
+ * flag is dropped -- but a configured promisor remote still asks for it: the read then
+ * fails closed instead of triggering an implicit fetch.
+ *
+ * Capability is scoped to the Git executable this operation will actually run, resolved
+ * from its own environment and cached per executable: a process started with a modern Git
+ * must not decide for a call whose PATH selects an older one. The version probe runs with
+ * the operation's cwd and environment, and the promisor probe runs against the same
+ * executable and the operation's own directory -- a linked worktree can carry its own
+ * configuration and conditional includes. Only Git version support is cached: repository
+ * configuration can change between dashboard refreshes.
+ *
+ * On an older Git the promisor answer is only a point-in-time read: configuration changed
+ * between the probe and the read cannot be seen, because that Git has no flag to bind the
+ * two. That is sufficient for callers that only need a conservative best effort, but not
+ * for object-reading operations. Those call {@link noLazyFetchArgs}, which sets
+ * `requireSupported` and refuses instead of promising a no-fetch guarantee this Git
+ * cannot enforce.
+ */
+export async function useNoLazyFetch(options: NoLazyFetchOptions): Promise<boolean> {
+  const env = options.env ?? process.env
+  const executable = options.executable ?? resolveCommand('git', { env })?.path ?? 'git'
+  const cacheKey = noLazyFetchCacheKey(options, executable)
+  let supported = cacheKey === null ? undefined : noLazyFetchSupport.get(cacheKey)
+  if (supported === undefined) {
+    const probe =
+      options.probeVersion ??
+      (options.run === undefined
+        ? (file: string, runOptions: RunOptions) => runProcess(file, ['--version'], runOptions)
+        : (_file: string, runOptions: RunOptions) => options.run!(['--version'], runOptions))
+    let version: RunResult
+    try {
+      version = await probe(executable, gitProcessOptions({ cwd: options.cwd, env }))
+    } catch {
+      // Git cannot be started with this environment. Keep the guard (fail closed) and do
+      // not cache the answer: a later call with a usable PATH must be able to probe again.
+      return true
+    }
+    const match = /git version (\d+)\.(\d+)/.exec(version.stdout)
+    supported =
+      version.exitCode !== 0 || match === null
+        ? true
+        : Number(match[1]) > 2 || (Number(match[1]) === 2 && Number(match[2]) >= 45)
+    if (cacheKey !== null) noLazyFetchSupport.set(cacheKey, supported)
+  }
+  if (supported) return true
+  if (options.requireSupported === true) {
+    // On Git before 2.45 there is no operation-level way to forbid an implicit lazy
+    // fetch. Proceeding on a point-in-time configuration observation would be a promise
+    // this Git cannot keep, so an object-reading caller refuses instead.
+    throw new AnvilError(
+      ErrorCode.PreflightFailed,
+      'This Git is older than 2.45 and cannot guarantee a metadata read will not fetch missing objects',
+      {
+        hint: 'Upgrade Git to 2.45 or newer before retrying this operation.',
+      },
+    )
+  }
+  try {
+    // Same execution as the version probe: configuration is read through the runner that
+    // will run the operation, not from whichever `git` happens to be first on another PATH.
+    const promisor =
+      options.probePromisor === undefined
+        ? await probePromisorRemote(options.cwd, {
+            env,
+            ...(options.run === undefined ? {} : { run: options.run }),
+          })
+        : await options.probePromisor(options.cwd, { env })
+    return promisor.present
+  } catch {
+    // An unreadable configuration cannot prove a promisor remote absent.
+    return true
+  }
+}
+
+/**
+ * The argv prefix an object-reading Git operation must use.
+ *
+ * Either Git supports `--no-lazy-fetch`, or this throws rather than run an operation that
+ * an older Git could allow to fetch through a mutable configuration.
+ */
+export async function noLazyFetchArgs(options: NoLazyFetchOptions): Promise<string[]> {
+  return (await useNoLazyFetch({ ...options, requireSupported: true })) ? ['--no-lazy-fetch'] : []
 }
 
 /** The process options {@link git} runs with. Exported so the timeout policy is testable. */
@@ -634,18 +793,6 @@ export function parseWorktreeListPorcelainZ(output: string): WorktreePorcelainEn
   return entries
 }
 
-const WORKTREE_PORCELAIN_Z_ARGS = [
-  '--no-pager',
-  '--no-optional-locks',
-  '--no-lazy-fetch',
-  '-c',
-  'core.fsmonitor=false',
-  'worktree',
-  'list',
-  '--porcelain',
-  '-z',
-] as const
-
 /**
  * List registered worktrees through the read-only NUL-safe porcelain form.
  *
@@ -658,10 +805,24 @@ export async function listWorktreesPorcelainZ(
   options: { env?: NodeJS.ProcessEnv; run?: GitRunner } = {},
 ): Promise<WorktreePorcelainEntry[]> {
   const run = options.run ?? git
-  const result = await run([...WORKTREE_PORCELAIN_Z_ARGS], {
-    cwd,
-    env: readOnlyGitEnv(options.env ?? process.env),
-  })
+  const env = readOnlyGitEnv(options.env ?? process.env)
+  // The capability probe gets the same environment the operation runs with: a runner or
+  // wrapper that selects behaviour from the environment must not see a different context.
+  const lazyGuard = await noLazyFetchArgs({ cwd, env, run })
+  const result = await run(
+    [
+      '--no-pager',
+      '--no-optional-locks',
+      ...lazyGuard,
+      '-c',
+      'core.fsmonitor=false',
+      'worktree',
+      'list',
+      '--porcelain',
+      '-z',
+    ],
+    { cwd, env },
+  )
   if (result.exitCode !== 0 || result.stderr.trim() !== '') {
     const detail = result.stderr.trim() || `exit ${result.exitCode}`
     throw new Error(`git worktree list --porcelain -z failed: ${detail}`)
@@ -995,10 +1156,14 @@ export async function worktreeStatus(
   options: WorktreeStatusOptions = {},
 ): Promise<WorktreeStatus> {
   // The dashboard calls this on every load/refresh, so every probe must be read-only: no index
-  // refresh, no fsmonitor/filter helpers, no lazy fetch. On Git older than 2.45 the unknown
-  // --no-lazy-fetch option fails closed rather than silently fetching.
+  // refresh, no fsmonitor/filter helpers, no lazy fetch. `--no-lazy-fetch` exists only in Git
+  // 2.45+, so an older Git gets it only when a promisor remote makes the read worth failing
+  // closed: dropping it there would let an implicit fetch run.
   const readEnv = readOnlyGitEnv(options.env ?? process.env)
-  const base = ['--no-optional-locks', '--no-lazy-fetch', '-c', 'core.fsmonitor=false']
+  // The probe and the operation share one environment, so a wrapper cannot observe a
+  // different execution context while deciding capability.
+  const lazyGuard = await noLazyFetchArgs({ cwd, env: readEnv, run })
+  const base = ['--no-optional-locks', ...lazyGuard, '-c', 'core.fsmonitor=false']
   const optionsWithEnv = { cwd, env: readEnv }
   let call: (args: string[]) => Promise<RunResult>
 
@@ -1044,7 +1209,7 @@ export async function worktreeStatus(
         [
           '--no-pager',
           '--no-optional-locks',
-          '--no-lazy-fetch',
+          ...lazyGuard,
           '-c',
           'core.fsmonitor=false',
           '-c',

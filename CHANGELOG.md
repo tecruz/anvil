@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.1] - Unreleased
+
+### Fixed
+
+- Office rechecks linked worktree membership, claim state and snapshot validity under the dispatch locks before launch. Unresolved orders continue to block renamed slots.
+- Verification preserves checks in distinct directories and reports failing directories. Dashboard refreshes resample HEAD and keep failures visible.
+- Ship honors configured command probing. Doctor excludes display-only workflow text and ADR references from CI and tracker evidence.
+- Read-only metadata probes support older Git releases and recheck promisor configuration on each request. Object-reading operations (including HEAD revision sampling and worktree membership reads) refuse Git older than 2.45, which has no operation-level way to forbid an implicit lazy fetch.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added

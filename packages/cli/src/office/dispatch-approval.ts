@@ -37,7 +37,10 @@ export function escapeTerminalText(text: string): string {
  * Every field that could come from a repository, a ticket or the operator is escaped; the
  * order id is anvil's own hex but is escaped too, so the rule is uniform.
  */
-export function renderDispatchApproval(order: DispatchOrder): string {
+export function renderDispatchApproval(
+  order: DispatchOrder,
+  extras: { worktreePath?: string; launchNote?: string } = {},
+): string {
   const ticket = order.ticket === null ? 'none' : `${order.ticket.key} (${order.ticket.provider} ${order.ticket.id})`
   const lines = [
     '',
@@ -45,11 +48,13 @@ export function renderDispatchApproval(order: DispatchOrder): string {
     `  Repository:  ${escapeTerminalText(order.repositoryRoot)} (slot ${escapeTerminalText(order.slotId)})`,
     `  Issue:       ${escapeTerminalText(ticket)}`,
     `  Claim:       ${escapeTerminalText(order.claimKey)} on ${escapeTerminalText(order.branch)}`,
+    ...(extras.worktreePath === undefined ? [] : [`  Worktree:    ${escapeTerminalText(extras.worktreePath)}`]),
     '  Instruction:',
     `    ${escapeTerminalText(order.instruction)}`,
     '',
     `Type the order id (${escapeTerminalText(order.orderId)}) to approve.`,
     'Anything else, including an empty line, refuses it.',
+    ...(extras.launchNote === undefined ? [] : ['', escapeTerminalText(extras.launchNote)]),
     '',
     '> ',
   ]
@@ -135,6 +140,10 @@ export async function approveDispatchOrder(options: {
    * no longer a review of what would launch.
    */
   isCurrent?: () => boolean
+  /** The worktree the order would run in, shown in the review. */
+  worktreePath?: string
+  /** What approval permits in this session, shown in the review. */
+  launchNote?: string
   /** Injected by tests, so the pending deadline can be pinned. */
   now?: () => Date
 }): Promise<DispatchApprovalResult> {
@@ -166,7 +175,12 @@ export async function approveDispatchOrder(options: {
   }
 
   const approval = options.authority.issueApproval(options.binding, before.order.orderId)
-  output.write(renderDispatchApproval(before.order))
+  output.write(
+    renderDispatchApproval(before.order, {
+      ...(options.worktreePath === undefined ? {} : { worktreePath: options.worktreePath }),
+      ...(options.launchNote === undefined ? {} : { launchNote: options.launchNote }),
+    }),
+  )
   const typed = await readLine(input, output, options.signal)
   if (typed === null) {
     output.write('\nDispatch cancelled: the Office is shutting down.\n')

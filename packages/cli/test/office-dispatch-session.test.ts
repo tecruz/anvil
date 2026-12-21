@@ -16,9 +16,11 @@ import { buildDispatchSelections } from '../src/office/dispatch-selections.ts'
 import { createDispatchSession } from '../src/office/dispatch-session.ts'
 import {
   type DispatchStore,
+  dispatchClaimIdentity,
   dispatchInstructionDigest,
   prepareDispatchStore,
   readOrder,
+  withDispatchLock,
 } from '../src/office/dispatch-store.ts'
 
 const roots: string[] = []
@@ -298,9 +300,48 @@ describe('the dispatch session', () => {
     }
   })
 
+  test('a launch that throws ends the approved order instead of leaving it approved', async () => {
+    const term = terminal()
+    let reachedLaunch: () => void = () => {}
+    const launched = new Promise<void>((resolve) => {
+      reachedLaunch = resolve
+    })
+    const session = createDispatchSession({
+      store,
+      sessionId: 's',
+      input: term.input,
+      output: term.output,
+      launch: async () => {
+        reachedLaunch()
+        throw new Error('Timed out waiting for the dispatch lock')
+      },
+    })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const { orderId } = await wiring.createPendingOrder({
+        selection,
+        instruction: INSTRUCTION,
+        instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+        sessionId: 's',
+      })
+      term.input.write(`${orderId}\n`)
+      await launched
+      await session.close()
+      const after = readOrder(store, orderId)
+      assert.equal(after.state === 'present' ? after.order.state : null, 'REFUSED')
+    } finally {
+      await session.close()
+    }
+  })
+
   test('closing the session aborts a launch that is still running', async () => {
     const term = terminal()
     let aborted = false
+    let isCurrent = () => false
     let reachedLaunch: () => void = () => {}
     const launched = new Promise<void>((resolve) => {
       reachedLaunch = resolve
@@ -312,6 +353,7 @@ describe('the dispatch session', () => {
       output: term.output,
       launch: (input) =>
         new Promise((resolve) => {
+          isCurrent = input.isCurrent
           reachedLaunch()
           input.signal.addEventListener('abort', () => {
             aborted = true
@@ -334,9 +376,52 @@ describe('the dispatch session', () => {
       term.input.write(`${orderId}\n`)
       // Wait until the launch is actually running, then shut down.
       await launched
+      assert.equal(isCurrent(), true)
+      session.update(snapshot())
+      assert.equal(isCurrent(), false)
       await session.close()
       assert.equal(aborted, true)
     } finally {
+      await session.close()
+    }
+  })
+
+  test('shutdown after a typed approval ends the order, not approved forever', async () => {
+    const term = terminal()
+    let launches = 0
+    const session = createDispatchSession({
+      store,
+      sessionId: 's',
+      input: term.input,
+      output: term.output,
+      launch: async () => {
+        launches += 1
+        return { outcome: 'COMPLETED', detail: 'fake' }
+      },
+    })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const instruction = 'Fix the failing test.'
+      const { orderId } = await wiring.createPendingOrder({
+        selection,
+        instruction,
+        instructionDigest: dispatchInstructionDigest(instruction),
+        sessionId: 's',
+      })
+      await new Promise((resolve) => setImmediate(resolve))
+      // The answer and the shutdown race: the approval may be typed, but the session is
+      // closed before it can launch. The order must not stay LAUNCH-APPROVED.
+      term.input.write(`${orderId}\n`)
+      await session.close()
+      assert.equal(launches, 0)
+      const read = readOrder(store, orderId)
+      assert.equal(read.state === 'present' ? read.order.state : null, 'REFUSED')
+    } finally {
+      term.input.end()
       await session.close()
     }
   })
@@ -379,6 +464,108 @@ describe('the dispatch session', () => {
         )
       }
     } finally {
+      term.input.end()
+      await session.close()
+    }
+  })
+
+  test('a queued approval whose review was replaced is cancelled without a prompt', async () => {
+    const term = terminal()
+    const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const create = async (): Promise<string> =>
+        (
+          await wiring.createPendingOrder({
+            selection,
+            instruction: INSTRUCTION,
+            instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+            sessionId: 's',
+          })
+        ).orderId
+      const first = await create()
+      const second = await create()
+      await new Promise((resolve) => setImmediate(resolve))
+      // A refresh replaces the whole selection set while the first prompt waits.
+      const refreshed = snapshot()
+      refreshed.snapshotAt = '2026-12-16T10:00:01.000Z'
+      session.update(refreshed)
+      // Answering the first prompt finds the review stale; the queued second order must
+      // then be cancelled silently rather than shown as another terminal prompt.
+      term.input.write(`${first}\n`)
+      const deadline = Date.now() + 5_000
+      for (;;) {
+        const read = readOrder(store, second)
+        if (read.state === 'present' && read.order.state === 'CANCELLED') break
+        if (Date.now() > deadline) assert.fail(`the stale queued order was not cancelled: ${JSON.stringify(read)}`)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.doesNotMatch(term.text(), new RegExp(`Type the order id \\(${second}\\)`))
+    } finally {
+      term.input.end()
+      await session.close()
+    }
+  })
+
+  test('an order is not created from a selection a refresh replaced while it waited for the lock', async () => {
+    const term = terminal()
+    const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })
+    let release: () => void = () => {}
+    let lock: Promise<void> | undefined
+    let lockSettled: Promise<void> | undefined
+    let creating: Promise<unknown> | undefined
+    let creatingSettled: Promise<unknown> | undefined
+    try {
+      session.update(snapshot())
+      const wiring = session.wiring
+      assert.ok(wiring !== null)
+      const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
+      assert.ok(selection !== null)
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let holding: () => void = () => {}
+      const held = new Promise<void>((resolve) => {
+        holding = resolve
+      })
+      lock = withDispatchLock({ store, claimIdentity: dispatchClaimIdentity(selection) }, async () => {
+        holding()
+        await gate
+      })
+      lockSettled = lock.then(
+        () => undefined,
+        () => undefined,
+      )
+      const lockAttempt = lock
+      assert.ok(lockAttempt !== undefined)
+      // If the lock rejects before entering its callback, fail now instead of hanging on `held`.
+      await Promise.race([held, lockAttempt])
+      creating = wiring.createPendingOrder({
+        selection,
+        instruction: INSTRUCTION,
+        instructionDigest: dispatchInstructionDigest(INSTRUCTION),
+        sessionId: 's',
+      })
+      // Observe a rejection even if an intervening assertion fails before awaiting it.
+      creatingSettled = creating.then(
+        () => undefined,
+        () => undefined,
+      )
+      const refreshed = snapshot()
+      refreshed.snapshotAt = '2026-12-16T10:00:01.000Z'
+      session.update(refreshed)
+      release()
+      await assert.rejects(creating, /no longer available/)
+      await lock
+    } finally {
+      // Always release the gate and settle the lock and creation attempts: an intervening
+      // failure must not leave an in-process lock contender behind.
+      release()
+      await Promise.allSettled([lock, lockSettled, creating, creatingSettled])
       term.input.end()
       await session.close()
     }

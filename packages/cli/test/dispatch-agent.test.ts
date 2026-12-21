@@ -108,12 +108,10 @@ describe('the dispatch agent command', () => {
     assert.deepEqual(credentials, [DISPATCH_MODEL_CREDENTIAL])
   })
 
-  test('a relative binary, a prompt outside the worktree or a bad port is refused', () => {
+  test('a relative binary, a relative prompt or a bad port is refused', () => {
     assert.throws(() => dispatchAgentCommand(options({ opencodeBinary: 'opencode' })), /absolute/)
-    assert.throws(
-      () => dispatchAgentCommand(options({ promptPath: join(process.cwd(), 'elsewhere', 'prompt.md') })),
-      /inside the claim worktree/,
-    )
+    assert.throws(() => dispatchAgentCommand(options({ promptPath: 'prompt.md' })), /absolute/)
+    assert.throws(() => dispatchAgentCommand(options({ promptPath: worktree })), /artifact/)
     assert.throws(() => dispatchAgentCommand(options({ proxyPort: 0 })), /port/)
     assert.throws(() => dispatchAgentCommand(options({ modelCredential: '' })), /credential/)
   })

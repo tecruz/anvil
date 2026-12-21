@@ -7,7 +7,16 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
@@ -36,6 +45,7 @@ import {
   readDispatchReceipt,
   readDispatchResolution,
   readOrder,
+  reconcileDispatchBlocks,
   recordDispatchResolution,
   releaseDispatchBlock,
   transitionOrder,
@@ -302,6 +312,200 @@ describe('orders in a real store', () => {
     assert.ok(listOrderIds(own).includes(fresh))
     assert.ok(existsSync(join(own.orders, unknown)))
     assert.ok(existsSync(join(own.receipts, `${unknown}.jsonl`)))
+  })
+
+  test('retention never prunes an order a durable block still names', () => {
+    // Pruning it would leave a block with no order, and that block refuses every later
+    // launch and release until an operator removes it by hand.
+    const own = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-dispatch-retention-block-') })
+    const created = new Date('2026-01-01T00:00:00.000Z')
+    const held = orderId()
+    createOrder({ store: own, target: target(), instruction: INSTRUCTION, now: created, orderId: held })
+    transitionOrder({ store: own, orderId: held, to: 'CANCELLED', now: created })
+    const claim = dispatchClaimIdentity(target())
+    createDispatchBlock({ store: own, claimIdentity: claim, orderId: held })
+    const pruned = pruneTerminalOrders({ store: own, now: new Date('2026-12-16T12:00:00.000Z') })
+    assert.equal(pruned.includes(held), false)
+    assert.ok(existsSync(join(own.orders, held)))
+    // Once the block is gone, the same order is ordinary retention again.
+    releaseDispatchBlock({ store: own, claimIdentity: claim, orderId: held })
+    assert.deepEqual(pruneTerminalOrders({ store: own, now: new Date('2026-12-16T12:00:00.000Z') }), [held])
+  })
+
+  test('reconciliation releases provably pre-spawn and terminal blocks, and preserves uncertain ones', () => {
+    const own = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-dispatch-reconcile-') })
+    let sequence = 0
+    const create = (): { orderId: string; claimIdentity: string } => {
+      sequence += 1
+      const claimTarget = target({
+        claimKey: `gh-${100 + sequence}`,
+        branch: `gh-${100 + sequence}-fix`,
+        ticket: { provider: 'github', id: String(100 + sequence), key: `gh-${100 + sequence}` },
+      })
+      const id = orderId()
+      createOrder({ store: own, target: claimTarget, instruction: INSTRUCTION, orderId: id })
+      return { orderId: id, claimIdentity: dispatchClaimIdentity(claimTarget) }
+    }
+
+    // Crash after the block, before the spawn transition: provably no child.
+    const approved = create()
+    transitionOrder({ store: own, orderId: approved.orderId, to: 'LAUNCH-APPROVED' })
+    createDispatchBlock({ store: own, claimIdentity: approved.claimIdentity, orderId: approved.orderId })
+
+    // Crash after a terminal transition, before the block was released.
+    const completed = create()
+    transitionOrder({ store: own, orderId: completed.orderId, to: 'LAUNCH-APPROVED' })
+    const completedOrder = readOrder(own, completed.orderId)
+    assert.ok(completedOrder.state === 'present')
+    createDispatchReceipt({
+      store: own,
+      order: completedOrder.order,
+      approval: { typed: completed.orderId, at: new Date().toISOString() },
+    })
+    transitionOrder({ store: own, orderId: completed.orderId, to: 'DISPATCHED-UNCERTAIN' })
+    transitionOrder({ store: own, orderId: completed.orderId, to: 'COMPLETED' })
+    createDispatchBlock({ store: own, claimIdentity: completed.claimIdentity, orderId: completed.orderId })
+
+    // A child may still be running: this one is preserved.
+    const uncertain = create()
+    transitionOrder({ store: own, orderId: uncertain.orderId, to: 'LAUNCH-APPROVED' })
+    transitionOrder({ store: own, orderId: uncertain.orderId, to: 'DISPATCHED-UNCERTAIN' })
+    createDispatchBlock({ store: own, claimIdentity: uncertain.claimIdentity, orderId: uncertain.orderId })
+
+    const report = reconcileDispatchBlocks({ store: own })
+    const released = report.released.map((entry) => entry.orderId)
+    assert.ok(released.includes(approved.orderId))
+    assert.ok(released.includes(completed.orderId))
+    const approvedRead = readOrder(own, approved.orderId)
+    assert.equal(approvedRead.state === 'present' ? approvedRead.order.state : null, 'REFUSED')
+    assert.equal(readDispatchBlock(own, approved.claimIdentity).state, 'absent')
+    assert.equal(readDispatchBlock(own, completed.claimIdentity).state, 'absent')
+    assert.deepEqual(
+      report.preserved.map((entry) => entry.orderId),
+      [uncertain.orderId],
+    )
+    assert.equal(readDispatchBlock(own, uncertain.claimIdentity).state, 'present')
+  })
+
+  test('a receipt outcome without its order transition is preserved, never guessed', () => {
+    // The crash window between finalizing the receipt and moving the order: the receipt
+    // says COMPLETED but the order is still uncertain. Reconciliation must not adopt it.
+    const own = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-dispatch-receipt-window-') })
+    const id = orderId()
+    const claimTarget = target({ claimKey: 'gh-window', branch: 'gh-window-fix' })
+    const order = createOrder({ store: own, target: claimTarget, instruction: INSTRUCTION, orderId: id })
+    transitionOrder({ store: own, orderId: id, to: 'LAUNCH-APPROVED' })
+    createDispatchReceipt({ store: own, order, approval: { typed: id, at: new Date().toISOString() } })
+    transitionOrder({ store: own, orderId: id, to: 'DISPATCHED-UNCERTAIN' })
+    finalizeDispatchReceipt({ store: own, orderId: id, outcome: 'COMPLETED', detail: 'exit-code:0' })
+    const claimIdentity = dispatchClaimIdentity(claimTarget)
+    createDispatchBlock({ store: own, claimIdentity, orderId: id })
+    const report = reconcileDispatchBlocks({ store: own })
+    assert.deepEqual(
+      report.preserved.map((entry) => entry.orderId),
+      [id],
+    )
+    assert.equal(readDispatchBlock(own, claimIdentity).state, 'present')
+  })
+
+  test('a block whose order is gone is preserved until an operator discards it', () => {
+    const own = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-dispatch-orphan-') })
+    const claim = dispatchClaimIdentity(target())
+    const missing = orderId()
+    createDispatchBlock({ store: own, claimIdentity: claim, orderId: missing })
+    const kept = reconcileDispatchBlocks({ store: own })
+    assert.deepEqual(kept.released, [])
+    assert.equal(kept.preserved[0]?.claimIdentity, claim)
+    assert.match(kept.preserved[0]?.reason ?? '', /order named by the block is missing/)
+    assert.equal(readDispatchBlock(own, claim).state, 'present')
+    // Explicit recovery names the exact block incarnation, not just its claim.
+    const token = kept.preserved[0]?.recoveryToken
+    assert.ok(token)
+    assert.throws(() => reconcileDispatchBlocks({ store: own, discard: ['0'.repeat(32)] }), /No dispatch block matches/)
+    const discarded = reconcileDispatchBlocks({ store: own, discard: [token] })
+    assert.equal(discarded.discarded[0]?.claimIdentity, claim)
+    assert.equal(readDispatchBlock(own, claim).state, 'absent')
+    const evidence = readdirSync(own.receipts).find((name) => name === `${claim}.${token}.block-discard.json`)
+    assert.ok(evidence, 'the operator recovery is recorded')
+    assert.match(readFileSync(join(own.receipts, evidence), 'utf8'), new RegExp(token))
+  })
+
+  test('discard refuses a readable uncertain order, even when its recorded child is live', () => {
+    const own = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-dispatch-discard-uncertain-') })
+    const claimTarget = target({ claimKey: 'gh-live', branch: 'gh-live-fix' })
+    const id = orderId()
+    createOrder({ store: own, target: claimTarget, instruction: INSTRUCTION, orderId: id })
+    transitionOrder({ store: own, orderId: id, to: 'LAUNCH-APPROVED' })
+    transitionOrder({ store: own, orderId: id, to: 'DISPATCHED-UNCERTAIN' })
+    const claim = dispatchClaimIdentity(claimTarget)
+    createDispatchBlock({ store: own, claimIdentity: claim, orderId: id })
+    writeFileSync(
+      join(own.orders, id, 'child.json'),
+      `${JSON.stringify({ schemaVersion: 1, orderId: id, pid: process.pid, startedAt: new Date().toISOString() })}\n`,
+    )
+    const kept = reconcileDispatchBlocks({ store: own })
+    const token = kept.preserved.find((entry) => entry.orderId === id)?.recoveryToken
+    assert.ok(token)
+    assert.throws(
+      () => reconcileDispatchBlocks({ store: own, discard: [token], acceptUncertainty: true }),
+      /readable and DISPATCHED-UNCERTAIN/,
+    )
+    assert.equal(readDispatchBlock(own, claim).state, 'present')
+  })
+
+  test('a malformed block has an explicit token-bound recovery', () => {
+    const own = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-dispatch-malformed-') })
+    const claim = 'c'.repeat(64)
+    writeFileSync(join(own.locks, `${claim}.block`), '{not json\n')
+    const kept = reconcileDispatchBlocks({ store: own })
+    const entry = kept.preserved.find((candidate) => candidate.claimIdentity === claim)
+    assert.equal(entry?.orderId, null)
+    const token = entry?.recoveryToken
+    assert.ok(token)
+    assert.throws(() => reconcileDispatchBlocks({ store: own, discard: [token] }), /accept-uncertainty/)
+    const discarded = reconcileDispatchBlocks({ store: own, discard: [token], acceptUncertainty: true })
+    assert.equal(discarded.discarded[0]?.claimIdentity, claim)
+    assert.equal(readDispatchBlock(own, claim).state, 'absent')
+    assert.equal(existsSync(join(own.receipts, `${claim}.${token}.block-discard.json`)), true)
+  })
+
+  test('two damaged incarnations of one claim can each be recovered', () => {
+    // The discard evidence is create-only per incarnation. Naming it by claim alone made
+    // the second legitimate recovery fail with "a different discard is already recorded".
+    const own = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-dispatch-repeat-') })
+    const claim = 'f'.repeat(64)
+    const recover = (contents: string): string => {
+      writeFileSync(join(own.locks, `${claim}.block`), contents)
+      const kept = reconcileDispatchBlocks({ store: own })
+      const token = kept.preserved.find((entry) => entry.claimIdentity === claim)?.recoveryToken
+      assert.ok(token)
+      const discarded = reconcileDispatchBlocks({ store: own, discard: [token], acceptUncertainty: true })
+      assert.equal(discarded.discarded[0]?.claimIdentity, claim)
+      assert.equal(readDispatchBlock(own, claim).state, 'absent')
+      return token
+    }
+    const first = recover('{not json\n')
+    const second = recover('{still not json, and a different incarnation\n')
+    assert.notEqual(first, second, 'a later block has its own recovery token')
+    const evidence = readdirSync(own.receipts).filter((name) => name.endsWith('.block-discard.json'))
+    assert.deepEqual(
+      evidence.sort(),
+      [`${claim}.${first}.block-discard.json`, `${claim}.${second}.block-discard.json`].sort(),
+    )
+  })
+
+  test('a recovery token cannot remove a later block for the same claim', () => {
+    const own = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-dispatch-token-bind-') })
+    const claim = 'd'.repeat(64)
+    const first = orderId()
+    createDispatchBlock({ store: own, claimIdentity: claim, orderId: first })
+    const token = reconcileDispatchBlocks({ store: own }).preserved[0]?.recoveryToken
+    assert.ok(token)
+    // The inspected block is replaced by another incarnation for the same claim.
+    unlinkSync(join(own.locks, `${claim}.block`))
+    createDispatchBlock({ store: own, claimIdentity: claim, orderId: orderId() })
+    assert.throws(() => reconcileDispatchBlocks({ store: own, discard: [token] }), /No dispatch block matches/)
+    assert.equal(readDispatchBlock(own, claim).state, 'present')
   })
 
   test('a durable block is create-only and releases only after a resolution record', () => {
