@@ -7,7 +7,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,6 +25,13 @@ import {
   transitionOrder,
   withDispatchLock,
 } from '../src/office/dispatch-store.ts'
+import {
+  describeDispatchChild,
+  type ManagedDispatchChild,
+  startDispatchChild,
+  waitForMarker,
+  withDispatchChildren,
+} from './dispatch-process-helper.ts'
 
 const CLI = join(import.meta.dirname, '..', 'src', 'main.ts')
 const roots: string[] = []
@@ -195,8 +202,8 @@ describe('release versus an Office dispatch', () => {
   })
 
   test('a release holds the dispatch lock through its destructive step, even on first use', {
-    timeout: 120_000,
-  }, async () => {
+    timeout: 180_000,
+  }, async (t) => {
     // The regression: with no order store yet, release used to skip the lock entirely, so
     // a dispatch could create the store and start between release's check and removal.
     const base = temp('anvil-release-first-use-')
@@ -243,45 +250,69 @@ await releaseWithDispatchGuard({
   deleteBranch: false,
   release: async (claim) => {
     writeFileSync(process.env.ENTERED, claim.key)
-    while (!existsSync(process.env.FINISH)) await new Promise((resolve) => setTimeout(resolve, 20))
+    // Bounded on purpose: a failed assertion in the parent must not leave this gate
+    // holding the dispatch lock forever.
+    const deadline = Date.now() + Number(process.env.GATE_TIMEOUT_MS)
+    while (!existsSync(process.env.FINISH)) {
+      if (Date.now() >= deadline) throw new Error('the release gate was never opened')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
     return { claim, worktreeRemoved: true, branchDeleted: false }
   },
 })
 `,
     )
-    const child = spawn(process.execPath, [script], {
-      env: { ...env, REPO_ROOT: repo, CLAIM_KEY: key, ENTERED: entered, FINISH: finish },
-      stdio: ['ignore', 'ignore', 'pipe'],
-    })
-    let stderr = ''
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', (chunk: string) => {
-      stderr += chunk
-    })
-    const exited = new Promise<void>((resolve, reject) => {
-      child.on('error', reject)
-      child.on('exit', (code) =>
-        code === 0 ? resolve() : reject(new Error(`release child exited ${code}: ${stderr}`)),
-      )
-    })
-    const deadline = Date.now() + 30_000
-    while (!existsSync(entered)) {
-      if (Date.now() > deadline) throw new Error(`the release child never entered its removal step: ${stderr}`)
-      await new Promise((resolve) => setTimeout(resolve, 20))
-    }
+    const children: ManagedDispatchChild[] = []
+    let dispatched: Promise<void> | undefined
+    let dispatchedSettled: Promise<void> | undefined
+    let finishWritten = false
+    await withDispatchChildren(children, async () => {
+      const release = startDispatchChild({
+        file: process.execPath,
+        args: [script],
+        env: { ...env, REPO_ROOT: repo, CLAIM_KEY: key, ENTERED: entered, FINISH: finish, GATE_TIMEOUT_MS: '120000' },
+        role: 'release holder',
+      })
+      children.push(release)
+      try {
+        await waitForMarker({ path: entered, child: release, timeoutMs: 120_000, signal: t.signal })
 
-    // The release is now between its check and its removal, holding the lock. A dispatch
-    // that starts here must wait, not create a block and spawn.
-    const store = prepareDispatchStore(repo, env)
-    let dispatchEntered = false
-    const dispatched = withDispatchLock({ store, claimIdentity: 'a'.repeat(64) }, async () => {
-      dispatchEntered = true
+        // The release is now between its check and its removal, holding the lock. A dispatch
+        // that starts here must wait, not create a block and spawn.
+        const store = prepareDispatchStore(repo, env)
+        let dispatchEntered = false
+        dispatched = withDispatchLock({ store, claimIdentity: 'a'.repeat(64) }, async () => {
+          dispatchEntered = true
+        })
+        // Observe a rejection even if an intervening assertion fails before awaiting it.
+        dispatchedSettled = dispatched.then(
+          () => undefined,
+          () => undefined,
+        )
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        assert.equal(dispatchEntered, false, 'the release still holds the dispatch lock')
+        writeFileSync(finish, '')
+        finishWritten = true
+        await dispatched
+        assert.equal(dispatchEntered, true, 'the dispatch proceeds once the release is done')
+        const result = await release.closedWithin(120_000, t.signal)
+        assert.equal(result.code, 0, describeDispatchChild(release.role, result))
+      } finally {
+        // Open the gate first so a live release can finish, then settle the pending lock
+        // operation. A failed gate write must still terminate the release: its lock is what
+        // lets the dispatch settle. `withDispatchChildren` surfaces a termination failure.
+        if (!finishWritten) {
+          try {
+            writeFileSync(finish, '')
+            finishWritten = true
+          } catch {
+            await release.stop().catch(() => {
+              // The cached stop failure is reported by `withDispatchChildren`.
+            })
+          }
+        }
+        await Promise.allSettled([dispatched, dispatchedSettled])
+      }
     })
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    assert.equal(dispatchEntered, false, 'the release still holds the dispatch lock')
-    writeFileSync(finish, '')
-    await dispatched
-    assert.equal(dispatchEntered, true, 'the dispatch proceeds once the release is done')
-    await exited
   })
 })

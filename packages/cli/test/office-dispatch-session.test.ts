@@ -514,13 +514,17 @@ describe('the dispatch session', () => {
   test('an order is not created from a selection a refresh replaced while it waited for the lock', async () => {
     const term = terminal()
     const session = createDispatchSession({ store, sessionId: 's', input: term.input, output: term.output })
+    let release: () => void = () => {}
+    let lock: Promise<void> | undefined
+    let lockSettled: Promise<void> | undefined
+    let creating: Promise<unknown> | undefined
+    let creatingSettled: Promise<unknown> | undefined
     try {
       session.update(snapshot())
       const wiring = session.wiring
       assert.ok(wiring !== null)
       const selection = wiring.resolveSelection([...buildDispatchSelections(snapshot()).selections.keys()][0] as string)
       assert.ok(selection !== null)
-      let release: () => void = () => {}
       const gate = new Promise<void>((resolve) => {
         release = resolve
       })
@@ -528,17 +532,29 @@ describe('the dispatch session', () => {
       const held = new Promise<void>((resolve) => {
         holding = resolve
       })
-      const lock = withDispatchLock({ store, claimIdentity: dispatchClaimIdentity(selection) }, async () => {
+      lock = withDispatchLock({ store, claimIdentity: dispatchClaimIdentity(selection) }, async () => {
         holding()
         await gate
       })
-      await held
-      const creating = wiring.createPendingOrder({
+      lockSettled = lock.then(
+        () => undefined,
+        () => undefined,
+      )
+      const lockAttempt = lock
+      assert.ok(lockAttempt !== undefined)
+      // If the lock rejects before entering its callback, fail now instead of hanging on `held`.
+      await Promise.race([held, lockAttempt])
+      creating = wiring.createPendingOrder({
         selection,
         instruction: INSTRUCTION,
         instructionDigest: dispatchInstructionDigest(INSTRUCTION),
         sessionId: 's',
       })
+      // Observe a rejection even if an intervening assertion fails before awaiting it.
+      creatingSettled = creating.then(
+        () => undefined,
+        () => undefined,
+      )
       const refreshed = snapshot()
       refreshed.snapshotAt = '2026-12-16T10:00:01.000Z'
       session.update(refreshed)
@@ -546,6 +562,10 @@ describe('the dispatch session', () => {
       await assert.rejects(creating, /no longer available/)
       await lock
     } finally {
+      // Always release the gate and settle the lock and creation attempts: an intervening
+      // failure must not leave an in-process lock contender behind.
+      release()
+      await Promise.allSettled([lock, lockSettled, creating, creatingSettled])
       term.input.end()
       await session.close()
     }

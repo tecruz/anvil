@@ -6,7 +6,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,6 +22,12 @@ import {
   readOrder,
   transitionOrder,
 } from '../src/office/dispatch-store.ts'
+import {
+  type ManagedDispatchChild,
+  startDispatchChild,
+  waitForMarker,
+  withDispatchChildren,
+} from './dispatch-process-helper.ts'
 
 const CLI = join(import.meta.dirname, '..', 'src', 'main.ts')
 
@@ -227,12 +233,17 @@ describe('dispatch resolve', () => {
 
 describe('dispatch resolution coordination', () => {
   test('a replacement block cannot appear between the resolver validating and removing its block', {
-    timeout: 120_000,
-  }, async () => {
+    timeout: 240_000,
+  }, async (t) => {
     // The interprocess race: a resolver validated block A, then a reconciler released A,
     // created B on the same claim, and the resolver unlinked B. Holding the global lock
     // across the whole resolution is what prevents it; this pauses the resolver exactly
     // in that window and proves the replacement waits.
+    //
+    // A dedicated store keeps this race's block and lock state away from the command
+    // tests above, so a failure here cannot contaminate their assertions.
+    const raceHome = temp('anvil-dispatch-race-orders-')
+    const raceStore = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: raceHome })
     const target = {
       slotId: 'anvil',
       repositoryRoot: process.cwd(),
@@ -241,11 +252,11 @@ describe('dispatch resolution coordination', () => {
       ticket: null,
     }
     const claim = dispatchClaimIdentity(target)
-    const orderA = createOrder({ store, target, instruction: 'First incarnation.' })
-    transitionOrder({ store, orderId: orderA.orderId, to: 'LAUNCH-APPROVED' })
-    transitionOrder({ store, orderId: orderA.orderId, to: 'DISPATCHED-UNCERTAIN' })
-    createDispatchBlock({ store, claimIdentity: claim, orderId: orderA.orderId })
-    const orderB = createOrder({ store, target, instruction: 'Replacement incarnation.' })
+    const orderA = createOrder({ store: raceStore, target, instruction: 'First incarnation.' })
+    transitionOrder({ store: raceStore, orderId: orderA.orderId, to: 'LAUNCH-APPROVED' })
+    transitionOrder({ store: raceStore, orderId: orderA.orderId, to: 'DISPATCHED-UNCERTAIN' })
+    createDispatchBlock({ store: raceStore, claimIdentity: claim, orderId: orderA.orderId })
+    const orderB = createOrder({ store: raceStore, target, instruction: 'Replacement incarnation.' })
 
     const dir = temp('anvil-dispatch-race-')
     const validated = join(dir, 'validated')
@@ -268,8 +279,14 @@ await resolveUncertainDispatch({
   acceptUncertainty: true,
   onBlockValidated: () => {
     writeFileSync(process.env.VALIDATED, '')
+    // Atomics.wait() is synchronous: the deadline must be checked in this loop, because
+    // an ordinary timer watchdog cannot interrupt it.
+    const deadline = Date.now() + Number(process.env.GATE_TIMEOUT_MS)
     const cell = new Int32Array(new SharedArrayBuffer(4))
-    while (!existsSync(process.env.FINISH)) Atomics.wait(cell, 0, 0, 10)
+    while (!existsSync(process.env.FINISH)) {
+      if (Date.now() >= deadline) throw new Error('the resolver gate was never released')
+      Atomics.wait(cell, 0, 0, 10)
+    }
   },
 })
 `,
@@ -299,7 +316,7 @@ await withDispatchGlobalLock(store, async () => {
     const childEnv = {
       ...process.env,
       REPO_ROOT: process.cwd(),
-      ORDER_HOME: orderHome,
+      ORDER_HOME: raceHome,
       ORDER_A: orderA.orderId,
       ORDER_B: orderB.orderId,
       CLAIM: claim,
@@ -307,38 +324,54 @@ await withDispatchGlobalLock(store, async () => {
       FINISH: finish,
       ATTEMPTING: attempting,
       REPLACED: replaced,
+      GATE_TIMEOUT_MS: '120000',
     }
-    const start = (script: string): { exited: Promise<void>; stderr: () => string } => {
-      const child = spawn(process.execPath, [script], { env: childEnv, stdio: ['ignore', 'ignore', 'pipe'] })
-      let stderr = ''
-      child.stderr.setEncoding('utf8')
-      child.stderr.on('data', (chunk: string) => {
-        stderr += chunk
+    const children: ManagedDispatchChild[] = []
+    await withDispatchChildren(children, async () => {
+      const resolver = startDispatchChild({
+        file: process.execPath,
+        args: [resolverScript],
+        env: childEnv,
+        role: 'dispatch resolver',
       })
-      const exited = new Promise<void>((resolve, reject) => {
-        child.on('error', reject)
-        child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`child exited ${code}: ${stderr}`))))
-      })
-      return { exited, stderr: () => stderr }
-    }
-    const waitFor = async (path: string, what: string): Promise<void> => {
-      const deadline = Date.now() + 30_000
-      while (!existsSync(path)) {
-        if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-        await new Promise((resolve) => setTimeout(resolve, 20))
+      children.push(resolver)
+      try {
+        await waitForMarker({
+          path: validated,
+          child: resolver,
+          timeoutMs: 120_000,
+          signal: t.signal,
+        })
+        const replacer = startDispatchChild({
+          file: process.execPath,
+          args: [replacerScript],
+          env: childEnv,
+          role: 'dispatch replacement',
+        })
+        children.push(replacer)
+        await waitForMarker({
+          path: attempting,
+          child: replacer,
+          peers: [resolver],
+          timeoutMs: 120_000,
+          signal: t.signal,
+        })
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        assert.equal(existsSync(replaced), false, 'the replacement waits while the resolver holds the lock')
+        writeFileSync(finish, '')
+        await Promise.all([resolver.succeededWithin(120_000, t.signal), replacer.succeededWithin(120_000, t.signal)])
+      } finally {
+        // Release the synchronous gate before the managed cleanup stops the resolver. A
+        // failed write must not mask an earlier failure; cleanup still terminates the child.
+        try {
+          writeFileSync(finish, '')
+        } catch {
+          // The managed cleanup below still terminates the children.
+        }
       }
-    }
-    const resolver = start(resolverScript)
-    await waitFor(validated, 'the resolver to validate the block')
-    const replacer = start(replacerScript)
-    await waitFor(attempting, 'the replacement to attempt the lock')
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    assert.equal(existsSync(replaced), false, 'the replacement waits while the resolver holds the lock')
-    writeFileSync(finish, '')
-    await resolver.exited
-    await replacer.exited
-    const block = readDispatchBlock(store, claim)
-    assert.equal(block.state, 'present', replacer.stderr())
+    })
+    const block = readDispatchBlock(raceStore, claim)
+    assert.equal(block.state, 'present')
     assert.equal(block.state === 'present' ? block.block.orderId : null, orderB.orderId)
   })
 })

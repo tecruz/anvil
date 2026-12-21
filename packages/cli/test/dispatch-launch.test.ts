@@ -7,7 +7,6 @@
  */
 
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import {
   closeSync,
   constants,
@@ -21,7 +20,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { after, before, describe, test } from 'node:test'
+import { after, before, beforeEach, describe, test } from 'node:test'
 import type { OfficeSnapshot } from '@anvil/dashboard'
 import type { DispatchContainment } from '../src/office/dispatch-containment.ts'
 import { type DispatchLaunchRun, launchDispatchOrder, readDispatchChild } from '../src/office/dispatch-launch.ts'
@@ -38,6 +37,13 @@ import {
   readOrder,
   transitionOrder,
 } from '../src/office/dispatch-store.ts'
+import {
+  dispatchHolderScript,
+  type ManagedDispatchChild,
+  startDispatchChild,
+  waitForMarker,
+  withDispatchChildren,
+} from './dispatch-process-helper.ts'
 
 const roots: string[] = []
 after(() => {
@@ -56,9 +62,23 @@ let command: { file: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv
 before(() => {
   worktree = join(temp('anvil-launch-worktree-'), 'wt')
   mkdirSync(worktree)
-  store = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-launch-store-') })
   command = { file: process.execPath, args: ['-e', '0'], cwd: worktree, env: { PATH: process.env.PATH ?? '' } }
 })
+
+/**
+ * One protected store per test. Tests that intentionally leave unresolved blocks behind
+ * must not make every later launch scan and re-verify their records: on Windows each
+ * inspection starts PowerShell, and the accumulated cost used to exhaust the readiness
+ * deadline of the two-process test.
+ */
+beforeEach(() => {
+  store = prepareDispatchStore(process.cwd(), { ANVIL_ORDER_HOME: temp('anvil-launch-store-') })
+})
+
+/** Windows ACL verification is slow; these are bounded allowances, not expected durations. */
+const READINESS_MS = 120_000
+const COMPLETION_MS = 120_000
+const HOLD_TIMEOUT_MS = 120_000
 
 /** Each call is a different claim, so one test's durable block cannot refuse the next. */
 let claimSequence = 0
@@ -343,8 +363,8 @@ describe('a supervised dispatch launch', () => {
   })
 
   test('a separate process cannot dispatch a claim another process left uncertain', {
-    timeout: 180_000,
-  }, async () => {
+    timeout: 300_000,
+  }, async (t) => {
     // One fixture, two child processes running at once. The first is inside a locked run
     // with a durable block; the second, under a renamed slot (a different per-claim lock),
     // starts while the first is still alive and must still refuse. Nothing here relies on
@@ -356,14 +376,25 @@ describe('a supervised dispatch launch', () => {
     const first = approved(selection).orderId
     const second = approved(renamed).orderId
     const scriptDir = temp('anvil-launch-process-')
-    const childScript = join(scriptDir, 'launch-child.mjs')
+    const holderScript = join(scriptDir, 'holder.mjs')
+    const competitorScript = join(scriptDir, 'competitor.mjs')
     const snapshotPath = join(scriptDir, 'snapshot.json')
     const marker = join(scriptDir, 'spawned')
+    const holding = join(scriptDir, 'holding')
+    const started = join(scriptDir, 'competing-started')
     writeFileSync(snapshotPath, JSON.stringify(snap))
     writeFileSync(
-      childScript,
+      holderScript,
+      dispatchHolderScript({
+        launchUrl: new URL('../src/office/dispatch-launch.ts', import.meta.url).href,
+        selectionsUrl: new URL('../src/office/dispatch-selections.ts', import.meta.url).href,
+        storeUrl: new URL('../src/office/dispatch-store.ts', import.meta.url).href,
+      }),
+    )
+    writeFileSync(
+      competitorScript,
       `
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { launchDispatchOrder } from ${JSON.stringify(new URL('../src/office/dispatch-launch.ts', import.meta.url).href)}
 import { buildDispatchSelections } from ${JSON.stringify(new URL('../src/office/dispatch-selections.ts', import.meta.url).href)}
 import { prepareDispatchStore, readOrder } from ${JSON.stringify(new URL('../src/office/dispatch-store.ts', import.meta.url).href)}
@@ -373,8 +404,10 @@ snapshot.slots[0].name = process.env.SLOT_NAME
 const selection = [...buildDispatchSelections(snapshot).selections.values()][0]
 if (selection === undefined) throw new Error('no selection')
 const store = prepareDispatchStore(process.env.REPO_ROOT, { ANVIL_ORDER_HOME: process.env.ORDER_HOME })
-const containment = { ok: true, platform: 'linux', sandbox: 'bubblewrap', network: 'private-proxy', reason: null }
-const common = {
+// The holder waits for this marker: writing it establishes that both processes overlap.
+writeFileSync(process.env.STARTED, 'started')
+let spawned = 0
+const result = await launchDispatchOrder({
   store,
   orderId: process.env.ORDER_ID,
   selection,
@@ -384,30 +417,8 @@ const common = {
     cwd: selection.rootIdentity.path,
     env: { PATH: process.env.PATH ?? '' },
   },
-  containment,
+  containment: { ok: true, platform: 'linux', sandbox: 'bubblewrap', network: 'private-proxy', reason: null },
   agentVersion: '2.3.0',
-}
-if (process.env.MODE === 'hold') {
-  const result = await launchDispatchOrder({
-    ...common,
-    run: async () => {
-      // Prove the first process is inside the locked run before the second starts, so the
-      // competition below is simultaneous, not a replay after this one exited.
-      writeFileSync(process.env.HOLDING, 'holding')
-      while (!existsSync(process.env.HOLD_UNTIL)) await new Promise((r) => setTimeout(r, 10))
-      throw Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
-    },
-  })
-  if (result.outcome !== 'UNCERTAIN') {
-    console.error(JSON.stringify(result))
-    process.exit(1)
-  }
-  process.exit(0)
-}
-if (process.env.STARTED) writeFileSync(process.env.STARTED, 'started')
-let spawned = 0
-const result = await launchDispatchOrder({
-  ...common,
   run: async () => {
     spawned += 1
     writeFileSync(process.env.MARKER_PATH, 'spawned')
@@ -418,57 +429,61 @@ const read = readOrder(store, process.env.ORDER_ID)
 const state = read.state === 'present' ? read.order.state : read.state
 if (result.outcome !== 'REFUSED' || result.detail !== 'claim-blocked' || spawned !== 0 || state !== 'REFUSED') {
   console.error(JSON.stringify({ result, spawned, state }))
-  process.exit(1)
+  process.exitCode = 1
 }
 `,
     )
     const orderHome = dirname(store.root)
-    const runChild = (
-      mode: string,
-      orderId: string,
-      slot: string,
-      extra: Record<string, string> = {},
-    ): Promise<{ status: number | null; stderr: string }> =>
-      new Promise((resolveRun, rejectRun) => {
-        const child = spawn(process.execPath, [childScript], {
-          cwd: process.cwd(),
-          env: {
-            ...process.env,
-            MODE: mode,
-            ORDER_ID: orderId,
-            SLOT_NAME: slot,
-            SNAPSHOT_PATH: snapshotPath,
-            ORDER_HOME: orderHome,
-            REPO_ROOT: process.cwd(),
-            MARKER_PATH: marker,
-            ...extra,
-          },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        })
-        let stderr = ''
-        child.stderr.setEncoding('utf8')
-        child.stderr.on('data', (chunk: string) => {
-          stderr += chunk
-        })
-        child.on('error', rejectRun)
-        child.on('exit', (code) => resolveRun({ status: code, stderr }))
+    const childEnv = {
+      ...process.env,
+      SNAPSHOT_PATH: snapshotPath,
+      ORDER_HOME: orderHome,
+      REPO_ROOT: process.cwd(),
+      MARKER_PATH: marker,
+      STARTED: started,
+      HOLDING: holding,
+      HOLD_UNTIL: started,
+      HOLD_TIMEOUT_MS: String(HOLD_TIMEOUT_MS),
+    }
+    const children: ManagedDispatchChild[] = []
+    await withDispatchChildren(children, async () => {
+      // Both processes run at once: the holder is inside the locked run (its durable block
+      // exists) before the competitor starts, and the competitor waits on the same locks
+      // while the holder is still alive. The holder then records an uncertain outcome.
+      const holder = startDispatchChild({
+        file: process.execPath,
+        args: [holderScript],
+        env: { ...childEnv, ORDER_ID: first, SLOT_NAME: 'anvil' },
+        role: 'dispatch holder',
+      })
+      children.push(holder)
+      await waitForMarker({
+        path: holding,
+        child: holder,
+        timeoutMs: READINESS_MS,
+        signal: t.signal,
       })
 
-    // Both processes run at once: the holder is inside the locked run (its durable block
-    // exists) before the competitor starts, and the competitor waits on the same locks
-    // while the holder is still alive. The holder then records an uncertain outcome.
-    const holding = join(scriptDir, 'holding')
-    const started = join(scriptDir, 'competing-started')
-    const heldRun = runChild('hold', first, 'anvil', { HOLDING: holding, HOLD_UNTIL: started })
-    const deadline = Date.now() + 30_000
-    while (!existsSync(holding)) {
-      if (Date.now() > deadline) assert.fail('the holding launch never entered its run')
-      await new Promise((resolve) => setTimeout(resolve, 10))
-    }
-    const competingRun = runChild('compete', second, renamed.slotId, { STARTED: started })
-    const [held, competing] = await Promise.all([heldRun, competingRun])
-    assert.equal(held.status, 0, held.stderr)
-    assert.equal(competing.status, 0, competing.stderr)
+      const competitor = startDispatchChild({
+        file: process.execPath,
+        args: [competitorScript],
+        env: { ...childEnv, ORDER_ID: second, SLOT_NAME: renamed.slotId },
+        role: 'dispatch competitor',
+      })
+      children.push(competitor)
+      await waitForMarker({
+        path: started,
+        child: competitor,
+        peers: [holder],
+        timeoutMs: READINESS_MS,
+        signal: t.signal,
+      })
+
+      await Promise.all([
+        holder.succeededWithin(COMPLETION_MS, t.signal),
+        competitor.succeededWithin(COMPLETION_MS, t.signal),
+      ])
+    })
     assert.equal(existsSync(marker), false, 'the competing launch must spawn nothing')
     assert.equal(existsSync(worktree), true, 'the claim worktree stays intact')
     const block = readDispatchBlock(store, dispatchClaimIdentity(selection))
