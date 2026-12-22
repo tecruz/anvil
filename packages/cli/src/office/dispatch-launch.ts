@@ -450,7 +450,6 @@ async function launchDispatchOrderWithLock(
         permissionBlocked = true
         runAbort.abort()
       }, options.permissionGraceMs ?? 2_000)
-      permissionTimer.unref?.()
     }
     try {
       const result = await run({

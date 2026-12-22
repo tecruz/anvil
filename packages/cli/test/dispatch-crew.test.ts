@@ -17,6 +17,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -270,6 +271,10 @@ function snapshotFor(
   ticketId = '1',
 ): object {
   const at = '2026-12-17T10:00:00.000Z'
+  // The Office warms a slot with a real canonical root. A temporary directory may not be
+  // canonical on its own (macOS /var -> /private/var, Windows 8.3 short names), and the
+  // repository re-proof compares the resolved configured root against this pinned value.
+  const canonicalRoot = realpathSync.native(repo)
   return {
     schemaVersion: 1,
     snapshotAt: at,
@@ -278,7 +283,7 @@ function snapshotFor(
         name: 'anvil',
         status: 'validated',
         configuredRoot: repo,
-        canonicalRoot: repo,
+        canonicalRoot,
         reason: null,
         youthAcademy: false,
         identity: { owner: 'tecruz', repo: 'anvil', source: 'configured' },
@@ -390,11 +395,13 @@ const result = await withCrewDispatchGuard(
         writeFileSync(process.env.LAUNCHING, '')
         if (process.env.BLOCK_RELEASE) await waitFor(process.env.BLOCK_RELEASE)
         // Independent lifetime bound: even if cleanup never reaches it, the stub exits
-        // rather than running forever.
+        // rather than running forever. Detached because it stands in for an agent that
+        // outlives the launcher: without it, a host job object reaps the stub as soon as
+        // the crew process exits and the Office then rightly sees no live agent.
         const child = spawn(
           process.execPath,
           ['-e', 'setTimeout(() => process.exit(0), 20000); setInterval(() => {}, 1000)'],
-          { stdio: 'ignore' },
+          { stdio: 'ignore', detached: true },
         )
         child.unref()
         writeFileSync(process.env.AGENT_PID, String(child.pid))

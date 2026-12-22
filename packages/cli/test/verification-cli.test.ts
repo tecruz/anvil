@@ -482,9 +482,10 @@ describe('fixture child process cleanup', () => {
   test('an exited leader with a surviving descendant is terminated before the root is removed', {
     timeout: 120_000,
   }, async () => {
-    // The command exits, but its child keeps the inherited pipes open. The leader is
-    // therefore gone while `close` is not, and only terminating the process group can
-    // establish closure.
+    // The command exits, but its child outlives it. On POSIX the child keeps the inherited
+    // pipes open, so the invocation can only settle by terminating the process group; on
+    // Windows the job-object containment reaps the descendant when the target exits. Either
+    // way the descendant must be gone before the fixture root is removed.
     const fixture = await createVerificationCliFixture({
       commands: [{ kind: 'test', cmd: 'node spawn-survivor.cjs', dir: '' }],
       files: {
@@ -493,6 +494,7 @@ describe('fixture child process cleanup', () => {
           "const { writeFileSync } = require('node:fs')",
           "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' })",
           'child.unref()',
+          "writeFileSync('leader.pid', String(process.pid))",
           "writeFileSync('survivor.pid', String(child.pid))",
           '',
         ].join('\n'),
@@ -506,23 +508,40 @@ describe('fixture child process cleanup', () => {
         return (error as NodeJS.ErrnoException).code === 'ESRCH'
       }
     }
+    const readPid = (path: string): number | null => {
+      if (!existsSync(path)) return null
+      const pid = Number(readFileSync(path, 'utf8'))
+      return Number.isInteger(pid) && pid > 0 ? pid : null
+    }
+    let survivor: number | null = null
     try {
       const worktree = fixture.worktreeFor('local-1')
-      await assert.rejects(
-        () => fixture.run(['crew', 'verify', '--key', 'local-1'], { timeoutMs: 3_000 }),
-        /exceeded 3000ms/,
+      // Never awaited raw: the fixture may settle it by bounded termination instead of by
+      // the command's own exit, and both outcomes are followed by the same invariant check.
+      const settled = fixture.run(['crew', 'verify', '--key', 'local-1'], { timeoutMs: 3_000 }).then(
+        () => null,
+        (error: unknown) => error,
       )
-      const pidPath = join(worktree, 'survivor.pid')
-      assert.ok(existsSync(pidPath), 'the descendant recorded its pid before the leader exited')
-      const survivor = Number(readFileSync(pidPath, 'utf8'))
-      assert.ok(Number.isInteger(survivor) && survivor > 0)
+      const leader = await waitFor(() => readPid(join(worktree, 'leader.pid')))
+      survivor = await waitFor(() => readPid(join(worktree, 'survivor.pid')))
+      // The descendant is what can still hold the tree open: the leader itself is gone.
+      await waitFor(() => (gone(leader) ? true : null))
+
+      await settled
 
       await fixture.cleanup()
-      assert.equal(gone(survivor), true, 'the process group was terminated, not just the leader')
+      await waitFor(() => (survivor !== null && gone(survivor) ? true : null), 15_000)
       assert.equal(existsSync(fixture.base), false, 'the root is removed only after confirmed closure')
     } finally {
       // A failed assertion must not leave the root or a process behind; a second cleanup
       // is safe after a successful one.
+      if (survivor !== null && !gone(survivor)) {
+        try {
+          process.kill(survivor, 'SIGKILL')
+        } catch {
+          // Already gone.
+        }
+      }
       await fixture.cleanup().catch(() => {})
     }
   })

@@ -993,7 +993,9 @@ async function runProcessWithSignal(
       // the command twice. Antivirus and policy blocking the helper surface here.
       const code = (err as { code?: unknown }).code
       if (typeof code === 'string' && SPAWN_FALLBACK_CODES.has(code)) {
-        return retryInTaskkillMode(`helper-spawn-${code.toLowerCase()}`)
+        // Awaited inside the try: a bare `return` would let the retry's rejection escape the
+        // catch below, losing the AnvilError wrapper and the structured cause it records.
+        return await retryInTaskkillMode(`helper-spawn-${code.toLowerCase()}`)
       }
       throw err
     }
@@ -1007,7 +1009,9 @@ async function runProcessWithSignal(
     // Residual: a malicious target can read its parent shepherd's command line, forge this
     // run's nonce marker and cause one re-execution through this retry. It already ran
     // arbitrary code, so no boundary is crossed; this is a named residual, not a hole.
-    return retryInTaskkillMode(unavailable.reason)
+    //
+    // Awaited inside the try for the same reason as the spawn retry above.
+    return await retryInTaskkillMode(unavailable.reason)
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') throw err
     // A cancellation whose teardown could not be established keeps its own code: wrapping
