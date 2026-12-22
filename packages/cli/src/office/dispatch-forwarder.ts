@@ -9,7 +9,8 @@
  *
  * It ships as source text inside the single-file CLI bundle: the launch slice writes it
  * into a CLI-owned bridge directory, which is the only place the sandbox reads it from.
- * Nothing writes or runs it yet.
+ * `createDispatchRuntime` writes it once per listener and `linuxSandboxArgs` runs it as the
+ * sandbox's only process tree; its inherited stdio is what the supervisor observes.
  */
 
 /** The forwarder's file name inside the bridge directory. */

@@ -156,10 +156,14 @@ export const dashboardCommand: Command = {
     '                    Office is the view (--office or defaultView): the page can',
     '                    create a pending order, and this terminal must type its id',
     '                    before the fixed OpenCode agent may launch in the claim',
-    '                    worktree. A launch needs demonstrated OS containment: Linux',
-    '                    today; macOS and Windows refuse with the reason. Off by',
-    '                    default; no config file can enable it. An error with',
-    '                    --single or --repo.',
+    '                    worktree. A launch needs demonstrated OS containment, an',
+    '                    implemented platform profile and a verified permission-event',
+    '                    contract: Linux with bubblewrap is the only containment today,',
+    '                    and the pinned OpenCode 2.3.0 contract is unverified, so a',
+    '                    production launch is gated with a specific reason. macOS and',
+    '                    Windows refuse too, and the order ends REFUSED with no launch',
+    '                    receipt. Off by default; no config file can enable it. An',
+    '                    error with --single or --repo.',
   ].join('\n'),
   flags: {
     json: { type: 'boolean', short: 'j' },
@@ -234,7 +238,7 @@ export const dashboardCommand: Command = {
 
     const configuredSlots = launched.config.slots
     const startupNotices = [...launched.configNotices, ...launched.theme.notices]
-    const note = officeStartupNote(launched.dispatch)
+    const note = officeStartupNote(launched.dispatch, launched.dispatchAvailability)
     ctx.out(
       {
         schemaVersion: 1,
@@ -312,7 +316,13 @@ async function runSingleRepoDashboard(
     // failure stays "unknown", never the previous commit: the page must not keep calling
     // an old check current after the branch moved.
     readCurrentRevision: () => headRevision(repoRoot, clearGitRepositoryOverrides()).catch(() => null),
-    ...(store === null ? {} : { readVerification: () => readVerificationEvidence(store) }),
+    ...(store === null
+      ? {}
+      : {
+          readVerification: () => readVerificationEvidence(store),
+          // Only this repository's claim-bound records may aggregate into its verdict.
+          verificationRepository: store.key,
+        }),
   })
 
   ctx.out(

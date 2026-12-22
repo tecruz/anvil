@@ -139,6 +139,12 @@ function pinnedCommit(options: ShipOptions): string | undefined {
     : undefined
 }
 
+/** The repo-relative directory of a verification entry, normalized; root is `.`. */
+function verificationDir(dir: string | undefined): string {
+  const normalized = (dir ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
+  return normalized === '' || normalized === '.' ? '.' : normalized
+}
+
 export async function ship(input: ShipOptions): Promise<ShipResult> {
   // Older callers only supply the PR target name. Resolve its remote-tracking ref
   // without creating a local branch; never change the base sent to the forge.
@@ -209,6 +215,7 @@ export async function ship(input: ShipOptions): Promise<ShipResult> {
       verification.push({
         command: entry.cmd,
         ok: result.ok,
+        dir: verificationDir(entry.dir),
         ...(result.ok ? {} : { detail: (result.stderr || result.stdout).slice(0, 400) }),
       })
     }
@@ -230,7 +237,7 @@ export async function ship(input: ShipOptions): Promise<ShipResult> {
       ok: passed,
       detail: passed
         ? `${verification.length} command(s) passed${caveat}`
-        : `${failed.length} command(s) failed: ${failed.map((f) => f.command).join(', ')}`,
+        : `${failed.length} command(s) failed: ${failed.map((f) => `${f.command} in ${f.dir ?? '.'}`).join(', ')}`,
     })
     // A failed verify stops the ship *before* the push, so nothing broken reaches the
     // remote.

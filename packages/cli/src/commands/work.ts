@@ -9,7 +9,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { AnvilError, ErrorCode, loadConfig, parseCliArgs, renderTable } from '@anvil/core'
-import { currentBranch, mainWorktreeRoot, withDirectoryLock } from '@anvil/git'
+import { currentBranch, mainWorktreeRoot } from '@anvil/git'
 import { buildProfile } from '@anvil/profile'
 import { createTicketProvider, GitHubProvider, requireCapability, SUPPORTED_PROVIDERS } from '@anvil/providers'
 import type { NormalizedState, Ticket } from '@anvil/tickets'
@@ -26,10 +26,8 @@ import {
 } from '@anvil/worktrees'
 import {
   type DispatchHold,
-  type DispatchStore,
   findUnresolvedDispatchForClaim,
-  prepareDispatchLocks,
-  reconcileDispatchBlocks,
+  withDispatchOperationGuard,
 } from '../office/dispatch-store.ts'
 import {
   fetchTicket,
@@ -334,25 +332,14 @@ export async function releaseWithDispatchGuard(options: {
   release?: (claim: Claim) => Promise<ReleaseResult>
 }): Promise<ReleaseResult> {
   const release = options.release ?? ((claim: Claim) => releaseClaim({ ...options, claim }))
-  // The lock directory is the shared coordination point, created on first use. Only the
-  // lock is needed here; the order and receipt directories belong to a launch.
-  const { root, locks } = prepareDispatchLocks(options.repoRoot)
-  const store: DispatchStore = {
-    root,
-    orders: join(root, 'orders'),
-    receipts: join(root, 'receipts'),
-    locks,
-  }
   try {
-    return await withDirectoryLock(
-      join(locks, 'global.lock'),
-      { root, timeoutMs: DISPATCH_RELEASE_LOCK_MS, pollMs: 50, name: 'dispatch' },
-      async () => {
-        // Crash leftovers behind provably finished orders are cleared before the check,
-        // so a terminal block cannot refuse a release forever.
-        reconcileDispatchBlocks({ store })
-        // Resolve the claim only now: the target checked for a dispatch block must be the
-        // incarnation the destructive step consumes, not one read before the lock.
+    // The shared guard takes the same protected global lock as a dispatch or a crew
+    // launch, reconciles crash leftovers, and holds it through the destructive step.
+    // The claim is resolved only inside the lock: the target checked for a dispatch block
+    // must be the incarnation the destructive step consumes, not one read before the lock.
+    return await withDispatchOperationGuard(
+      { repositoryRoot: options.repoRoot, timeoutMs: DISPATCH_RELEASE_LOCK_MS },
+      async (store) => {
         const claim = readClaims(options.repoRoot).claims.find((entry) => entry.key === options.key)
         if (claim === undefined) {
           throw new AnvilError(ErrorCode.Usage, `No claim for "${options.key}"`, {

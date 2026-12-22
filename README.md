@@ -12,7 +12,7 @@ rather than guessing.
 
 Two channels are supported. Both install the same `anvil` binary, with no runtime dependencies.
 
-The pins below target **0.3.1** once released. Until then, use `npm install -g @anvil-workflows/cli@latest` for the published CLI.
+`0.3.0` is the latest published CLI; the `0.3.1` pins below take effect when that version is released. Until then, use `npm install -g @anvil-workflows/cli@latest` for the published CLI.
 
 ### Prebuilt from npm
 
@@ -107,8 +107,26 @@ rest, and add `--json` to anything for the versioned envelope the opencode plugi
 to three explicitly named checkouts (`anvil`, `CountryTracker`, `cannon-clash`). `--dispatch`
 is a further session-only opt-in: the page can create a pending order, and the terminal that
 started it must type the order id before the fixed OpenCode agent may launch in that claim's
-worktree. Launch is contained and available on Linux today; macOS and Windows refuse with
-the reason. It is maintainer-oriented for now: the
+worktree. Launch is contained where the host supports it (Linux with bubblewrap,
+unprivileged user namespaces and the model-host proxy); macOS and Windows refuse with a
+specific reason, and the order ends `REFUSED` with no launch receipt. The pinned OpenCode
+2.3.0 permission-event contract is unverified, so an otherwise eligible Linux host is also
+refused with `permission-event-contract-unverified`; no flag or configuration bypasses that
+gate, while the browser and terminal approval flow remains usable. A clean `LAUNCH-APPROVED`
+order with no contradictory child record, receipt or block ownership is refused before a
+spawn by restart recovery or `anvil dispatch resolve`. An approval contradicted by a child
+record, receipt or block ownership is preserved instead: recovery never releases it, and it
+needs explicit operator inspection -- `anvil dispatch resolve` when spawn evidence can be
+settled after a liveness check, or repair/discard of the contradictory ownership. Block
+ownership is validated before any explicit resolution too, and `--accept-uncertainty` never
+overrides a recorded child that is positively alive. A damaged order is recovered with
+`anvil dispatch resolve <order-id> --accept-uncertainty`; an unreadable block beside a
+readable order needs `anvil dispatch reconcile --discard-block <token> --accept-uncertainty`.
+A still-pending order is cancelled by a wrong answer, refresh or
+shutdown, and expires at its deadline; those are pending-order transitions, not outcomes of
+an order that was already approved.
+`anvil dispatch reconcile` reports that recovery and `anvil dispatch resolve` settles an
+order whose child may have run. It is maintainer-oriented for now: the
 three slot identities are fixed to the maintainer's repositories, though the roots are
 configurable. Configure them with repeatable
 `--office-slot <slot>=<absolute-root>` flags or the user-global `office.json`, choose a local
@@ -229,7 +247,8 @@ model. Against four ground-truth cards fixed in advance, its offline output name
 correct verify command with a file-and-line citation exactly in two cases and partially in
 one (it named a documented command, not the one CI runs); on the fourth it reported
 `blocked` without naming the real blocker rather than inventing a command. A self-audit at
-the launch commit scored 100 (A), and `anvil doctor` reproduces that on the current tree.
+the launch commit scored 100 (A); that is historical evidence for that commit, not a claim
+about the current tree, and `anvil doctor` on the current tree may score differently.
 The installed binary is a single dependency-free file, and CI runs the same check on
 Windows, macOS and Linux. The scope, method and limits are recorded in
 [the launch claim](docs/evidence/2026-11-25-launch-claim.md).

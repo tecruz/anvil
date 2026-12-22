@@ -87,6 +87,16 @@ export interface RunProcessOptions {
    * express extra descriptors.
    */
   passFds?: readonly number[]
+  /**
+   * Observe child output as it is read, one decoded chunk at a time.
+   *
+   * The observer is bounded by the same per-stream `maxBuffer` as the retained result: it
+   * sees what was captured, never an unbounded transcript of its own. It must not throw;
+   * an exception is isolated so a broken observer cannot fail or hang the run. Asking for
+   * an observer uses the cancellable spawn path, which is the only one that reports
+   * incremental output.
+   */
+  onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void
   /** Overridable for tests. Defaults to the real platform. */
   platform?: NodeJS.Platform
 }
@@ -292,6 +302,11 @@ function abortError(): Error {
   return Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
 }
 
+/** An abort that happened before any child existed: nothing can still be running. */
+function preSpawnAbortError(): Error {
+  return markProcessTermination(abortError(), { preSpawn: true })
+}
+
 /**
  * The absolute path to Windows' own `taskkill.exe`.
  *
@@ -307,21 +322,175 @@ function isLive(child: ChildProcess): boolean {
   return child.exitCode === null && child.signalCode === null
 }
 
-function stopDirectChild(child: ChildProcess): void {
-  if (!isLive(child)) return
+/** Whether a bounded teardown positively established that the process tree stopped. */
+export type TeardownResult = 'established' | 'uncertain'
+
+/** The code on the error a run rejects with when teardown could not be established. */
+export const TEARDOWN_UNCERTAIN_CODE = 'TEARDOWN_UNCERTAIN'
+
+/**
+ * What a runner error proves about the process it ran.
+ *
+ * This is the affirmative, structured fact a caller may classify an abort, a timeout or an
+ * output cap with. It is deliberately not derived from an error message: arbitrary text
+ * that happens to say "aborted" or "timed out" proves nothing about a process tree, and a
+ * caller that treats it as proof can release a claim while a child is still running.
+ */
+export interface ProcessTerminationFacts {
+  /** No child process existed, so there is nothing that could still be running. */
+  readonly preSpawn?: boolean
+  /** The child never started (a spawn failure), so there is nothing that could still be running. */
+  readonly spawnFailed?: boolean
+  /** A bounded teardown positively proved the direct child and its process group stopped. */
+  readonly teardown?: 'established'
+}
+
+/**
+ * The key the facts live under.
+ *
+ * A module-private symbol, not a string field: an unrelated error cannot acquire these
+ * facts by naming a property, and code outside this module gets them only by calling
+ * {@link markProcessTermination}.
+ */
+const PROCESS_TERMINATION = Symbol('anvil.core.process-termination')
+
+/**
+ * Attach structured termination facts to an error.
+ *
+ * Exported for the runner itself and for tests that stand in for it: a caller classifying
+ * a run outcome uses {@link processTerminationEstablished}, never an error message.
+ */
+export function markProcessTermination<T extends Error>(error: T, facts: ProcessTerminationFacts): T {
+  const existing = processTerminationFacts(error)
+  Object.defineProperty(error, PROCESS_TERMINATION, {
+    value: Object.freeze({ ...existing, ...facts }),
+    configurable: true,
+  })
+  return error
+}
+
+/** The structured termination facts an error carries, if any. */
+export function processTerminationFacts(error: unknown): ProcessTerminationFacts | undefined {
+  if (error === null || typeof error !== 'object') return undefined
+  const facts = (error as Record<symbol, unknown>)[PROCESS_TERMINATION]
+  if (facts === null || typeof facts !== 'object') return undefined
+  return facts as ProcessTerminationFacts
+}
+
+/**
+ * True only when the error affirmatively proves that nothing it started is still running.
+ *
+ * A pre-spawn abort and a spawn failure prove that no child existed. A cancellation,
+ * timeout or output cap proves it only after the bounded teardown established that the
+ * direct child and its process group are gone.
+ */
+export function processTerminationEstablished(error: unknown): boolean {
+  const facts = processTerminationFacts(error)
+  if (facts === undefined) return false
+  return facts.preSpawn === true || facts.spawnFailed === true || facts.teardown === 'established'
+}
+
+/**
+ * The rejection for a cancellation whose process-tree termination could not be proved.
+ *
+ * It keeps the original termination reason as its cause, so a caller can still tell an
+ * abort from a timeout from an output cap, while the outer code says what is uncertain:
+ * the child or one of its descendants may still be running. It deliberately carries no
+ * termination facts of its own -- the reason's facts are not proof for the tree.
+ */
+function teardownUncertainError(reason: Error): Error {
+  return Object.assign(new Error(`Process-tree termination could not be established after: ${reason.message}`), {
+    name: 'TeardownUncertainError',
+    code: TEARDOWN_UNCERTAIN_CODE,
+    cause: reason,
+  })
+}
+
+/**
+ * How long a teardown may spend proving that the direct child and its POSIX process group
+ * are gone. A signal only asks; this bound is what separates "sent" from "established".
+ */
+const TEARDOWN_ESTABLISH_DEADLINE_MS = 2_000
+
+function teardownDeadlineMs(): number {
+  return cancellationHooks.teardownDeadlineMs ?? TEARDOWN_ESTABLISH_DEADLINE_MS
+}
+
+function directChildExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null
+}
+
+/** Wait, bounded, for the direct child's actual exit. A successful signal is not an exit. */
+function waitForDirectChildExit(child: ChildProcess, deadlineMs: number): Promise<boolean> {
+  if (directChildExited(child)) return Promise.resolve(true)
+  return new Promise<boolean>((resolve) => {
+    let done = false
+    const finish = (exited: boolean): void => {
+      if (done) return
+      done = true
+      clearTimeout(deadline)
+      child.removeListener('exit', onExit)
+      resolve(exited)
+    }
+    const onExit = (): void => finish(true)
+    const deadline = setTimeout(() => finish(directChildExited(child)), deadlineMs)
+    child.once('exit', onExit)
+    // An exit that landed between the first check and the listener would otherwise wait
+    // out the deadline for an event that already happened.
+    if (directChildExited(child)) finish(true)
+  })
+}
+
+/** Whether the process group is gone. Only `ESRCH` proves that; `EPERM` means it exists. */
+function processGroupIsGone(pid: number): boolean {
+  const probe = cancellationHooks.pidGroupIsLive
+  if (probe !== undefined) return !probe(pid)
   try {
-    child.kill('SIGKILL')
-  } catch {
-    // Already gone between the liveness check and the signal.
+    process.kill(-pid, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
   }
 }
 
-function stopHelper(helper: ChildProcess): void {
-  if (!isLive(helper)) return
+/** Wait, bounded, for the whole process group to disappear. */
+function waitForProcessGroupGone(pid: number, deadlineMs: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const startedAt = Date.now()
+    const poll = (): void => {
+      if (processGroupIsGone(pid)) {
+        resolve(true)
+        return
+      }
+      const remaining = deadlineMs - (Date.now() - startedAt)
+      if (remaining <= 0) {
+        resolve(false)
+        return
+      }
+      setTimeout(poll, Math.min(10, remaining))
+    }
+    poll()
+  })
+}
+
+/** Stop the direct child, reporting only whether a signal could be attempted. */
+function stopDirectChild(child: ChildProcess): boolean {
+  if (!isLive(child)) return true
   try {
-    helper.kill('SIGKILL')
+    return child.kill('SIGKILL')
   } catch {
-    // Already gone between the liveness check and the signal.
+    // A signal that raced the child's exit is a successful stop; anything else is not.
+    return !isLive(child)
+  }
+}
+
+/** Stop a helper process, reporting whether it is known to be gone. */
+function stopHelper(helper: ChildProcess): boolean {
+  if (!isLive(helper)) return true
+  try {
+    return helper.kill('SIGKILL')
+  } catch {
+    return !isLive(helper)
   }
 }
 
@@ -354,20 +523,35 @@ function pidIsCurrentlyLive(pid: number): boolean {
   }
 }
 
-function killPosixTree(child: ChildProcess): void {
+async function killPosixTree(child: ChildProcess): Promise<TeardownResult> {
+  const deadlineMs = teardownDeadlineMs()
   const pid = child.pid
-  if (pid !== undefined) {
-    const reused = !isLive(child) && pidIsCurrentlyLive(pid)
-    if (!reused) {
-      const signalGroup = cancellationHooks.killProcessGroup ?? process.kill
-      try {
-        signalGroup(-pid, 'SIGKILL')
-      } catch {
-        // Group already gone, or a permission boundary. Fall through to the direct child.
-      }
-    }
+  // Nothing was ever started, so there is no process or group to prove gone.
+  if (pid === undefined) return 'established'
+  // The leader was reaped and its pid is live again: `-pid` is somebody else's group now.
+  // We deliberately do not signal it, and we cannot prove anything about our old tree.
+  if (!isLive(child) && pidIsCurrentlyLive(pid)) return 'uncertain'
+
+  let groupProvenGone = false
+  let groupUnproven = false
+  const signalGroup = cancellationHooks.killProcessGroup ?? process.kill
+  try {
+    signalGroup(-pid, 'SIGKILL')
+  } catch (error) {
+    // ESRCH means the group is already empty, which is established. A permission
+    // boundary or any other failure leaves descendants unproven.
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') groupProvenGone = true
+    else groupUnproven = true
   }
-  if (isLive(child)) stopDirectChild(child)
+
+  stopDirectChild(child)
+
+  // A delivered signal is not an exit: wait for the direct child to actually go, then
+  // prove the group is gone before calling the teardown established.
+  if (!(await waitForDirectChildExit(child, deadlineMs))) return 'uncertain'
+  if (groupUnproven) return 'uncertain'
+  if (groupProvenGone) return 'established'
+  return (await waitForProcessGroupGone(pid, deadlineMs)) ? 'established' : 'uncertain'
 }
 
 /**
@@ -382,20 +566,30 @@ function killPosixTree(child: ChildProcess): void {
  * as taskkill took, and on a wedged tree that was forever. The helper gets a fixed deadline;
  * at the deadline it is stopped and the direct child is killed, so an abort always settles.
  */
-function killWindowsTree(child: ChildProcess, pid: number): Promise<void> {
-  return new Promise<void>((resolve) => {
+function killWindowsTree(child: ChildProcess, pid: number): Promise<TeardownResult> {
+  return new Promise<TeardownResult>((resolve) => {
     let done = false
     let helper: ChildProcess | undefined
 
-    const settle = (fallback: boolean): void => {
+    const settle = (fallback: boolean, established = false): void => {
       if (done) return
       done = true
       clearTimeout(deadline)
       if (fallback) {
         if (helper !== undefined) stopHelper(helper)
         stopDirectChild(child)
+        resolve('uncertain')
+        return
       }
-      resolve()
+      if (!established) {
+        resolve('uncertain')
+        return
+      }
+      // taskkill reporting success is still only a request: prove the direct child
+      // actually exited before calling the teardown established.
+      void waitForDirectChildExit(child, teardownDeadlineMs()).then((exited) =>
+        resolve(exited ? 'established' : 'uncertain'),
+      )
     }
 
     const deadline = setTimeout(() => settle(true), cancellationHooks.taskkillDeadlineMs ?? TASKKILL_DEADLINE_MS)
@@ -408,13 +602,14 @@ function killWindowsTree(child: ChildProcess, pid: number): Promise<void> {
         shell: false,
       })
     } catch {
-      // Failed to launch: the direct child is all we can still stop.
+      // Failed to launch: the direct child is all we can still stop, and its descendants
+      // are not proven.
       settle(true)
       return
     }
 
     helper.once('error', () => settle(true))
-    helper.once('exit', (code) => settle(code !== 0))
+    helper.once('exit', (code) => settle(code !== 0, code === 0))
   })
 }
 
@@ -424,39 +619,35 @@ function killWindowsTree(child: ChildProcess, pid: number): Promise<void> {
  * is alive or already gone. The bounded deadline falls back to `taskkill /T` on the shepherd
  * pid only if the direct stop does not settle.
  */
-function stopWindowsShepherd(child: ChildProcess): Promise<void> {
-  if (!isLive(child)) return Promise.resolve()
+function stopWindowsShepherd(child: ChildProcess): Promise<TeardownResult> {
+  if (!isLive(child)) return Promise.resolve('established')
   const pid = child.pid
   // Never spawned: no exit event will come, so do not wait out the deadline.
   if (pid === undefined) {
-    stopDirectChild(child)
-    return Promise.resolve()
+    return Promise.resolve(stopDirectChild(child) ? 'established' : 'uncertain')
   }
   const deadlineMs =
     cancellationHooks.shepherdDeadlineMs ?? cancellationHooks.taskkillDeadlineMs ?? TASKKILL_DEADLINE_MS
-  return new Promise<void>((resolve) => {
+  return new Promise<TeardownResult>((resolve) => {
     let done = false
-    const finish = (): void => {
+    const finish = (result: TeardownResult): void => {
       if (done) return
       done = true
       clearTimeout(deadline)
-      resolve()
+      resolve(result)
     }
     const deadline = setTimeout(() => {
       if (done) return
       done = true
       clearTimeout(deadline)
-      if (pid === undefined || !isLive(child)) {
+      if (!isLive(child)) {
         stopDirectChild(child)
-        resolve()
+        resolve('established')
         return
       }
-      void killWindowsTree(child, pid).then(
-        () => resolve(),
-        () => resolve(),
-      )
+      void killWindowsTree(child, pid).then((result) => resolve(result))
     }, deadlineMs)
-    child.once('exit', finish)
+    child.once('exit', () => finish('established'))
     try {
       child.kill('SIGKILL')
     } catch {
@@ -464,7 +655,7 @@ function stopWindowsShepherd(child: ChildProcess): Promise<void> {
     }
     // An exit that landed between the liveness check and the listener attachment would
     // otherwise leave the deadline armed against a pid the OS may already have reused.
-    if (!isLive(child)) finish()
+    if (!isLive(child)) finish('established')
   })
 }
 
@@ -479,6 +670,21 @@ function maxBufferError(stream: 'stdout' | 'stderr'): Error {
   return Object.assign(new Error(`${stream} maxBuffer length exceeded`), {
     code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
   })
+}
+
+/**
+ * The longest UTF-8 prefix of `chunk` within `maxBytes`.
+ *
+ * Slicing a string by code units can exceed a byte budget; slicing its buffer can end
+ * inside a multibyte character. The replacement character a truncated sequence decodes to
+ * is dropped, so re-encoding the result never grows past the budget.
+ */
+function boundedUtf8(chunk: string, maxBytes: number): string {
+  if (maxBytes <= 0) return ''
+  const bytes = Buffer.from(chunk, 'utf8')
+  if (bytes.length <= maxBytes) return chunk
+  const text = bytes.subarray(0, maxBytes).toString('utf8')
+  return text.endsWith('\uFFFD') ? text.slice(0, -1) : text
 }
 
 /**
@@ -511,7 +717,7 @@ function spawnCancellable(
     // Never start a child for a signal that has already fired, even though the caller
     // checked a moment ago -- that promise is the cancellation contract, not a race window.
     if (signal.aborted) {
-      reject(abortError())
+      reject(preSpawnAbortError())
       return
     }
 
@@ -565,7 +771,8 @@ function spawnCancellable(
         })
       }
     } catch (err) {
-      reject(err)
+      // The spawn itself failed, so no child exists to have to stop.
+      reject(err instanceof Error ? markProcessTermination(err, { spawnFailed: true }) : err)
       return
     }
 
@@ -613,20 +820,25 @@ function spawnCancellable(
       const prepare =
         cancellationHooks.beforeKill === undefined ? Promise.resolve() : Promise.resolve(cancellationHooks.beforeKill())
       void prepare
-        .then(() => {
+        .then((): Promise<TeardownResult> => {
           if (shepherd !== undefined) return stopWindowsShepherd(child)
           if (!posix) {
-            if (child.pid === undefined) {
-              stopDirectChild(child)
-              return
-            }
+            if (child.pid === undefined) return Promise.resolve(stopDirectChild(child) ? 'established' : 'uncertain')
             return killWindowsTree(child, child.pid)
           }
-          killPosixTree(child)
+          return killPosixTree(child)
         })
         .then(
-          () => settleReject(error),
-          () => settleReject(error),
+          // The termination reason and the termination result are separate facts: an
+          // abort, timeout or output cap that could not prove the tree stopped is not a
+          // resolved outcome, it is an uncertain one.
+          (result) =>
+            settleReject(
+              result === 'established'
+                ? markProcessTermination(error, { teardown: 'established' })
+                : teardownUncertainError(error),
+            ),
+          () => settleReject(teardownUncertainError(error)),
         )
     }
 
@@ -636,10 +848,31 @@ function spawnCancellable(
 
     child.stdout?.setEncoding('utf8')
     child.stderr?.setEncoding('utf8')
+    let observedStdoutBytes = 0
+    let observedStderrBytes = 0
     const capture = (stream: 'stdout' | 'stderr', chunks: string[], chunk: string): void => {
       // Once teardown has started, do not keep growing the retained buffers: a Windows
       // helper can run until its deadline, and a child can keep writing until it dies.
       if (settled || stopping) return
+      // The observer runs on the same bounded chunks, and its failure is isolated: an
+      // observer bug must never turn a completed process into a failed one. It is also
+      // bounded by maxBuffer: the whole oversized chunk is never handed over just because
+      // it arrived in one read.
+      const observed = stream === 'stdout' ? observedStdoutBytes : observedStderrBytes
+      const remaining = Math.max(0, maxBuffer - observed)
+      if (remaining > 0 && options.onOutput !== undefined) {
+        const bounded = boundedUtf8(chunk, remaining)
+        if (bounded !== '') {
+          try {
+            options.onOutput(stream, bounded)
+          } catch {
+            // Deliberately ignored.
+          }
+          const delivered = Buffer.byteLength(bounded, 'utf8')
+          if (stream === 'stdout') observedStdoutBytes += delivered
+          else observedStderrBytes += delivered
+        }
+      }
       if (stream === 'stdout') {
         stdoutBytes += Buffer.byteLength(chunk, 'utf8')
         chunks.push(chunk)
@@ -657,7 +890,8 @@ function spawnCancellable(
       if (settled || stopping) return
       settled = true
       cleanup()
-      reject(err)
+      // No pid means CreateProcess never started the target, so nothing is running.
+      reject(child.pid === undefined ? markProcessTermination(err, { spawnFailed: true }) : err)
     })
 
     child.once('close', (code, signalName) => {
@@ -695,7 +929,7 @@ async function runProcessWithSignal(
   // An already-cancelled call must not spawn at all: an `execFile` that notices the signal
   // still creates (and then kills) a child, and the plugin's contract is that a cancelled
   // tool starts nothing.
-  if (signal.aborted) throw abortError()
+  if (signal.aborted) throw preSpawnAbortError()
 
   // execFile rejects a timeout that is not an unsigned integer. `timeoutMs > 0` would
   // treat -1 and NaN as "no timer"; refuse them the same way the no-signal path does.
@@ -715,7 +949,7 @@ async function runProcessWithSignal(
   })
 
   // Resolution can take a moment; a signal that fired during it must still win.
-  if (signal.aborted) throw abortError()
+  if (signal.aborted) throw preSpawnAbortError()
 
   // `options.platform` stays resolution-only. A POSIX host that passes platform: 'win32'
   // must still take the POSIX process-group path exactly as before.
@@ -736,7 +970,7 @@ async function runProcessWithSignal(
   const startedAt = Date.now()
   const retryInTaskkillMode = async (reason: string): Promise<ProcessResult> => {
     noteWindowsShepherdFallback(reason)
-    if (signal.aborted) throw abortError()
+    if (signal.aborted) throw preSpawnAbortError()
     let retryOptions = options
     if (options.timeoutMs !== undefined && options.timeoutMs > 0) {
       const remaining = options.timeoutMs - (Date.now() - startedAt)
@@ -776,6 +1010,9 @@ async function runProcessWithSignal(
     return retryInTaskkillMode(unavailable.reason)
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') throw err
+    // A cancellation whose teardown could not be established keeps its own code: wrapping
+    // it as INTERNAL would erase the one fact its caller has to act on.
+    if (err instanceof Error && (err as { code?: unknown }).code === TEARDOWN_UNCERTAIN_CODE) throw err
     const e = err as {
       code?: number | string
       stdout?: string
@@ -808,7 +1045,7 @@ export async function runProcess(
   // unless the caller asks for the spawn observer or extra descriptors, which only the
   // cancellable path reports.
   if (options.signal !== undefined) return runProcessWithSignal(bin, args, options, options.signal)
-  if (options.onSpawn !== undefined || (options.passFds?.length ?? 0) > 0) {
+  if (options.onSpawn !== undefined || options.onOutput !== undefined || (options.passFds?.length ?? 0) > 0) {
     return runProcessWithSignal(bin, args, options, new AbortController().signal)
   }
 

@@ -1204,6 +1204,21 @@ describe('Office config and theme selection', () => {
     assert.match(officeStartupNote(true), /Linux only today/)
   })
 
+  test('the startup note reports the specific reason a host cannot launch', () => {
+    const note = officeStartupNote(true, {
+      available: false,
+      code: 'bubblewrap-unavailable',
+      reason: 'bubblewrap is not installed or cannot run.',
+    })
+    assert.match(note, /this host cannot launch the agent/)
+    assert.match(note, /bubblewrap-unavailable/)
+    assert.match(note, /bubblewrap is not installed/)
+    assert.doesNotMatch(note, /may launch/)
+
+    const capable = officeStartupNote(true, { available: true, code: 'available', reason: null })
+    assert.match(capable, /may launch/)
+  })
+
   test('dispatch startup reconciles the order store; a read-only Office never touches it', async () => {
     const fixture = isolated()
     const root = temp('anvil-office-maintenance-')
@@ -1226,7 +1241,9 @@ describe('Office config and theme selection', () => {
     const pending = makeOrder()
     const cancelled = makeOrder()
     const unknown = makeOrder()
+    const approved = makeOrder()
     transitionOrder({ store, orderId: cancelled, to: 'CANCELLED', now: old })
+    transitionOrder({ store, orderId: approved, to: 'LAUNCH-APPROVED', now: old })
     for (const to of ['LAUNCH-APPROVED', 'DISPATCHED-UNCERTAIN', 'UNKNOWN'] as const) {
       transitionOrder({ store, orderId: unknown, to, now: old })
     }
@@ -1246,6 +1263,7 @@ describe('Office config and theme selection', () => {
     try {
       assert.equal(existsSync(elsewhere), false, 'no order store is created without --dispatch')
       assert.equal(stateOf(pending), 'PENDING')
+      assert.equal(stateOf(approved), 'LAUNCH-APPROVED', 'a read-only Office recovers nothing')
     } finally {
       await readOnly.close()
     }
@@ -1265,6 +1283,7 @@ describe('Office config and theme selection', () => {
       assert.equal(stateOf(pending), 'EXPIRED', 'an overdue PENDING order expires at startup')
       assert.equal(stateOf(cancelled), 'absent', 'an old resolved terminal order is pruned')
       assert.equal(stateOf(unknown), 'UNKNOWN', 'an unresolved UNKNOWN order is kept')
+      assert.equal(stateOf(approved), 'REFUSED', 'a blockless approval is recovered at startup')
     } finally {
       tty.end()
       await launched.close()

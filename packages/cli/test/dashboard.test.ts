@@ -564,17 +564,18 @@ describe('the dashboard through the real CLI', () => {
         assert.notEqual(cookie, '')
 
         type Verification = { currentRevision: string | null; verdict: string }
-        const readSnapshot = async (refresh: boolean): Promise<Verification> => {
+        const readSnapshot = async (refresh: boolean): Promise<{ snapshotId: string; verification: Verification }> => {
           const response = await fetch(new URL(`/api/snapshot${refresh ? '?refresh=1' : ''}`, started.url), {
             headers: { cookie },
           })
           assert.equal(response.status, 200, await response.clone().text())
-          return ((await response.json()) as { verification: Verification }).verification
+          const payload = (await response.json()) as { snapshotId: string; verification: Verification }
+          return { snapshotId: payload.snapshotId, verification: payload.verification }
         }
 
         const initial = await readSnapshot(false)
-        assert.equal(initial.currentRevision, first)
-        assert.equal(initial.verdict, 'current')
+        assert.equal(initial.verification.currentRevision, first)
+        assert.equal(initial.verification.verdict, 'current')
 
         // The branch moves after the listener started. Without a re-sample the page keeps
         // showing the old revision and calls the record current for a tree it never saw.
@@ -583,8 +584,26 @@ describe('the dashboard through the real CLI', () => {
         assert.notEqual(moved, first)
 
         const refreshed = await readSnapshot(true)
-        assert.equal(refreshed.currentRevision, moved, 'refresh re-samples HEAD')
-        assert.equal(refreshed.verdict, 'stale', 'a record for the old commit is not current')
+        assert.equal(refreshed.verification.currentRevision, moved, 'refresh re-samples HEAD')
+        assert.equal(refreshed.verification.verdict, 'stale', 'a record for the old commit is not current')
+
+        // A brief built after the refresh must carry the refreshed provenance, not the
+        // startup revision, and must speak about this snapshot rather than startup.
+        const briefUrl = new URL('/api/brief', started.url)
+        const briefResponse = await fetch(briefUrl, {
+          method: 'POST',
+          headers: { cookie, 'content-type': 'application/json', origin: briefUrl.origin },
+          body: JSON.stringify({ text: 'Update README.md.', snapshotId: refreshed.snapshotId }),
+        })
+        assert.equal(briefResponse.status, 200, await briefResponse.clone().text())
+        const brief = (await briefResponse.json()) as {
+          verification?: { currentRevision: string | null }
+          unknowns: string[]
+        }
+        assert.equal(brief.verification?.currentRevision, moved)
+        const unknowns = brief.unknowns.join('\n')
+        assert.match(unknowns, /sampled for this snapshot/)
+        assert.doesNotMatch(unknowns, /dashboard started|sampled at startup/)
       } finally {
         await stopDashboard(started)
       }

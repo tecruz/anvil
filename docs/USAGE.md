@@ -404,6 +404,21 @@ What each step does:
   exits. The commit is sampled before and after every command, so a check that spanned a tree
   change records no current commit. Older rows stay readable as history, but they describe a
   worktree rather than an immutable tree and are never presented as current.
+  The exit codes are distinct: `0` when every selected worktree that ran passed (an empty
+  crew or a fully skipped selection is neutral: it exits `0`, reports the skips and claims no
+  verification), `6` when a selected worktree failed, and `2` when an explicit `--key`
+  matched no active claim. `--key` is repeatable and filters the crew; a mixed request keeps
+  the passing rows visible but still headlines a failure and exits `2` rather than claiming
+  `all worktrees verified`. Each
+  `--record` run merges under one lock into the existing file: the newest completion wins for
+  the same repository and claim, so a delayed older writer cannot resurrect a pass after a
+  newer failure, while other claims, legacy rows and the 20-record/64-KiB bounds survive.
+  A run with nothing selected (an empty crew, or only unknown keys) leaves the previous file
+  byte-for-byte; a selected worktree whose directory vanished is reported as `skipped`, not as
+  an unmatched key. A failed attempt that cannot name a trustworthy commit (a dirty tree, a
+  moved revision, or no verify command at all) still invalidates the earlier pass for that
+  claim: it writes a failed row with no commit, or a bounded invalidation marker when no
+  command record can be represented.
 - **`ship`** runs the pipeline in a deliberate order: refuse, verify, diff, push, pull
   request, ticket. The stages that could lose work or leave debris on the remote run
   last, so a failed verification means nothing reached the remote at all. It refuses
@@ -411,12 +426,18 @@ What each step does:
   the branch has no commits beyond its base. `ship` needs `gh` and a GitHub remote for the
   pull request; the ticket
   update goes back to the provider the claim came from, so a local ticket is advanced
-  locally instead of being looked for on GitHub. When
+  locally instead of being looked for on GitHub. Declared commands run in their declared
+  directories, and a failure names both the command and the directory (for example
+  `node check.cjs in api`), in the text error and in each JSON `verification` record.
+  Whether the active checks run is one decision, highest precedence first:
+  `--skip-verify` (never run), then `--probe`, then `features.probeCommands: true`, then
+  off. When
   `features.requireCurrentVerification` is enabled, `ship` also refuses before the push
   unless a `crew verify --record` row is current for this claim, this commit and the current
-  check plan. `--skip-verify` does not waive that policy, and a stale or legacy row does not
-  satisfy it. The refusal happens before the transport is called, so nothing reaches the
-  remote.
+  check plan. That policy is resolved independently of the probe decision:
+  `--skip-verify` does not waive it, `--probe` does not satisfy it, and a stale, failed or
+  legacy row does not satisfy it. The refusal happens before the transport is called, so
+  nothing reaches the remote.
 - **`release`** removes the worktree, and refuses to remove one holding uncommitted
   changes or unpushed commits unless `--force` is passed — and says which of the two it
   found. It also refuses a worktree whose status could not be read unless `--force` is
@@ -841,10 +862,14 @@ told to refresh rather than shown a brief built from a snapshot it is not displa
 
 Verification has no green-by-absence state. A page load or a brief never runs a verify command or
 a write action; a refresh re-reads the CLI's existing read-only JSON contracts (`doctor`, `ready`, `plan`,
-`brief`, `crew status`). With `anvil crew verify --record`, the CLI writes a bounded evidence file;
-the dashboard displays those records as historical facts, labelled with the commit sampled at
-startup and any incomplete or stale records. The dashboard cannot prove the records' origin and
-never presents them as a current verdict — run `anvil crew verify` for that. The page is read-only by
+`profile`, `brief`, `crew status`) and re-samples `HEAD`. With `anvil crew verify --record`, the CLI
+writes a bounded evidence file; the dashboard displays those records as historical facts, each
+compared with the commit sampled for this snapshot. An explicit refresh samples `HEAD` again; if
+`HEAD` cannot be established, the record remains visible but cannot be current. A `current`
+verdict means the record names that commit, its tree was clean, every exit was observed and it
+carries a well-formed check-plan digest: the dashboard validates that digest's shape but does not
+compare it with the current plan, so this is not independent proof of the record's origin or that
+the plan is unchanged, and the dashboard has not executed the checks. It never presents them as a substitute for running `anvil crew verify`. The page is read-only by
 default: it does not stage, apply, set up or update a tracker. The Work view does offer three
 **optional, confirm-gated** actions — Claim, Verify crew and Ship. Each posts only an action
 name (and one bounded ticket reference for Claim); the server maps it to the exact CLI argv
@@ -974,7 +999,10 @@ list reports the readable findings and marks the unreadable remainder unknown. A
 Asking or clearing never changes the snapshot.
 
 Answers are English only and are text, not colour. The panel also notes that Anvil's launcher
-target is OpenCode v2.3.0 and that the Office does not detect or launch OpenCode.
+target is OpenCode v2.3.0. The Office page does not detect or launch OpenCode by itself:
+only a dispatch enabled with `--dispatch` may launch one, and only after a typed approval in
+the
+terminal that started the listener.
 
 #### Hand off to OpenCode
 
@@ -1013,11 +1041,15 @@ same quoting rules as the validated-root command. The cmd.exe form is omitted wi
 navigation notice when the path cannot be quoted safely. These lines are never copied with the
 prompt, and the browser runs none of them. Dispatch is a separate, session-only opt-in:
 `anvil dashboard --office --dispatch` in an interactive terminal lets the listener accept
-dispatch requests, and an order needs a typed approval in that terminal. After approval the
-terminal launches the fixed OpenCode agent in the claim worktree where OS containment is
-available: on Linux with bubblewrap and the model-host proxy. macOS and Windows refuse with
-the reason, and the order ends `REFUSED` with no launch receipt. The page can create an
-order but can never approve or launch one.
+dispatch requests, and an order needs a typed approval in that terminal. The browser and
+terminal approval flow stays available even when a launch is not. After approval the
+terminal launches the fixed OpenCode agent in the claim worktree only where OS containment
+is available: on Linux with bubblewrap and the model-host proxy. macOS and Windows refuse
+with the reason, and the order ends `REFUSED` with no launch receipt. The pinned OpenCode
+2.3.0 permission-event contract has not been verified in this repository, so a production
+launch on an otherwise eligible Linux host is also refused with
+`permission-event-contract-unverified`; no flag, configuration file or browser value can
+bypass that gate. The page can create an order but can never approve or launch one.
 
 **Copy prompt** calls the browser clipboard from that click only. On success the page says
 exactly "Copied to clipboard." If the clipboard API is missing or refuses, the page selects
@@ -1049,6 +1081,65 @@ snapshot. Editing the selection or instruction, refreshing the snapshot, or canc
 discards the preview and both tokens. The page sends only the opaque selection id and the
 instruction; the repository, branch and issue are resolved and revalidated server-side.
 
+A claim is offered only while its slot is validated, its registered claim is active, its
+worktree membership is verified, and its ticket belongs to the slot's repository. An
+unresolved dispatch order already holding the claim is checked when the order is submitted,
+not when the page is built. The server revalidates that complete target under
+the global and per-claim dispatch locks when it creates the order, and again at launch: a
+changed registry entry, branch, ticket URL repository, origin or worktree instance refuses it
+with the specific reason instead of retargeting. The final synchronous proof runs after the
+last asynchronous check, so a claim changed during a Git or membership read cannot slip
+through on an unchanged directory identity. The terminal review names the exact worktree
+and what approval authorizes before you type.
+
+Every review ends in a persisted state when the order store stays readable. A wrong or empty
+answer, end of input, a refresh, or a shutdown cancels the order (`CANCELLED`); the persisted
+pending deadline expires it (`EXPIRED`); and an approval that cannot be launched is refused
+(`REFUSED`). A failed or partial write is not a completed transition: if the order afterwards
+is unreadable, absent, or still pending, the failure is reported and the order is never
+printed as cancelled, expired or refused. Cleanup is reported the same way: a cancellation or
+expiry that cannot be persisted, or an approved order that cannot be settled, is named with
+its order id instead of being silently dropped. Shutdown cancels queued reviews as well as
+the one on screen. A host that cannot launch still shows a usable Office, but the order is refused with
+the specific reason: `permission-event-contract-unverified` (OS containment may be fine; the
+supervised permission-wait contract is not verified), `bubblewrap-unavailable`,
+`user-namespaces-unavailable`, `model-proxy-unavailable`, `sandbox-exec-unavailable`,
+`sandbox-profile-not-implemented` (a successful macOS probe is not an implemented profile),
+`platform-windows-unsupported` or `platform-unsupported`. No prompt artifact, receipt or
+child exists after such a refusal.
+
+A supervised run that is waiting for a permission request is reported as `TIMED-OUT` with
+detail `permission-wait`, distinct from an ordinary runtime expiration (`runtime-cap`); an
+output-cap stop is `CANCELLED-RUNNING` with detail `output-cap`, and a shutdown after the
+spawn is `CANCELLED-RUNNING` with `cancelled-after-teardown`. Permission state is classified
+only from structured agent events, never from stderr text or silence; an absent or
+unrecognized reply is not a grant, so the request stays pending. Frames are bounded in
+UTF-8 bytes before parsing, so chunk boundaries cannot change the classification, and the
+output observer is bounded by the same cap as retained output. A known permission denial is
+reported beside the exit code in the terminal and the durable receipt, so a completed
+process -- especially a non-zero one -- is never presented as the assigned work having
+succeeded. An outcome that cannot be established stays `DISPATCHED-UNCERTAIN`: in particular,
+when bounded process-tree termination cannot be proved, the reason for stopping is kept but
+the order is not recorded as a resolved cancellation, timeout or permission outcome, and its
+receipt header and claim block stay in place. Delivering a termination signal is not that
+proof: a cancellation is recorded as resolved only after the direct child has actually
+exited and, on POSIX, its process group is proven gone.
+
+On restart the Office reconciles the order store under the same global lock a launch holds:
+blocks behind provably finished orders are released, a clean approved order that crashed
+before writing its block is refused, overdue pending orders expire, and old terminal records
+are pruned. An expiry that cannot be persisted is reported as an error, not skipped.
+Blocked and blockless approvals take the same guarded path: block ownership, claim
+identity, child evidence, receipt target and instruction identity are checked before
+anything is resolved, and a matching pre-spawn `REFUSED` receipt left by a crash is completed
+idempotently rather than preserved forever. An approval contradicted by a child record, a
+receipt that may describe a spawn, or block ownership is preserved with its hold and listed
+for the operator; recovery never silently releases it. An order that may have spawned
+(`DISPATCHED-UNCERTAIN` or `UNKNOWN`) is never resolved
+automatically. `anvil dispatch reconcile` prints the same recovery (recovered orders are
+listed separately from released blocks), and `anvil dispatch resolve <order-id>` is the
+operator's explicit step for a possibly spawned order or a preserved approval.
+
 #### Resolving an uncertain order: `anvil dispatch resolve`
 
 An order whose child may have run and whose outcome could not be recorded stays
@@ -1059,11 +1150,47 @@ inspecting the claim worktree, run:
 anvil dispatch resolve <order-id> --note "what you saw"   # --accept-uncertainty if needed
 ```
 
-The command reads the recorded child PID and refuses while that child is alive. When no PID
-was recorded, or its liveness cannot be determined, it refuses unless `--accept-uncertainty`
-records that you inspected the worktree anyway. It appends one create-only resolution record
-next to the order's receipt and releases the claim's block; the order keeps its state and is
-never rewritten as success, and a second resolution is refused.
+The command reads the recorded child PID and refuses while that child is alive:
+`--accept-uncertainty` cannot override a positive liveness check. When no PID was recorded, or
+its liveness cannot be determined, it refuses unless `--accept-uncertainty` records that you
+inspected the worktree anyway. An unreadable child record is different: it is refused
+unconditionally, with or without `--accept-uncertainty`, because no PID can be established
+from it; only damaged-order recovery accepts that condition.
+
+The command validates block ownership first -- a block that contradicts the order preserves
+it for inspection regardless of child or receipt evidence -- then appends one create-only
+resolution record next to the order's receipt and releases the claim's block; the order keeps
+its state and is never rewritten as success, and a second resolution is refused.
+
+A `LAUNCH-APPROVED` order is provably pre-spawn only when no contradictory child record,
+receipt or block ownership exists; `resolve` then refuses it (`REFUSED`) and releases its
+block through the same recovery a restart uses. When those records contradict the approval,
+recovery preserves the order and its hold instead of releasing anything. A preserved
+approval with spawn evidence (a child record, or a receipt that may describe the child) can
+still be settled explicitly with `dispatch resolve <order-id>` after the same ownership
+validation and liveness checks as an uncertain order. An order that is still `PENDING` is not
+resolved here: it is cancelled or expired by the Office session that owns its review.
+
+Damaged records have two distinct recovery routes, and the one that applies depends on what
+cannot be read:
+
+- An unreadable **order** (`order.json` cannot be trusted) is recovered with
+  `anvil dispatch resolve <order-id> --accept-uncertainty`. Its independent `child.json` is
+  still read: a recorded child that is alive refuses the recovery unconditionally, while an
+  unreadable child record is accepted here because the order itself is already unreadable.
+- An unreadable **block** whose order is readable is recovered with
+  `anvil dispatch reconcile --discard-block <recovery-token> --accept-uncertainty`, using the
+  exact token printed for that block. `dispatch resolve` does not discard a block it cannot
+  read, and a readable uncertain or approved order with an unreadable child record is refused
+  by `dispatch resolve` even with `--accept-uncertainty`; only the damaged-order route above
+  accepts that record.
+
+Both routes record what was observed in the order store. Resolving a readable order
+(uncertain or approved) and damaged-order recovery refuse to release a block whose child is
+positively alive. Token-based discard is different: it performs no child-liveness probe,
+whether the block itself is unreadable or the order it names is missing or unreadable.
+Verify that the child is no longer running before discarding, and prefer damaged-order
+resolution when the order is the damaged record.
 
 Each validated card shows its canonical root separately, labelled **validated at snapshot
 time**, and the official `anvil dashboard --repo <root>` command with the root kept as one
@@ -1148,11 +1275,14 @@ Two layers, repo-local wins:
 - Credentials are deliberately not configuration keys. They are read from `JIRA_EMAIL` and
   `JIRA_API_TOKEN`, so they never end up in a committed file, a claim, an error or a log.
 - `output.color` — `auto`, `always` or `never`.
-- `features.probeCommands` — run the project's verify commands during `ship`.
+- `features.probeCommands` — run the project's verify commands during `ship`. Off by
+  default. The complete precedence is `--skip-verify` (never run), then `--probe`, then
+  this setting, then off.
 - `features.requireCurrentVerification` — refuse to push unless a current verification
   record exists for the claim, the checked commit and the current check plan. Record one with
-  `anvil crew verify --record` in a clean worktree. Stale, legacy and unobserved evidence do
-  not satisfy it, and `--skip-verify` does not waive it. Off by default.
+  `anvil crew verify --record` in a clean worktree. Stale, failed, legacy and unobserved
+  evidence do not satisfy it. It is resolved independently of the probe decision: neither
+  `--probe` nor `--skip-verify` satisfies or waives it. Off by default.
 - `project.commands` — commands the owner declares for a project anvil cannot detect on
   its own. Each entry is `{ "kind": "build" | "test" | ..., "cmd": "...", "dir": "..." }`;
   `dir` is the repo-relative working directory and defaults to the repository root. A

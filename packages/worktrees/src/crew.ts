@@ -27,7 +27,7 @@ import { mainWorktreeRoot } from '@anvil/git'
 import { buildProfile, type ProjectProfile } from '@anvil/profile'
 import type { Ticket } from '@anvil/tickets'
 import type { RecommendedResource } from '@anvil/tickets/context'
-import { type Claim, claimTicket, MAX_AGENT_PID, readClaims, updateClaims } from './index.ts'
+import { type Claim, claimTicket, MAX_AGENT_PID, readClaims, sameClaimIncarnation, updateClaims } from './index.ts'
 
 // ---------------------------------------------------------------------------
 // Concurrency policy
@@ -236,6 +236,8 @@ export interface AgentLaunch {
   logPath: string
   launched: boolean
   detail: string
+  /** True when the launch was reserved but no PID could be durably recorded. */
+  pending?: boolean
 }
 
 export type AgentLauncher = (options: {
@@ -244,7 +246,12 @@ export type AgentLauncher = (options: {
   prompt: string
   logPath: string
   runner: string
-}) => Promise<{ pid: number | null; detail: string }>
+}) => Promise<{
+  pid: number | null
+  detail: string
+  /** False only when the launcher proved that no process started. */
+  spawned?: boolean
+}>
 
 export interface CrewUpResult {
   claims: Claim[]
@@ -301,25 +308,48 @@ export async function crewUp(options: CrewUpOptions): Promise<CrewUpResult> {
   // Agents are independent, so start them concurrently and collect whatever happened.
   const started = await mapWithConcurrency(claims, 4, async (claim) => {
     const logPath = join(logDir, `${claim.key}.log`)
+    let reserved: Claim | null = null
     try {
+      // The reservation is durable before the launcher can start anything. A competing
+      // Office dispatch sees it and refuses, even while the PID is still unknown.
+      reserved = await reserveLaunch(repoRoot, claim)
       const result = await launcher({
-        worktree: claim.worktreePath,
-        key: claim.key,
-        prompt: agentPrompt(claim, options.repoRoot),
+        worktree: reserved.worktreePath,
+        key: reserved.key,
+        prompt: agentPrompt(reserved, options.repoRoot),
         logPath,
         runner: options.runner,
       })
+      const registration = await recordLaunch({
+        repoRoot,
+        claim: reserved,
+        pid: result.pid,
+        ...(result.spawned === false ? { noSpawn: true } : {}),
+      })
+      if (registration.status === 'refused') throw new Error(registration.reason)
       const launch: AgentLaunch = {
         key: claim.key,
         worktree: claim.worktreePath,
-        pid: result.pid,
+        pid: registration.claim.agent?.pid ?? null,
         logPath,
-        launched: true,
-        detail: result.detail,
+        launched: registration.status === 'recorded' && result.pid !== null,
+        detail:
+          registration.status === 'pending'
+            ? `${result.detail} (${registration.reason})`
+            : registration.claim.agent?.pid === undefined
+              ? result.detail
+              : `${result.detail} (pid ${String(registration.claim.agent.pid)})`,
+        ...(registration.status === 'pending' ? { pending: true } : {}),
       }
-      await recordLaunch(repoRoot, claim.key, result.pid)
       return launch
     } catch (err) {
+      // A failure that provably happened before any spawn may clear the reservation. Any
+      // other failure stays pending: the process may be running with no recorded PID.
+      if (reserved !== null && (err as { noSpawn?: boolean }).noSpawn === true) {
+        await recordLaunch({ repoRoot, claim: reserved, pid: null, noSpawn: true }).catch(() => {
+          // If even that write fails, the durable reservation stays, which is the safe side.
+        })
+      }
       return {
         key: claim.key,
         worktree: claim.worktreePath,
@@ -335,24 +365,89 @@ export async function crewUp(options: CrewUpOptions): Promise<CrewUpResult> {
   return { claims, launches, failures }
 }
 
-async function recordLaunch(repoRoot: string, key: string, pid: number | null): Promise<void> {
+/**
+ * Reserve a launch on one active claim incarnation, before any process starts.
+ *
+ * The registry write is the reservation: a dispatch that reads the registry after this
+ * sees a pending launch, not an agent-free claim. Throws when the claim changed or is no
+ * longer active, because launching under another incarnation would record a PID against
+ * the wrong claim.
+ */
+async function reserveLaunch(repoRoot: string, claim: Claim): Promise<Claim> {
+  let reserved: Claim | null = null
   await updateClaims(repoRoot, (registry) => {
-    registry.claims = registry.claims.map((c) =>
-      c.key === key
-        ? {
-            ...c,
-            agent: {
-              ...(c.agent ?? { runner: 'opencode' }),
-              launchedAt: new Date().toISOString(),
-              // The pid, under its own name. It used to be written as `sessionId`, which is
-              // how a process id ended up in a field called "session"; readers still accept
-              // that, but nothing writes it any more.
-              ...(pid === null ? {} : { pid }),
-            },
-          }
-        : c,
-    )
+    const current = registry.claims.find((c) => c.key === claim.key)
+    if (current === undefined || current.state !== 'active' || !sameClaimIncarnation(current, claim)) {
+      throw new Error(`the claim ${claim.key} changed before its launch could be reserved`)
+    }
+    current.agent = {
+      ...(current.agent ?? { runner: 'opencode' }),
+      launchPending: true,
+      launchPendingAt: new Date().toISOString(),
+    }
+    reserved = structuredClone(current)
   })
+  if (reserved === null) throw new Error(`the claim ${claim.key} could not be reserved for a launch`)
+  return reserved
+}
+
+export type LaunchRegistration =
+  | { status: 'recorded'; claim: Claim }
+  | { status: 'pending'; claim: Claim; reason: string }
+  | { status: 'refused'; reason: string }
+
+/**
+ * Record the PID of a reserved launch, or keep it pending.
+ *
+ * Only the same active claim incarnation that holds the reservation may be updated. A null
+ * PID is cleared only when the launcher proved that no process started; otherwise the
+ * pending marker stays, so an interrupted launch remains ineligible for Office dispatch
+ * until an operator resolves it.
+ */
+export async function recordLaunch(options: {
+  repoRoot: string
+  claim: Claim
+  pid: number | null
+  noSpawn?: boolean
+}): Promise<LaunchRegistration> {
+  let outcome: LaunchRegistration | null = null
+  await updateClaims(options.repoRoot, (registry) => {
+    const current = registry.claims.find((c) => c.key === options.claim.key)
+    if (current === undefined || !sameClaimIncarnation(current, options.claim)) {
+      outcome = { status: 'refused', reason: 'the claim changed while its agent was starting' }
+      return
+    }
+    if (current.state !== 'active') {
+      outcome = { status: 'refused', reason: `the claim is ${current.state}` }
+      return
+    }
+    if (current.agent?.launchPending !== true) {
+      outcome = { status: 'refused', reason: 'the launch reservation is no longer held by this claim' }
+      return
+    }
+    if (options.pid !== null && (!Number.isInteger(options.pid) || options.pid <= 0 || options.pid > MAX_AGENT_PID)) {
+      outcome = { status: 'pending', claim: structuredClone(current), reason: 'the launcher reported a malformed PID' }
+      return
+    }
+    if (options.pid === null && options.noSpawn !== true) {
+      outcome = {
+        status: 'pending',
+        claim: structuredClone(current),
+        reason: 'the launcher could not prove that no agent started',
+      }
+      return
+    }
+    const agent = { ...(current.agent ?? { runner: 'opencode' }) }
+    delete agent.launchPending
+    delete agent.launchPendingAt
+    if (options.pid === null) {
+      current.agent = agent
+    } else {
+      current.agent = { ...agent, pid: options.pid, launchedAt: new Date().toISOString() }
+    }
+    outcome = { status: 'recorded', claim: structuredClone(current) }
+  })
+  return outcome ?? { status: 'refused', reason: 'the claim registry did not answer' }
 }
 
 /** Where the launch prompt is written inside the worktree, so argv stays single-line. */
@@ -402,10 +497,20 @@ export async function launchOpencodeAgent(options: {
   /** Injected so tests never read the real PATH. */
   env?: NodeJS.ProcessEnv
   platform?: NodeJS.Platform
-}): Promise<{ pid: number | null; detail: string }> {
+}): Promise<{ pid: number | null; detail: string; spawned?: boolean }> {
   const binary = options.runner === 'opencode' ? 'opencode' : options.runner
   const platform = options.platform ?? process.platform
   const env = options.env ?? process.env
+  /** Mark a failure that provably happened before any child existed. */
+  const noSpawn = (cause: unknown): Error => {
+    const failure = new Error(cause instanceof Error ? cause.message : String(cause)) as Error & {
+      noSpawn?: boolean
+      cause?: unknown
+    }
+    failure.noSpawn = true
+    failure.cause = cause
+    return failure
+  }
 
   // The prompt is a multi-line document (see `agentPrompt`), and a newline is one of the
   // characters the Windows shim path refuses in an argv entry: through `cmd.exe` a
@@ -415,8 +520,13 @@ export async function launchOpencodeAgent(options: {
   // still handing the agent the complete brief.
   const promptFile = PROMPT_FILE
   const promptPath = join(options.worktree, promptFile)
-  mkdirSync(join(options.worktree, '.anvil'), { recursive: true })
-  writeFileSync(promptPath, options.prompt, 'utf8')
+  try {
+    mkdirSync(join(options.worktree, '.anvil'), { recursive: true })
+    writeFileSync(promptPath, options.prompt, 'utf8')
+  } catch (error) {
+    // Nothing was spawned: the reservation may be cleared.
+    throw noSpawn(error)
+  }
   const launchArg = `Read ${promptFile} and follow every instruction in it exactly.`
 
   const args = ['run', '--print-logs', launchArg]
@@ -424,7 +534,15 @@ export async function launchOpencodeAgent(options: {
   // `spawnArgv` rather than `spawn(binary, ...)`: the npm-installed `opencode` is a `.CMD`
   // shim on Windows, and Node's spawn does not resolve PATHEXT, so the bare form fails
   // with ENOENT and the crew reports agents started when nothing is running.
-  const { file, args: argv, resolved } = spawnArgv(binary, args, { env, platform })
+  let resolvedLaunch: ReturnType<typeof spawnArgv>
+  try {
+    resolvedLaunch = spawnArgv(binary, args, { env, platform })
+  } catch (error) {
+    // Resolution failed before anything could start. Mark it so the crew can clear its
+    // launch reservation instead of leaving an indeterminate pending launch forever.
+    throw noSpawn(error)
+  }
+  const { file, args: argv, resolved } = resolvedLaunch
   const spawnFn = options.spawnFn ?? spawn
 
   // The agent's output goes to the log file, not to `ignore`. The CLI tells the user
@@ -433,41 +551,69 @@ export async function launchOpencodeAgent(options: {
   //
   // Opened append-only, so our header and the agent's own writes cannot overwrite each
   // other: the child inherits this handle, and two writers on one offset would interleave.
-  const log = openSync(options.logPath, 'a')
-  writeSync(log, `launched ${resolved.path} in ${options.worktree}\n`)
-
-  const child = spawnFn(file, argv, {
-    cwd: options.worktree,
-    detached: platform !== 'win32',
-    stdio: ['ignore', log, log],
-    windowsHide: true,
-    ...(resolved.isShim ? { windowsVerbatimArguments: true } : {}),
-    env,
-  })
-
-  // A spawn error arrives asynchronously; without this it becomes an unhandled 'error'
-  // event and takes the process down, rather than being reported as a failed launch.
-  let spawnError: Error | null = null
-  child.on('error', (err: Error) => {
-    spawnError = err
-  })
-  child.unref()
-  // One turn of the event loop is enough for a synchronous ENOENT to surface.
-  await new Promise((resolve) => setImmediate(resolve))
-
-  writeSync(log, `pid ${String(child.pid ?? 'unknown')}\n\n`)
-  closeSync(log)
-
-  if (spawnError !== null) {
-    const message = `failed to start ${binary}: ${(spawnError as Error).message}`
-    writeFileSync(options.logPath, `${message}\n`, 'utf8')
-    return { pid: null, detail: message }
+  let log: number | undefined
+  try {
+    log = openSync(options.logPath, 'a')
+    writeSync(log, `launched ${resolved.path} in ${options.worktree}\n`)
+  } catch (error) {
+    if (log !== undefined) {
+      try {
+        closeSync(log)
+      } catch {
+        // Already closed.
+      }
+    }
+    // The descriptor is closed above, and no child exists yet.
+    throw noSpawn(error)
   }
 
-  const pid = child.pid ?? null
-  return {
-    pid,
-    detail: `started ${binary} (pid ${String(pid ?? 'unknown')}), logs at ${options.logPath}`,
+  try {
+    let child: ReturnType<typeof spawnFn>
+    try {
+      child = spawnFn(file, argv, {
+        cwd: options.worktree,
+        detached: platform !== 'win32',
+        stdio: ['ignore', log, log],
+        windowsHide: true,
+        ...(resolved.isShim ? { windowsVerbatimArguments: true } : {}),
+        env,
+      })
+    } catch (error) {
+      throw noSpawn(error)
+    }
+
+    // Wait for the actual spawn/error boundary instead of one turn of the event loop: a
+    // successful 'spawn' means the child exists; 'error' means it never started.
+    const started = await new Promise<{ ok: true } | { ok: false; error: Error }>((resolve) => {
+      child.once('spawn', () => resolve({ ok: true }))
+      child.once('error', (error: Error) => resolve({ ok: false, error }))
+    })
+    if (!started.ok) {
+      try {
+        writeSync(log, `failed to start ${binary}: ${started.error.message}\n`)
+      } catch {
+        // The failure detail below is still reported.
+      }
+      return { pid: null, detail: `failed to start ${binary}: ${started.error.message}`, spawned: false }
+    }
+
+    child.unref()
+    const pid = child.pid ?? null
+    try {
+      writeSync(log, `pid ${String(pid ?? 'unknown')}\n\n`)
+    } catch {
+      // The child is running and its pid is known; a log write failure is not a launch
+      // uncertainty.
+    }
+    return {
+      pid,
+      detail: `started ${binary} (pid ${String(pid ?? 'unknown')}), logs at ${options.logPath}`,
+      ...(pid === null ? {} : { spawned: true }),
+    }
+  } finally {
+    // The child inherited the handle; the parent's copy is always closed, including when
+    // anything above throws after the open.
+    if (log !== undefined) closeSync(log)
   }
 }
 
@@ -512,6 +658,12 @@ export interface VerifyResult {
   key: string
   worktree: string
   ok: boolean
+  /**
+   * When this claim's verification completed, including an early failure with no command.
+   * Evidence ordering uses it instead of the time the whole crew result was written, so a
+   * slow sibling cannot make an earlier failure look newer than a later pass.
+   */
+  completedAt: string
   /** Per-command outcomes. */
   commands: Array<{
     command: string
@@ -649,6 +801,7 @@ export async function crewVerify(options: CrewVerifyOptions): Promise<CrewVerify
         key: claim.key,
         worktree: claim.worktreePath,
         ok: false,
+        completedAt: new Date().toISOString(),
         commands: [],
         error: 'no verify command detected',
       }
@@ -678,6 +831,8 @@ export async function crewVerify(options: CrewVerifyOptions): Promise<CrewVerify
       key: claim.key,
       worktree: claim.worktreePath,
       ok: perCommand.every((c) => c.ok),
+      // The claim's own completion, not the aggregate write time of the whole crew.
+      completedAt: perCommand.at(-1)?.completedAt ?? new Date().toISOString(),
       commands: perCommand,
     }
   })

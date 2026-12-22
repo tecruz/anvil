@@ -66,9 +66,12 @@ runtime dependency.**
   the diff and whether staged bytes were edited after staging. It never stages, applies, or
   refreshes anything.
 - Verification is never green by absence. When `anvil crew verify --record` has run, the CLI
-  persists a bounded evidence file that the dashboard displays as historical rows, labelled with
-  the commit sampled at startup; their origin cannot be independently proven. The dashboard does
-  not run `crew verify` or any write action on page load or refresh.
+  persists a bounded evidence file that the dashboard displays as historical rows. Each row is
+  compared with the commit sampled for the current snapshot; an explicit refresh samples `HEAD`
+  again, while page reads and brief requests reuse the cached value. If `HEAD` cannot be
+  established, the record stays visible but cannot be current. Their origin cannot be
+  independently proven, and the dashboard does not run `crew verify` or any write action on page
+  load or refresh.
 - The page is a snapshot with an explicit timestamp and a manual refresh. It does not claim
   to be a live view of an agent, a tracker, or a CI run.
 - No write actions are wired. The brief route is a derivation with no side effect beyond its
@@ -92,8 +95,11 @@ runtime dependency.**
   page is already directly available.
 - The first version shows only opt-in, CLI-recorded verification history — never a live agent
   output, a current-pass claim, or tracker state. The storage contract is owned by the CLI, and
-  the page labels rows with the commit sampled at startup and states that their origin cannot be
-  independently proven. Inventing a different source of truth would make the page assert facts it
+  the page compares rows with the revision sampled for the snapshot and states that their origin
+  cannot be independently proven. A `current` verdict means the record names that commit, a clean
+  tree, observed exits and a well-formed check-plan digest; the page validates the digest's shape
+  but does not compare it with the current plan, so it is not independent proof of origin or plan
+  agreement, nor a newly executed verification. Inventing a different source of truth would make the page assert facts it
   cannot verify.
 
 ## Alternatives rejected
@@ -108,6 +114,9 @@ runtime dependency.**
   confirmation-gated Office order route described by
   [ADR-0030](0030-office-handoff-to-opencode.md); it is not enabled until _all_ of
   ADR-0030's gates pass **and** a later ADR or PR explicitly enables Phase C. Passing tests
-  never turns dispatch on by itself.
+  never turns dispatch on by itself. ADR-0033 later enabled the order flow, but an actual
+  production launch remains unavailable while the pinned permission-event contract is
+  unverified: the browser and terminal approval flow stays usable and the order is refused
+  with that specific reason.
 - **Persisting verification results for the dashboard.** It would create a second source of
   truth about whether work passed, with no reviewer for the stored verdict.

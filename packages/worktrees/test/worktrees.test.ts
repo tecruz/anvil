@@ -972,6 +972,30 @@ describe('claims', () => {
     )
   })
 
+  test('an active claim is never replaced through a different branch prefix or worktree root', async () => {
+    const repo = makeRepo()
+    const first = await claimTicket({
+      repoRoot: repo,
+      ticket: ticket(),
+      worktreeRoot: join(temp('anvil-m3-cw2a-'), 'wt'),
+    })
+    await assert.rejects(
+      () =>
+        claimTicket({
+          repoRoot: repo,
+          ticket: ticket(),
+          prefix: 'fix',
+          worktreeRoot: join(temp('anvil-m3-cw2b-'), 'wt'),
+        }),
+      /active claim already exists/,
+    )
+    const registry = readClaims(repo)
+    assert.equal(registry.claims.length, 1)
+    assert.equal(registry.claims[0]?.createdAt, first.claim.createdAt)
+    assert.equal(registry.claims[0]?.branch, first.claim.branch)
+    assert.equal(registry.claims[0]?.state, 'active')
+  })
+
   test('a branch that already exists is refused, not suffixed', async () => {
     const repo = makeRepo()
     // Something else -- a stale claim, or a human -- already made this branch.

@@ -96,10 +96,12 @@ export function buildRuleContext(profile: ProjectProfile, options: AuditOptions 
     options.instructionsText ?? profile.instructions.map((i) => readRelative(i.path) ?? '').join('\n')
 
   // CI workflow bodies are read here rather than stored in the profile: one rule needs
-  // them and the plugin does not want every workflow in its JSON payload.
-  const ciWorkflows = new Map<string, string>()
+  // them and the plugin does not want every workflow in its JSON payload. A failed read is
+  // kept as `null`, not substituted with `''`: an unreadable workflow is unknown execution
+  // evidence, and CI_PARITY must not read it as "this workflow runs nothing".
+  const ciWorkflows = new Map<string, string | null>()
   for (const path of profile.tooling.ci) {
-    ciWorkflows.set(path, readRelative(path) ?? '')
+    ciWorkflows.set(path, readRelative(path))
   }
 
   // The CODEOWNERS body, for the same reason as the workflows above: one rule needs the

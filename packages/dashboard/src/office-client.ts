@@ -694,11 +694,18 @@ function startOfficeClient(): void {
     instructionChars: number
     selections: Array<{ id: string; label: string }>
     refused: Array<{ slotId: string; claimKey: string | null; reason: string }>
+    availability: { available: boolean; code: string; reason: string | null } | null
   } | null {
     if (state.snapshot === null) return null
     const value = (state.snapshot as unknown as { dispatch?: unknown }).dispatch
     if (value === null || typeof value !== 'object') return null
-    const raw = value as { enabled?: unknown; instructionChars?: unknown; selections?: unknown; refused?: unknown }
+    const raw = value as {
+      enabled?: unknown
+      instructionChars?: unknown
+      selections?: unknown
+      refused?: unknown
+      availability?: unknown
+    }
     if (raw.enabled !== true) return null
     const selections: Array<{ id: string; label: string }> = []
     if (Array.isArray(raw.selections)) {
@@ -724,7 +731,18 @@ function startOfficeClient(): void {
     }
     const instructionChars =
       typeof raw.instructionChars === 'number' && raw.instructionChars > 0 ? raw.instructionChars : 2000
-    return { instructionChars, selections, refused }
+    let availability: { available: boolean; code: string; reason: string | null } | null = null
+    if (raw.availability !== null && typeof raw.availability === 'object') {
+      const item = raw.availability as { available?: unknown; code?: unknown; reason?: unknown }
+      if (typeof item.available === 'boolean' && typeof item.code === 'string') {
+        availability = {
+          available: item.available,
+          code: item.code,
+          reason: typeof item.reason === 'string' ? item.reason : null,
+        }
+      }
+    }
+    return { instructionChars, selections, refused, availability }
   }
 
   function resetDispatchFlow(message = ''): void {
@@ -755,6 +773,15 @@ function startOfficeClient(): void {
       return
     }
     panel.hidden = false
+    const note = document.getElementById('office-dispatch-note')
+    if (note !== null) {
+      const availability = payload.availability
+      const disposition = `${availability?.code ?? 'unavailable'}${availability?.reason == null ? '' : ` (${availability.reason})`}`
+      note.textContent =
+        availability === null || availability.available
+          ? "Creates one pending order for an existing claim. The order must then be approved by typing its id in the terminal that started this Office, which may launch the fixed OpenCode agent in that claim's worktree. This panel exists only when the Office was started with --dispatch."
+          : `This host cannot launch a dispatched agent: ${disposition}. You can still create and review a pending order, but approval will refuse the launch. This panel exists only when the Office was started with --dispatch.`
+    }
     const generation = state.snapshot === null ? null : state.snapshot.snapshotAt
     if (generation !== dispatchGeneration) {
       // A new snapshot is a new selection generation: old tokens and previews are void.

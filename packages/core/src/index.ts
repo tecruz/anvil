@@ -62,9 +62,13 @@ export {
 export {
   isExecutableFile,
   isUnsafeArgument,
+  markProcessTermination,
   needsVerbatimArguments,
   type ProcessResult,
+  type ProcessTerminationFacts,
   probeCommandVersion,
+  processTerminationEstablished,
+  processTerminationFacts,
   quoteForCmd,
   type ResolvedCommand,
   type RunProcessOptions,
@@ -72,6 +76,8 @@ export {
   runProcess,
   spawnArgv,
   systemTaskkillPath,
+  TEARDOWN_UNCERTAIN_CODE,
+  type TeardownResult,
   WINDOWS_EXECUTABLE_EXTENSIONS,
   windowsTreeKillMode,
 } from './exec.ts'

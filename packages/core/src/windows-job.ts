@@ -1112,6 +1112,10 @@ export const cancellationHooks: {
   killProcessGroup?: (pid: number, signal: NodeJS.Signals) => boolean
   /** Test seam: when the leader is already gone, is `pid` currently a live process? */
   pidIsLive?: (pid: number) => boolean
+  /** Test seam: does the process group still exist? Defaults to a `process.kill(-pid, 0)` probe. */
+  pidGroupIsLive?: (pid: number) => boolean
+  /** Bounded deadline for proving a direct child and its process group are gone. */
+  teardownDeadlineMs?: number
   /** Test seam: wait after `stopping` is set, before the tree is signalled, so more output can arrive. */
   beforeKill?: () => Promise<void>
   /** Test seam: override the platform used for the Windows spawn-time decision. */

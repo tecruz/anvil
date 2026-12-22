@@ -1630,6 +1630,7 @@ describe('Windows job shepherd: protocol', () => {
     let spawns = 0
     let shepherdKilled = 0
     let killProcessGroupCalls = 0
+    let shepherd: FakeChild | undefined
     const launches: { file: string; args: string[] }[] = []
     const warnings: string[] = []
     cancellationHooks.platform = 'win32'
@@ -1643,6 +1644,7 @@ describe('Windows job shepherd: protocol', () => {
     cancellationHooks.spawn = () => {
       spawns += 1
       const fake = fakeChild()
+      shepherd = fake
       fake.onKill(() => {
         shepherdKilled += 1
         // Deliberately leave the child live, so the shepherd deadline escalates to taskkill.
@@ -1652,7 +1654,12 @@ describe('Windows job shepherd: protocol', () => {
     cancellationHooks.spawnTaskkill = (file, args) => {
       launches.push({ file, args })
       const fake = fakeChild()
-      setImmediate(() => fake.settle(0, null))
+      setImmediate(() => {
+        fake.settle(0, null)
+        // The real taskkill ends the shepherd too; its handle must then actually exit
+        // before the teardown is reported as established.
+        shepherd?.settle(0, null)
+      })
       return fake.child
     }
 
@@ -1681,19 +1688,26 @@ describe('Windows job shepherd: protocol', () => {
   test('taskkillDeadlineMs alone drives the shepherd escalation deadline', async () => {
     let spawns = 0
     let taskkills = 0
+    let shepherd: FakeChild | undefined
     cancellationHooks.platform = 'win32'
     cancellationHooks.prepareWindowsShepherd = async () => ({ ok: true, exePath: 'C:\\helpers\\shepherd.exe' })
     cancellationHooks.taskkillDeadlineMs = 50
     cancellationHooks.spawn = () => {
       spawns += 1
       const fake = fakeChild()
+      shepherd = fake
       fake.onKill(() => {})
       return fake.child
     }
     cancellationHooks.spawnTaskkill = () => {
       taskkills += 1
       const fake = fakeChild()
-      setImmediate(() => fake.settle(0, null))
+      setImmediate(() => {
+        fake.settle(0, null)
+        // The real taskkill ends the shepherd too; its handle must exit before the
+        // teardown can be reported as established.
+        shepherd?.settle(0, null)
+      })
       return fake.child
     }
 

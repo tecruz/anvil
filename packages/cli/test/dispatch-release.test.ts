@@ -12,13 +12,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
-import { writeClaims } from '@anvil/worktrees'
+import { readClaims, writeClaims } from '@anvil/worktrees'
 import { buildDispatchSelections } from '../src/office/dispatch-selections.ts'
 import {
   createDispatchBlock,
   createOrder,
   dispatchClaimIdentity,
   prepareDispatchStore,
+  readDispatchBlock,
   readOrder,
   recordDispatchResolution,
   releaseDispatchBlock,
@@ -314,5 +315,192 @@ await releaseWithDispatchGuard({
         await Promise.allSettled([dispatched, dispatchedSettled])
       }
     })
+  })
+
+  test('an active supervised dispatch refuses the real release CLI, with and without --force', {
+    timeout: 180_000,
+  }, async (t) => {
+    const base = temp('anvil-release-active-')
+    const repo = join(base, 'app')
+    const worktree = join(base, 'claim')
+    const orderHome = join(base, 'orders')
+    const env = { ...process.env, ANVIL_ORDER_HOME: orderHome, ANVIL_CONFIG_HOME: join(base, 'config') }
+    const git = (...args: string[]): string =>
+      execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe', env }).trim()
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [CLI, ...args, '--json'], { cwd: repo, encoding: 'utf8', env, timeout: 60_000 })
+
+    execFileSync('git', ['init', '--quiet', '--initial-branch=main', repo], { env })
+    git('config', 'user.email', 'test@example.invalid')
+    git('config', 'user.name', 'Anvil review')
+    execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', 'init'], { cwd: repo, env })
+    execFileSync('git', ['worktree', 'add', '--quiet', '-b', 'fixture', worktree], { cwd: repo, env })
+
+    const key = 'gh-42'
+    const ticket = { provider: 'github', id: '42', key }
+    const createdAt = new Date().toISOString()
+    writeClaims(repo, {
+      schemaVersion: 1,
+      claims: [
+        {
+          key,
+          branch: 'fixture',
+          baseBranch: 'main',
+          baseRef: 'main',
+          worktreePath: worktree,
+          worktreeId: git('rev-parse', 'HEAD'),
+          ticket,
+          state: 'active',
+          createdAt,
+        },
+      ],
+    })
+
+    const store = prepareDispatchStore(repo, env)
+    const at = '2026-12-17T10:00:00.000Z'
+    const snapshot = {
+      schemaVersion: 1 as const,
+      snapshotAt: at,
+      slots: [
+        {
+          name: 'anvil',
+          status: 'validated' as const,
+          configuredRoot: repo,
+          canonicalRoot: repo,
+          reason: null,
+          youthAcademy: false,
+          identity: { owner: 'tecruz', repo: 'anvil', source: 'configured' as const },
+          sources: {
+            doctor: { status: 'ok' as const, data: {}, error: null, argv: [], cwd: repo, snapshotAt: at },
+            plan: { status: 'ok' as const, data: {}, error: null, argv: [], cwd: repo, snapshotAt: at },
+            crewStatus: {
+              status: 'ok' as const,
+              data: {
+                crew: [
+                  {
+                    key,
+                    branch: 'fixture',
+                    worktree,
+                    present: true,
+                    worktreeMembership: 'verified',
+                    state: 'active',
+                    agentPid: null,
+                    agentAlive: null,
+                    ticketRef: { ...ticket, repository: 'tecruz/anvil' },
+                  },
+                ],
+              },
+              error: null,
+              argv: [],
+              cwd: repo,
+              snapshotAt: at,
+            },
+          },
+        },
+      ],
+      themeId: null,
+      notices: [],
+    }
+    const selection = [...buildDispatchSelections(snapshot).selections.values()][0]
+    assert.ok(selection !== undefined, 'the fixture claim must be selectable')
+    const order = createOrder({ store, target: selection, instruction: 'Fix the failing test.' })
+    transitionOrder({ store, orderId: order.orderId, to: 'LAUNCH-APPROVED' })
+
+    const holding = join(base, 'holding')
+    const finish = join(base, 'finish')
+    const snapshotPath = join(base, 'snapshot.json')
+    const holderScript = join(base, 'holder.mjs')
+    writeFileSync(snapshotPath, JSON.stringify(snapshot))
+    writeFileSync(
+      holderScript,
+      `
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { launchDispatchOrder } from ${JSON.stringify(new URL('../src/office/dispatch-launch.ts', import.meta.url).href)}
+import { buildDispatchSelections } from ${JSON.stringify(new URL('../src/office/dispatch-selections.ts', import.meta.url).href)}
+import { prepareDispatchStore } from ${JSON.stringify(new URL('../src/office/dispatch-store.ts', import.meta.url).href)}
+
+const snapshot = JSON.parse(readFileSync(process.env.SNAPSHOT_PATH, 'utf8'))
+const selection = [...buildDispatchSelections(snapshot).selections.values()][0]
+if (selection === undefined) throw new Error('no selection')
+const store = prepareDispatchStore(process.env.REPO_ROOT, { ANVIL_ORDER_HOME: process.env.ORDER_HOME })
+const result = await launchDispatchOrder({
+  store,
+  orderId: process.env.ORDER_ID,
+  selection,
+  command: {
+    file: process.execPath,
+    args: ['-e', '0'],
+    cwd: selection.rootIdentity.path,
+    env: { PATH: process.env.PATH ?? '' },
+  },
+  containment: { ok: true, platform: 'linux', sandbox: 'bubblewrap', network: 'private-proxy', reason: null, code: null },
+  agentVersion: '2.3.0',
+  run: async () => {
+    writeFileSync(process.env.HOLDING, 'holding')
+    const deadline = Date.now() + Number(process.env.HOLD_TIMEOUT_MS ?? 120000)
+    while (!existsSync(process.env.FINISH)) {
+      if (Date.now() >= deadline) throw new Error('the release test never opened the gate')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    return { exitCode: 0 }
+  },
+})
+if (result.outcome !== 'COMPLETED') {
+  console.error(JSON.stringify(result))
+  process.exitCode = 1
+}
+`,
+    )
+
+    const children: ManagedDispatchChild[] = []
+    await withDispatchChildren(children, async () => {
+      const holder = startDispatchChild({
+        file: process.execPath,
+        args: [holderScript],
+        env: {
+          ...env,
+          SNAPSHOT_PATH: snapshotPath,
+          REPO_ROOT: repo,
+          ORDER_HOME: orderHome,
+          ORDER_ID: order.orderId,
+          HOLDING: holding,
+          FINISH: finish,
+          HOLD_TIMEOUT_MS: '120000',
+        },
+        role: 'supervised dispatch holder',
+      })
+      children.push(holder)
+      await waitForMarker({ path: holding, child: holder, timeoutMs: 120_000, signal: t.signal })
+
+      const block = readDispatchBlock(store, dispatchClaimIdentity(selection))
+      assert.equal(block.state, 'present')
+      assert.equal(block.state === 'present' ? block.block.orderId : null, order.orderId)
+
+      // Both the ordinary and the forced release must refuse: --force discards worktree
+      // changes, never a dispatch hold.
+      for (const force of [false, true]) {
+        const refused = run('release', key, ...(force ? ['--force'] : []))
+        assert.notEqual(refused.status, 0, `${force ? '--force ' : ''}${refused.stdout}${refused.stderr}`)
+        assert.match(refused.stdout, /dispatch is in progress/)
+        assert.equal(existsSync(worktree), true, 'the worktree survives the refused release')
+        const claim = readClaims(repo).claims.find((entry) => entry.key === key)
+        assert.equal(claim?.createdAt, createdAt, 'the registry is unchanged')
+        assert.equal(claim?.state, 'active')
+        const stillBlocked = readDispatchBlock(store, dispatchClaimIdentity(selection))
+        assert.equal(stillBlocked.state, 'present', 'the dispatch block is retained')
+        assert.equal(stillBlocked.state === 'present' ? stillBlocked.block.orderId : null, order.orderId)
+      }
+
+      writeFileSync(finish, '')
+      await holder.succeededWithin(120_000, t.signal)
+    })
+
+    const completed = readOrder(store, order.orderId)
+    assert.equal(completed.state === 'present' ? completed.order.state : completed.state, 'COMPLETED')
+    assert.equal(readDispatchBlock(store, dispatchClaimIdentity(selection)).state, 'absent')
+    // Only after the dispatch is provably finished may the real release remove the tree.
+    const released = run('release', key)
+    assert.equal(released.status, 0, released.stdout + released.stderr)
+    assert.equal(existsSync(worktree), false)
   })
 })

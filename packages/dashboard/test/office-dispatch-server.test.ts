@@ -12,6 +12,7 @@ import {
   createOfficeServer,
   DispatchTokenAuthority,
   OFFICE_SLOT_NAMES,
+  OfficeDispatchRefusal,
   type OfficeDispatchSelection,
   type OfficeDispatchWiring,
   type OfficeServerHandle,
@@ -61,7 +62,11 @@ interface Harness {
   authority: DispatchTokenAuthority
 }
 
-async function withServer<T>(fn: (harness: Harness) => Promise<T>, withDispatch = true): Promise<T> {
+async function withServer<T>(
+  fn: (harness: Harness) => Promise<T>,
+  withDispatch = true,
+  createPendingOrder?: OfficeDispatchWiring['createPendingOrder'],
+): Promise<T> {
   const authority = new DispatchTokenAuthority({ previewTokenMs: 300_000, writeTokenMs: 60_000, approvalMs: 600_000 })
   const created: Harness['created'] = []
   const dispatch: OfficeDispatchWiring = {
@@ -74,10 +79,12 @@ async function withServer<T>(fn: (harness: Harness) => Promise<T>, withDispatch 
       selections: [SELECTION],
       refused: [{ slotId: 'CountryTracker', claimKey: 'gh-7', reason: 'the worktree is absent' }],
     }),
-    createPendingOrder: async (input) => {
-      created.push({ instruction: input.instruction, sessionId: input.sessionId })
-      return { orderId: 'a'.repeat(32) }
-    },
+    createPendingOrder:
+      createPendingOrder ??
+      (async (input) => {
+        created.push({ instruction: input.instruction, sessionId: input.sessionId })
+        return { orderId: 'a'.repeat(32) }
+      }),
   }
   const server = await createOfficeServer({
     loadSnapshot: async () => snapshot(),
@@ -194,6 +201,63 @@ describe('dispatch on the Office listener', () => {
       )
       assert.equal(created.length, 1)
     })
+  })
+
+  test('a target invalidated before order creation is a bounded 409, and the write token stays consumed', async () => {
+    await withServer(
+      async ({ server, created }) => {
+        const preview = await post(server, '/api/dispatch/preview', BODY)
+        const { previewToken } = (await preview.json()) as { previewToken: string }
+        const accept = await post(server, '/api/dispatch/accept', BODY, {
+          'x-anvil-preview-token': previewToken,
+        })
+        const { writeToken } = (await accept.json()) as { writeToken: string }
+
+        const order = await post(server, '/api/dispatch/order', BODY, { 'x-anvil-write-token': writeToken })
+        assert.equal(order.status, 409)
+        const refusal = (await order.json()) as { error: string }
+        assert.match(refusal.error, /target changed/)
+        assert.ok(refusal.error.length <= 300)
+
+        // The write token authorized exactly one attempt. A refused target is not retried.
+        assert.equal(
+          (await post(server, '/api/dispatch/order', BODY, { 'x-anvil-write-token': writeToken })).status,
+          403,
+        )
+        assert.equal(created.length, 0)
+      },
+      true,
+      async () => {
+        throw new OfficeDispatchRefusal('target-changed', 'The dispatch target changed since it was selected.', {
+          diagnostic: 'claim branch moved at /home/private/secret',
+        })
+      },
+    )
+  })
+
+  test('an unexpected order-creation failure is a generic 500, never internal detail', async () => {
+    const sentinel = 'SENTINEL-MUST-NOT-LEAK'
+    await withServer(
+      async ({ server }) => {
+        const preview = await post(server, '/api/dispatch/preview', BODY)
+        const { previewToken } = (await preview.json()) as { previewToken: string }
+        const accept = await post(server, '/api/dispatch/accept', BODY, { 'x-anvil-preview-token': previewToken })
+        const { writeToken } = (await accept.json()) as { writeToken: string }
+        const order = await post(server, '/api/dispatch/order', BODY, { 'x-anvil-write-token': writeToken })
+        assert.equal(order.status, 500)
+        const text = await order.text()
+        assert.deepEqual(JSON.parse(text) as { error: string }, {
+          error: 'The dispatch order could not be created.',
+        })
+        for (const secret of [sentinel, '/home/private/secret', '\u001b[31m']) {
+          assert.equal(text.includes(secret), false, `${JSON.stringify(secret)} must not reach the page`)
+        }
+      },
+      true,
+      async () => {
+        throw new Error(`EACCES: ${sentinel} at /home/private/secret \u001b[31mred`)
+      },
+    )
   })
 
   test('an order without a write token creates nothing', async () => {

@@ -41,6 +41,8 @@ export interface OfficeSlotManager {
 export interface CreateOfficeSlotManagerOptions {
   env?: NodeJS.ProcessEnv
   runGit?: GitRunner
+  /** Revalidation seam: start from an already-pinned canonical root map. */
+  initialPins?: ReadonlyMap<OfficeSlotName, string>
 }
 
 /**
@@ -194,7 +196,7 @@ function configuredIdentity(repo: string | null): OfficeSlotIdentity | null {
  * the board reuses the same manager; a new process or a new manager starts with no pins.
  */
 export function createOfficeSlotManager(options: CreateOfficeSlotManagerOptions = {}): OfficeSlotManager {
-  const pins = new Map<OfficeSlotName, string>()
+  const pins = new Map<OfficeSlotName, string>(options.initialPins ?? [])
   const runGit = options.runGit ?? git
   const env = officeGitEnvironment(readOnlyGitEnv(options.env ?? process.env))
 
@@ -415,4 +417,32 @@ export function createOfficeSlotManager(options: CreateOfficeSlotManagerOptions 
       return results
     },
   }
+}
+
+/**
+ * Revalidate one slot against a pinned canonical root.
+ *
+ * Used by dispatch to recheck the exact repository a selection was made from without
+ * rebuilding (or refreshing) the whole portfolio. The pin makes a moved or relinked
+ * configured root a refusal rather than a silently different repository.
+ */
+export async function validateOfficeSlot(
+  slot: OfficeSlotConfig,
+  options: CreateOfficeSlotManagerOptions & { pinnedRoot?: string | null; youthAcademy?: boolean } = {},
+): Promise<OfficeSlotValidation> {
+  const pins = new Map<OfficeSlotName, string>()
+  if (options.pinnedRoot !== undefined && options.pinnedRoot !== null) pins.set(slot.id, options.pinnedRoot)
+  const manager = createOfficeSlotManager({
+    ...(options.env === undefined ? {} : { env: options.env }),
+    ...(options.runGit === undefined ? {} : { runGit: options.runGit }),
+    initialPins: pins,
+  })
+  const [result] = await manager.validate({
+    slots: [slot],
+    youthAcademy: options.youthAcademy === true ? [slot.id] : [],
+  })
+  if (result === undefined) {
+    return unavailable(slot.id, slot.root, options.pinnedRoot ?? null, false, null, 'the slot did not validate')
+  }
+  return result
 }

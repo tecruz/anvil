@@ -253,6 +253,18 @@ for either choice. The browser calling the OpenCode API is never permitted.
   The CLI never grants an agent permission. A permission wait is bounded by the runtime cap:
   when the cap is reached, or the run is non-interactive and blocked, the supervisor cancels
   the process tree and records `TIMED-OUT` (`permission-wait`), never waiting indefinitely.
+  That classification is allowed only when the structured permission-event contract is
+  established and the bounded teardown is positively confirmed. Until the pinned agent's
+  contract is verified, production spawning stays gated with a specific unavailable reason,
+  even where containment exists; the browser and terminal approval flow remains usable. An
+  unconfirmed teardown keeps the order `DISPATCHED-UNCERTAIN` / `UNKNOWN` with its receipt
+  header and block, however the stop was triggered.
+
+  Recovery of an approved order that never spawned uses one guarded implementation for
+  blocked and blockless orders alike. It validates block ownership, claim identity, child
+  evidence, receipt target and instruction identity before resolving anything, never
+  releases another order's block, and is idempotent across a crash between finalizing a
+  matching pre-spawn `REFUSED` receipt and transitioning the order.
 
   A crash after spawn but before the PID or outcome is durably recorded leaves the order
   `DISPATCHED-UNCERTAIN`, blocks retry for that claim, and is never treated as not launched.
@@ -333,6 +345,12 @@ remains off until its tests pass.
   unknown; the design does not upgrade any of those into proof of completion.
 - ADR-0025's read-only policy and ADR-0026's three Work actions are unchanged. The exception
   is exactly one Office order route, and only after a later enabling decision.
+
+> **Implementation status (historical):** Phase C was later enabled by
+> [ADR-0033](0033-enabling-office-dispatch.md), which fills in the finite values, the order
+> store, the lock protocol and the per-platform containment. That decision does not relax any
+> gate recorded here; where the two describe a mechanism differently, this ADR's lifecycle,
+> approval and acceptance requirements remain normative.
 
 ## Testing
 

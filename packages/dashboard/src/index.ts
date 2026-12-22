@@ -137,6 +137,7 @@ export {
 export {
   createOfficeServer,
   OFFICE_CSP,
+  OfficeDispatchRefusal,
   type OfficeDispatchSelection,
   type OfficeDispatchWiring,
   type OfficeServerHandle,

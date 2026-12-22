@@ -1008,13 +1008,43 @@ describe('CI_PARITY', () => {
       audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
       'CI_PARITY',
     )
-    assert.equal(f.status, 'warn', f.detail)
-    assert.match(f.detail, /test/)
+    // Only an opaque action: nothing executable is inspectable, so the answer is `na`.
+    assert.equal(f.status, 'na', f.detail)
     assert.equal(
       f.evidence?.some((entry) => entry.endsWith('ci.yml:8')),
       false,
       JSON.stringify(f.evidence),
     )
+  })
+
+  test('a real nonmatching run is a confident warning, unlike an opaque action', () => {
+    // The other half of the action-input case: once a run step exists and is fully
+    // understood, its non-match is a real gap rather than uncertainty.
+    const dir = materialize('node-npm')
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'real-run', scripts: { test: 'vitest run' } }),
+      'utf8',
+    )
+    writeFileSync(
+      join(dir, '.github', 'workflows', 'ci.yml'),
+      [
+        'name: CI',
+        'jobs:',
+        '  check:',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '      - run: npm run build',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    const f = findFinding(
+      audit(buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
   })
 
   test('a job output named run is not executable CI evidence', () => {
@@ -1236,6 +1266,352 @@ describe('CI_PARITY', () => {
     assert.equal(f.status, 'warn', f.detail)
     assert.doesNotMatch(f.detail, /could not be evaluated/i)
     assert.deepEqual(report.degraded, [])
+  })
+
+  /**
+   * A throwaway node-npm copy with the given workflow files and package scripts.
+   *
+   * The audit reads workflow bodies off disk, so the tree has to exist until it has run;
+   * `auditDir` owns that lifetime.
+   */
+  function withWorkflows(
+    workflows: Record<string, string>,
+    scripts: Record<string, string> = { test: 'vitest run' },
+  ): ReadinessReport {
+    const dir = materialize('node-npm')
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'parity-case', scripts }), 'utf8')
+    for (const [rel, body] of Object.entries(workflows)) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true })
+      writeFileSync(join(dir, rel), body, 'utf8')
+    }
+    return auditDir(dir)
+  }
+
+  test('a matched command plus an unsupported step is uncertain, never a pass', () => {
+    const f = findFinding(
+      withWorkflows({
+        '.github/workflows/ci.yml': [
+          'name: CI',
+          'jobs:',
+          '  check:',
+          '    steps:',
+          '      - run: npm test',
+          '      - run: |',
+          '          cat <<EOF',
+          '          npm run lint',
+          '          EOF',
+          '',
+        ].join('\n'),
+      }),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'na', f.detail)
+    assert.match(f.detail, /ci\.yml:6/)
+    assert.match(f.detail, /heredoc/)
+  })
+
+  test('a known missing command plus an unsupported step is uncertain, never a warning', () => {
+    const f = findFinding(
+      withWorkflows({
+        '.github/workflows/ci.yml': [
+          'name: CI',
+          'jobs:',
+          '  check:',
+          '    steps:',
+          '      - run: npm run build',
+          '      - run: $' + '{{ matrix.command }}',
+          '',
+        ].join('\n'),
+      }),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'na', f.detail)
+    assert.match(f.detail, /ci\.yml:6/)
+    assert.match(f.detail, /dynamic executable expression/)
+  })
+
+  test('a job id or step key that only looks like metadata is still uncertain', () => {
+    const dynamic = '$' + '{{ matrix.command }}'
+    const cases = [
+      ['name: CI', 'jobs:', '  env:', '    steps:', `      - run: ${dynamic}`],
+      ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: npm test', '      - mystery: execute'],
+      [
+        'name: CI',
+        'jobs:',
+        '  check:',
+        '    steps:',
+        '      - run: npm test',
+        '      - mystery:',
+        '          run: npm run lint',
+      ],
+    ]
+    for (const lines of cases) {
+      const f = findFinding(withWorkflows({ '.github/workflows/ci.yml': [...lines, ''].join('\n') }), 'CI_PARITY')
+      assert.equal(f.status, 'na', f.detail)
+    }
+  })
+
+  test('a further-indented mapping after a standalone step dash is still uncertain', () => {
+    const dynamic = '$' + '{{ matrix.command }}'
+    const cases: Array<[string, RegExp]> = [
+      [
+        [
+          'name: CI',
+          'jobs:',
+          '  env:',
+          '    steps:',
+          '      - run: npm test',
+          '      -',
+          `          run: ${dynamic}`,
+        ].join('\n'),
+        /dynamic executable expression/,
+      ],
+      [
+        [
+          'name: CI',
+          'jobs:',
+          '  env:',
+          '    steps:',
+          '      - run: npm test',
+          '      -',
+          '          mystery: execute',
+        ].join('\n'),
+        /unsupported step key "mystery"/,
+      ],
+    ]
+    for (const [body, reason] of cases) {
+      const f = findFinding(withWorkflows({ '.github/workflows/ci.yml': `${body}\n` }), 'CI_PARITY')
+      assert.equal(f.status, 'na', f.detail)
+      assert.match(f.detail, /ci\.yml:7/)
+      assert.match(f.detail, reason)
+    }
+  })
+
+  test('an alias in action input metadata is not workflow structure', () => {
+    const metadata = findFinding(
+      withWorkflows({
+        '.github/workflows/ci.yml': [
+          'name: CI',
+          'jobs:',
+          '  check:',
+          '    steps:',
+          '      - uses: example/action@v1',
+          '        with:',
+          '          steps: *shared',
+          '      - run: npm test',
+          '',
+        ].join('\n'),
+      }),
+      'CI_PARITY',
+    )
+    assert.equal(metadata.status, 'pass', metadata.detail)
+
+    const structural = findFinding(
+      withWorkflows({
+        '.github/workflows/ci.yml': ['name: CI', 'jobs:', '  check:', '    steps: *shared', ''].join('\n'),
+      }),
+      'CI_PARITY',
+    )
+    assert.equal(structural.status, 'na', structural.detail)
+  })
+
+  test('hostile workflow text is escaped in the rendered diagnostic', () => {
+    const hostile = 'bad\u009b\u2028key'
+    const f = findFinding(
+      withWorkflows({
+        '.github/workflows/ci.yml': [
+          'name: CI',
+          'jobs:',
+          '  check:',
+          '    steps:',
+          `      - "${hostile}": value`,
+          '',
+        ].join('\n'),
+      }),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'na', f.detail)
+    assert.doesNotMatch(f.detail, /[\u009b\u2028]/)
+    assert.match(f.detail, /\\u009b/)
+    assert.match(f.detail, /\\u2028/)
+  })
+
+  test('one fully matched workflow does not mask another that is unsupported', () => {
+    const f = findFinding(
+      withWorkflows({
+        '.github/workflows/ci.yml': ['name: CI', 'jobs:', '  check:', '    steps:', '      - run: npm test', ''].join(
+          '\n',
+        ),
+        '.github/workflows/other.yml': ['name: Other', 'jobs:', '  check:', '    steps: [{ run: npm test }]', ''].join(
+          '\n',
+        ),
+      }),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'na', f.detail)
+    assert.match(f.detail, /other\.yml:4/)
+  })
+
+  test('a flow-form executable step is uncertain', () => {
+    const f = findFinding(
+      withWorkflows({
+        '.github/workflows/ci.yml': [
+          'name: CI',
+          'jobs:',
+          '  check:',
+          '    steps:',
+          '      - { run: npm test }',
+          '',
+        ].join('\n'),
+      }),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'na', f.detail)
+    assert.match(f.detail, /flow-style step mapping/)
+  })
+
+  test('action input text is never counted as an executed command', () => {
+    const f = findFinding(
+      withWorkflows({
+        '.github/workflows/ci.yml': [
+          'name: CI',
+          'jobs:',
+          '  check:',
+          '    steps:',
+          '      - uses: example/action@v1',
+          '        with:',
+          '          script: |',
+          '            run: npm test',
+          '',
+        ].join('\n'),
+      }),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'na', f.detail)
+    assert.equal(
+      f.evidence?.some((entry) => entry.endsWith('ci.yml:8')),
+      false,
+      JSON.stringify(f.evidence),
+    )
+  })
+
+  test('a uses action beside a real executable run keeps the understood verdict', () => {
+    const f = findFinding(
+      withWorkflows({
+        '.github/workflows/ci.yml': [
+          'name: CI',
+          'jobs:',
+          '  check:',
+          '    steps:',
+          '      - uses: actions/checkout@v4',
+          '      - run: npm test',
+          '',
+        ].join('\n'),
+      }),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'pass', f.detail)
+    assert.ok(f.evidence?.includes('.github/workflows/ci.yml:6'), JSON.stringify(f.evidence))
+  })
+
+  test('a display-only executable step is a confident non-match', () => {
+    const f = findFinding(
+      withWorkflows({
+        '.github/workflows/ci.yml': [
+          'name: CI',
+          'jobs:',
+          '  check:',
+          '    steps:',
+          '      - run: echo "npm test"',
+          '',
+        ].join('\n'),
+      }),
+      'CI_PARITY',
+    )
+    assert.equal(f.status, 'warn', f.detail)
+    assert.match(f.detail, /test/)
+  })
+
+  test('ordinary multiline literals and nested npm scripts keep their verdicts and citations', () => {
+    const multiline = findFinding(
+      withWorkflows({
+        '.github/workflows/ci.yml': [
+          'name: CI',
+          'jobs:',
+          '  check:',
+          '    steps:',
+          '      - run: |',
+          '          npm ci',
+          '          echo "ready"',
+          '          npm test',
+          '',
+        ].join('\n'),
+      }),
+      'CI_PARITY',
+    )
+    assert.equal(multiline.status, 'pass', multiline.detail)
+    assert.ok(multiline.evidence?.includes('.github/workflows/ci.yml:8'), JSON.stringify(multiline.evidence))
+
+    const nested = findFinding(
+      withWorkflows(
+        {
+          '.github/workflows/ci.yml': [
+            'name: CI',
+            'jobs:',
+            '  check:',
+            '    steps:',
+            '      - run: npm run check',
+            '',
+          ].join('\n'),
+        },
+        { check: 'npm test', test: 'vitest run' },
+      ),
+      'CI_PARITY',
+    )
+    assert.equal(nested.status, 'pass', nested.detail)
+    assert.ok(nested.evidence?.includes('.github/workflows/ci.yml:5'), JSON.stringify(nested.evidence))
+  })
+
+  test('step order does not change the uncertainty result', () => {
+    const dynamic = '      - run: $' + '{{ matrix.command }}'
+    const real = '      - run: npm test'
+    const outcomes = [dynamic + '\n' + real, real + '\n' + dynamic].map((body) =>
+      findFinding(
+        withWorkflows({
+          '.github/workflows/ci.yml': ['name: CI', 'jobs:', '  check:', '    steps:', body, ''].join('\n'),
+        }),
+        'CI_PARITY',
+      ),
+    )
+    for (const f of outcomes) {
+      assert.equal(f.status, 'na', f.detail)
+      assert.match(f.detail, /dynamic executable expression/)
+    }
+    assert.equal(outcomes[0]?.status, outcomes[1]?.status)
+  })
+
+  test('an unreadable workflow is uncertainty, not an empty workflow', () => {
+    // The engine keeps a failed read as unknown. Substituting '' would make a workflow it
+    // could not read look like one that declares nothing, and a fully matching sibling
+    // workflow would then produce a confident pass.
+    const dir = materialize('node-npm')
+    try {
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ name: 'unreadable', scripts: { test: 'vitest run' } }),
+        'utf8',
+      )
+      const profile = buildProfile(dir, { root: dir, host: null, remote: null, defaultBranch: null }).profile
+      const withMissing: ProjectProfile = {
+        ...profile,
+        tooling: { ...profile.tooling, ci: [...profile.tooling.ci, '.github/workflows/missing.yml'] },
+      }
+      const f = findFinding(audit(withMissing), 'CI_PARITY')
+      assert.equal(f.status, 'na', f.detail)
+      assert.match(f.detail, /missing\.yml:1 workflow could not be read/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

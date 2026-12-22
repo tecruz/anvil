@@ -339,6 +339,151 @@ describe('crew up', () => {
     assert.equal(claim?.agent?.sessionId, undefined)
   })
 
+  test('a launch reservation is durable before the launcher runs and cleared after the pid is recorded', async () => {
+    const dir = makeRepo({ npm: true })
+    const wtRoot = mkdtempSync(join(tmpdir(), 'anvil-m5wt7-'))
+    temps.push(wtRoot)
+    let during: Claim | undefined
+    const result = await crewUp({
+      repoRoot: dir,
+      tickets: [ticket(1)],
+      launch: true,
+      runner: 'opencode',
+      worktreeRoot: wtRoot,
+      launcher: async () => {
+        during = readClaims(dir).claims.find((c) => c.key === 'local-1')
+        return { pid: 321, detail: 'started' }
+      },
+    })
+    assert.equal(during?.agent?.launchPending, true, 'the reservation exists before the launcher can start')
+    const after = readClaims(dir).claims.find((c) => c.key === 'local-1')
+    assert.equal(after?.agent?.launchPending, undefined)
+    assert.equal(after?.agent?.pid, 321)
+    assert.equal(result.launches[0]?.launched, true)
+    assert.equal(result.launches[0]?.pending, undefined)
+  })
+
+  test('a proven no-spawn failure clears the reservation without inventing a pid', async () => {
+    const dir = makeRepo({ npm: true })
+    const wtRoot = mkdtempSync(join(tmpdir(), 'anvil-m5wt8-'))
+    temps.push(wtRoot)
+    const result = await crewUp({
+      repoRoot: dir,
+      tickets: [ticket(1)],
+      launch: true,
+      runner: 'opencode',
+      worktreeRoot: wtRoot,
+      launcher: async () => ({ pid: null, detail: 'failed to start', spawned: false }),
+    })
+    const claim = readClaims(dir).claims.find((c) => c.key === 'local-1')
+    assert.equal(claim?.agent?.launchPending, undefined)
+    assert.equal(claim?.agent?.pid, undefined)
+    assert.equal(result.launches[0]?.launched, false)
+  })
+
+  test('a missing runner is a known no-spawn failure that clears the reservation', async () => {
+    const dir = makeRepo({ npm: true })
+    const wtRoot = mkdtempSync(join(tmpdir(), 'anvil-m5wt12-'))
+    temps.push(wtRoot)
+    const result = await crewUp({
+      repoRoot: dir,
+      tickets: [ticket(1)],
+      launch: true,
+      runner: 'definitely-not-a-real-runner-xyz',
+      worktreeRoot: wtRoot,
+    })
+    const claim = readClaims(dir).claims.find((c) => c.key === 'local-1')
+    assert.equal(claim?.agent?.launchPending, undefined)
+    assert.equal(claim?.agent?.pid, undefined)
+    assert.equal(result.launches[0]?.launched, false)
+  })
+
+  test('an uncertain pid keeps the launch pending, so it is never treated as agent-free', async () => {
+    const dir = makeRepo({ npm: true })
+    const wtRoot = mkdtempSync(join(tmpdir(), 'anvil-m5wt9-'))
+    temps.push(wtRoot)
+    const result = await crewUp({
+      repoRoot: dir,
+      tickets: [ticket(1)],
+      launch: true,
+      runner: 'opencode',
+      worktreeRoot: wtRoot,
+      launcher: async () => ({ pid: null, detail: 'pid unavailable' }),
+    })
+    const claim = readClaims(dir).claims.find((c) => c.key === 'local-1')
+    assert.equal(claim?.agent?.launchPending, true)
+    assert.equal(claim?.agent?.pid, undefined)
+    assert.equal(result.launches[0]?.launched, false)
+    assert.equal(result.launches[0]?.pending, true)
+  })
+
+  test('a launcher that throws leaves the launch pending rather than looking agent-free', async () => {
+    const dir = makeRepo({ npm: true })
+    const wtRoot = mkdtempSync(join(tmpdir(), 'anvil-m5wt10-'))
+    temps.push(wtRoot)
+    await crewUp({
+      repoRoot: dir,
+      tickets: [ticket(1)],
+      launch: true,
+      runner: 'opencode',
+      worktreeRoot: wtRoot,
+      launcher: async () => {
+        throw new Error('the launcher died after spawning')
+      },
+    })
+    const claim = readClaims(dir).claims.find((c) => c.key === 'local-1')
+    assert.equal(claim?.agent?.launchPending, true)
+  })
+
+  test('a launcher error marked as proven no-spawn clears the reservation', async () => {
+    const dir = makeRepo({ npm: true })
+    const wtRoot = mkdtempSync(join(tmpdir(), 'anvil-m5wt10b-'))
+    temps.push(wtRoot)
+    const result = await crewUp({
+      repoRoot: dir,
+      tickets: [ticket(1)],
+      launch: true,
+      runner: 'opencode',
+      worktreeRoot: wtRoot,
+      launcher: async () => {
+        throw Object.assign(new Error('the prompt could not be written'), { noSpawn: true })
+      },
+    })
+    const claim = readClaims(dir).claims.find((c) => c.key === 'local-1')
+    assert.equal(claim?.agent?.launchPending, undefined, 'no child existed, so no reservation remains')
+    assert.equal(claim?.agent?.pid, undefined)
+    assert.equal(result.launches[0]?.launched, false)
+  })
+
+  test('a pid from another claim incarnation is refused, never recorded on the replacement', async () => {
+    const dir = makeRepo({ npm: true })
+    const wtRoot = mkdtempSync(join(tmpdir(), 'anvil-m5wt11-'))
+    temps.push(wtRoot)
+    const result = await crewUp({
+      repoRoot: dir,
+      tickets: [ticket(1)],
+      launch: true,
+      runner: 'opencode',
+      worktreeRoot: wtRoot,
+      launcher: async () => {
+        // Another writer replaced the claim while the agent was starting.
+        const registry = readClaims(dir)
+        const current = registry.claims.find((c) => c.key === 'local-1')
+        assert.ok(current !== undefined)
+        writeClaims(dir, {
+          schemaVersion: 1,
+          claims: [{ ...current, createdAt: '2026-01-01T00:00:00.000Z' }],
+        })
+        return { pid: 777, detail: 'started' }
+      },
+    })
+    const claim = readClaims(dir).claims.find((c) => c.key === 'local-1')
+    assert.equal(claim?.createdAt, '2026-01-01T00:00:00.000Z')
+    assert.equal(claim?.agent?.pid, undefined, 'the old launch must not attach to the new incarnation')
+    assert.equal(result.launches[0]?.launched, false)
+    assert.match(result.launches[0]?.detail ?? '', /changed/)
+  })
+
   test('a registry written before the rename still reads its pid', () => {
     // The claim registry is a file on disk, written by one version and read by the next.
     // The old field was called `sessionId` and held the pid as a string.
@@ -461,6 +606,8 @@ describe('launchOpencodeAgent', () => {
       }
       if (pid !== undefined) child.pid = pid
       child.unref = () => {}
+      // The production waiter observes the real spawn/error boundary.
+      setImmediate(() => child.emit('spawn'))
       return child
     }) as unknown as typeof import('node:child_process').spawn
     return { fn, calls }
@@ -660,7 +807,52 @@ describe('launchOpencodeAgent', () => {
             throw new Error('catastrophic')
           }) as unknown as typeof import('node:child_process').spawn,
         }),
-      /catastrophic/,
+      (error: unknown) => {
+        assert.match((error as Error).message, /catastrophic/)
+        // A synchronous spawn throw means no child existed: the crew may clear its
+        // reservation instead of leaving an indeterminate pending launch.
+        assert.equal((error as { noSpawn?: boolean }).noSpawn, true)
+        return true
+      },
+    )
+  })
+
+  test('a failure before the spawn boundary is marked no-spawn, never indeterminate', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'anvil-launch-prespawn-'))
+    const isNoSpawn = (error: unknown): boolean => (error as { noSpawn?: boolean }).noSpawn === true
+
+    // The prompt directory cannot be created (the worktree is a file).
+    const notADirectory = join(dir, 'file')
+    writeFileSync(notADirectory, 'x')
+    await assert.rejects(
+      () =>
+        launchOpencodeAgent({
+          worktree: notADirectory,
+          key: 'k',
+          prompt: 'hi',
+          logPath: join(dir, 'a.log'),
+          runner: 'opencode',
+          env: { PATH: nativeStubRunnerDir('opencode') },
+          spawnFn: fakeSpawn().fn,
+        }),
+      isNoSpawn,
+    )
+
+    // The log cannot be opened (it names a directory).
+    const logAsDirectory = join(dir, 'log-dir')
+    mkdirSync(logAsDirectory)
+    await assert.rejects(
+      () =>
+        launchOpencodeAgent({
+          worktree: dir,
+          key: 'k',
+          prompt: 'hi',
+          logPath: logAsDirectory,
+          runner: 'opencode',
+          env: { PATH: nativeStubRunnerDir('opencode') },
+          spawnFn: fakeSpawn().fn,
+        }),
+      isNoSpawn,
     )
   })
 })
@@ -827,6 +1019,44 @@ describe('crew verify', () => {
       ran.map((entry) => [entry.command, entry.cwd]),
       'the evidence records the directories that actually ran',
     )
+  })
+
+  test('each command keeps the runner timing metadata used for completion ordering', async () => {
+    const dir = makeRepo({ go: true })
+    const wtRoot = mkdtempSync(join(tmpdir(), 'anvil-m5v-timing-'))
+    temps.push(wtRoot)
+    await crew(dir, 1, wtRoot)
+
+    const result = await crewVerify({
+      repoRoot: dir,
+      verification: () => [
+        { cmd: 'npm test', dir: '' },
+        { cmd: 'npm run lint', dir: '' },
+      ],
+      run: async (command) => ({
+        ok: true,
+        code: 0,
+        stdout: '',
+        stderr: '',
+        startedAt: command === 'npm test' ? '2026-11-26T10:00:00.000Z' : '2026-11-26T10:00:01.000Z',
+        completedAt: command === 'npm test' ? '2026-11-26T10:00:00.500Z' : '2026-11-26T10:00:01.500Z',
+      }),
+    })
+    assert.deepEqual(
+      result.results[0]?.commands.map((command) => [command.startedAt, command.completedAt]),
+      [
+        ['2026-11-26T10:00:00.000Z', '2026-11-26T10:00:00.500Z'],
+        ['2026-11-26T10:00:01.000Z', '2026-11-26T10:00:01.500Z'],
+      ],
+    )
+    // An unobserved time stays null instead of being invented.
+    const absent = await crewVerify({
+      repoRoot: dir,
+      verification: () => [{ cmd: 'npm test', dir: '' }],
+      run: async () => ({ ok: true, code: 0, stdout: '', stderr: '' }),
+    })
+    assert.equal(absent.results[0]?.commands[0]?.startedAt, null)
+    assert.equal(absent.results[0]?.commands[0]?.completedAt, null)
   })
 
   test('one failing worktree fails the whole crew', async () => {

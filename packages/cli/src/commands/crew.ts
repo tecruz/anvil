@@ -42,9 +42,11 @@ import {
 } from '@anvil/git'
 import { buildProfile, verificationPlan } from '@anvil/profile'
 import { requireCapability } from '@anvil/providers'
-import { repositoryOf, type Ticket, type TicketRef } from '@anvil/tickets'
+import type { Ticket, TicketRef } from '@anvil/tickets'
 import {
   claimAgentPid,
+  claimAgentPidState,
+  claimLaunchPending,
   claimStatuses,
   readAgentSession,
   readAgentSessionForPortfolio,
@@ -58,12 +60,21 @@ import {
   probeProcessLiveness,
 } from '@anvil/worktrees/crew'
 import { formatCost, lookupSessionCosts } from '../cost.ts'
+import {
+  type DispatchStore,
+  findUnresolvedDispatchForTicket,
+  withDispatchOperationGuard,
+} from '../office/dispatch-store.ts'
 import { isPortfolioReadMode } from '../office/environment.ts'
+import { boundedTicketRef } from '../office/ticket-ref.ts'
 import { ticketProviderFor } from '../tickets.ts'
 import {
   type CurrentEvidenceRecord,
-  type EvidenceRecord,
+  type EvidenceEntry,
+  type EvidenceInvalidation,
   isCurrentEvidenceRecord,
+  isEvidenceEntry,
+  isEvidenceInvalidation,
   isLegacyEvidenceRecord,
   type LegacyEvidenceRecord,
   mergeVerificationRecords,
@@ -81,6 +92,64 @@ const GLOBAL_ONLY = {
 } as const
 
 export const CREW_SUBCOMMANDS = ['up', 'status', 'verify'] as const
+
+/** How long a launching crew waits for a dispatch or release before refusing. */
+const DISPATCH_CREW_LOCK_MS = 20_000
+
+/**
+ * The coordination a launching crew shares with Office dispatch and release.
+ *
+ * Exported because it is the production entry point the interprocess regression drives:
+ * the same function, not a hand-assembled copy of the guard, wraps `crewUp` in
+ * `crewUpFlow`. It resolves any dispatch hold for the tickets before a claim becomes
+ * visible, and holds the global dispatch lock until the launched agents and their PID
+ * registrations have settled.
+ */
+export async function withCrewDispatchGuard<T>(
+  options: {
+    repositoryRoot: string
+    tickets: readonly Ticket[]
+    env?: NodeJS.ProcessEnv
+    timeoutMs?: number
+  },
+  run: (store: DispatchStore) => Promise<T>,
+): Promise<T> {
+  return withDispatchOperationGuard(
+    {
+      repositoryRoot: options.repositoryRoot,
+      ...(options.env === undefined ? {} : { env: options.env }),
+      timeoutMs: options.timeoutMs ?? DISPATCH_CREW_LOCK_MS,
+    },
+    async (store) => {
+      // Resolve holds before any claim becomes visible or any agent starts. The check is by
+      // ticket, because the branch is chosen later and a renamed branch must not hide an
+      // earlier dispatch that may still be running.
+      for (const ticket of options.tickets) {
+        const hold = findUnresolvedDispatchForTicket(store, {
+          repositoryRoot: options.repositoryRoot,
+          ticket: { provider: ticket.ref.provider, id: ticket.ref.id, key: ticket.ref.key },
+        })
+        if (hold === null) continue
+        if (hold.kind === 'unreadable') {
+          throw new AnvilError(
+            ErrorCode.PreflightFailed,
+            `Refusing to launch a crew: a dispatch block cannot be read (${hold.reason})`,
+            { hint: 'Inspect the dispatch store before starting another agent for this ticket.' },
+          )
+        }
+        throw new AnvilError(
+          ErrorCode.PreflightFailed,
+          `Refusing to launch a crew: dispatch order ${hold.orderId} is ${hold.state}`,
+          {
+            hint: `Inspect it, then record the outcome: anvil dispatch resolve ${hold.orderId}`,
+            details: { orderId: hold.orderId, state: hold.state },
+          },
+        )
+      }
+      return run(store)
+    },
+  )
+}
 
 export const crewCommand: Command = {
   name: 'crew',
@@ -101,6 +170,11 @@ export const crewCommand: Command = {
     'one at a time. Go and Cargo are content-addressed or self-locking, so they run',
     'concurrently. The decision is always printed.',
     '',
+    'verify exits 0 when every worktree that ran passed, including an empty or',
+    'fully skipped selection (it reports the skips and claims no verification); 6 when',
+    'one failed, and 2 when an explicit --key matched no active claim. A mixed request',
+    'prints the passing rows but still exits 2 instead of claiming "all worktrees verified".',
+    '',
     '--launch          start an agent in each new worktree',
     '                  (the OpenCode launcher only; the optional opencode-anvil plugin',
     '                  is separate and supports OpenCode 2.x, minimum 2.3.0,',
@@ -111,7 +185,9 @@ export const crewCommand: Command = {
     '--limit <n>       with `up`: cap the number of automatically selected tickets',
     '--prefix <p>      with `up`: branch prefix (default `feat`)',
     '--base <b>        with `up`: branch from this instead of the ticket or default branch',
-    '--key <k>         with `verify`: verify only these claim keys (repeatable)',
+    '--key <k>         with `verify`: verify only these claim keys (repeatable);',
+    '                  an unmatched key is a usage failure (exit 2), while the',
+    '                  matching keys still report their own results',
     '--jobs <n>        concurrent verify runs (overrides the cache policy only with --force-parallel)',
     '--force-parallel  ignore the cache policy and use --jobs literally',
     '--record          with `verify`, write bounded revision-bound evidence for the dashboard',
@@ -224,21 +300,52 @@ async function crewUpFlow(
 
   const runner = typeof args.values.runner === 'string' ? args.values.runner : 'opencode'
 
-  const result = await crewUp({
-    repoRoot,
-    tickets,
-    launch: args.values.launch === true,
-    runner,
-    worktreeRoot: config.git.worktreeRoot,
-    // Ranked per ticket, against the worktree it is created in -- not this checkout, which may
-    // be a different branch than the claim's base.
-    recommend: (ticket, worktreePath) => recommendForWorktree(worktreePath, ticket),
-    ...(typeof args.values.prefix === 'string' ? { prefix: args.values.prefix } : {}),
-    ...(typeof args.values.base === 'string' ? { base: args.values.base } : {}),
-  })
+  const runCrew = () =>
+    crewUp({
+      repoRoot,
+      tickets,
+      launch: args.values.launch === true,
+      runner,
+      worktreeRoot: config.git.worktreeRoot,
+      // Ranked per ticket, against the worktree it is created in -- not this checkout, which may
+      // be a different branch than the claim's base.
+      recommend: (ticket, worktreePath) => recommendForWorktree(worktreePath, ticket),
+      ...(typeof args.values.prefix === 'string' ? { prefix: args.values.prefix } : {}),
+      ...(typeof args.values.base === 'string' ? { base: args.values.base } : {}),
+    })
 
+  // A launching crew is a competing agent start, so it shares the dispatch coordination
+  // point: no Office launch or release may cross the reservation/launch/PID-registration
+  // boundary. Tickets and configuration are already resolved above; the lock is taken
+  // before the first claim becomes visible and held until every launcher settles.
+  let result: Awaited<ReturnType<typeof runCrew>>
+  try {
+    result =
+      args.values.launch === true
+        ? await withCrewDispatchGuard({ repositoryRoot: repoRoot, tickets }, runCrew)
+        : await runCrew()
+  } catch (error) {
+    if (error instanceof AnvilError && /Timed out waiting for the dispatch lock/.test(error.message)) {
+      throw new AnvilError(
+        ErrorCode.PreflightFailed,
+        'Refusing to launch a crew: an Office dispatch or a release is in progress',
+        {
+          hint: 'Finish or stop the Office operation, then retry. A crew launch never starts an agent beside a dispatch.',
+          cause: error,
+        },
+      )
+    }
+    throw error
+  }
+
+  const failedLaunches = result.launches.filter((launch) => !launch.launched)
+  // A requested launch is only a success when every requested agent started. A claim
+  // that could not be created is just as much a failed request as a launcher that did
+  // not spawn: both mean an agent the operator asked for is not running.
+  const launchFailed = args.values.launch === true && (failedLaunches.length > 0 || result.failures.length > 0)
   const data = {
     schemaVersion: 1,
+    ok: !launchFailed,
     claims: result.claims.map((c) => ({
       key: c.key,
       branch: c.branch,
@@ -248,7 +355,7 @@ async function crewUpFlow(
     failures: result.failures,
   }
 
-  ctx.out(data, () => {
+  const renderUp = (): string => {
     const s = ctx.style
     const out: string[] = []
     out.push(`${s.green('crew up')} ${result.claims.length} claim(s)`)
@@ -272,7 +379,31 @@ async function crewUpFlow(
     out.push('')
     out.push(s.dim('Watch with `anvil crew status`; verify with `anvil crew verify`.'))
     return out.join('\n')
-  })
+  }
+
+  // A requested launch that did not start is not a success, even though the claim and the
+  // rest of the crew may be fine: the exit status and the JSON envelope must say so.
+  if (launchFailed) {
+    const reasons: string[] = []
+    if (result.failures.length > 0) reasons.push(`${result.failures.length} requested claim(s) could not be created`)
+    if (failedLaunches.length > 0) {
+      reasons.push(`${failedLaunches.length} of ${result.launches.length} requested agent launch(es) did not start`)
+    }
+    const err = new AnvilError(ErrorCode.ThresholdNotMet, reasons.join(' and '), {
+      hint: `Failed: ${[...result.failures.map((failure) => failure.key), ...failedLaunches.map((launch) => launch.key)].join(', ')}. Inspect with \`anvil crew status\`.`,
+      details: { launches: result.launches, failures: result.failures },
+    })
+    ctx.outFailure(data, err, () => {
+      const out = [
+        `\n${ctx.style.red('error')} ${err.message}\n${err.hint === undefined ? '' : `hint  ${err.hint}\n`}\n`,
+      ]
+      out.push(renderUp())
+      return out.join('\n')
+    })
+    return ExitCode.Threshold
+  }
+
+  ctx.out(data, renderUp)
 
   // The launcher and the plugin are separate: a crew can launch an agent without the
   // plugin installed, and the plugin is optional on top of it. Nothing here inspects the
@@ -517,23 +648,45 @@ export function currentRecordFor(
   const before = worktree.commands.map((command) => command.revision)
   const after = worktree.commands.map((command) => command.revisionAfter)
   const revision = before[0]
-  if (
-    revision === null ||
-    revision === undefined ||
-    !before.every((value) => value === revision) ||
-    !after.every((value) => value === revision)
-  ) {
-    return null
-  }
-  const clean = !revision.endsWith('-dirty')
+  const stable =
+    revision !== null &&
+    revision !== undefined &&
+    before.every((value) => value === revision) &&
+    after.every((value) => value === revision)
   const commands = worktree.commands.map((command, index) => ({
     command: command.command,
     exitCode: command.exitObserved ? command.code : null,
     exitObserved: command.exitObserved,
     dir: dirs[index] ?? '',
   }))
+  const planDigest = planDigestForEntries(
+    worktree.commands.map((command, index) => ({ cmd: command.command, dir: dirs[index] ?? '' })),
+  )
   const startedAt = worktree.commands[0]?.startedAt ?? new Date().toISOString()
-  const completedAt = worktree.commands.at(-1)?.completedAt ?? new Date().toISOString()
+  // The claim's per-claim completion, not the last command or the aggregate write time: a
+  // zero-command failure and a slow sibling must still order by when this claim finished.
+  const completedAt = worktree.completedAt
+  if (!stable) {
+    // A failed attempt is still a fact about this claim, even when no revision can be
+    // trusted: dropping it would leave an earlier pass looking current. The record keeps
+    // the observed exits (null when unobserved), the directories and the attempted plan,
+    // but never invents a commit. A successful-but-unstable run stays unrecorded.
+    if (worktree.ok) return null
+    return {
+      schemaVersion: 2,
+      claim: worktree.key,
+      repository: store.key,
+      commit: null,
+      clean: false,
+      cwd,
+      commands,
+      planDigest,
+      startedAt,
+      completedAt,
+      outcome: 'failed',
+    }
+  }
+  const clean = !revision.endsWith('-dirty')
   return {
     schemaVersion: 2,
     claim: worktree.key,
@@ -542,9 +695,7 @@ export function currentRecordFor(
     clean,
     cwd,
     commands,
-    planDigest: planDigestForEntries(
-      worktree.commands.map((command, index) => ({ cmd: command.command, dir: dirs[index] ?? '' })),
-    ),
+    planDigest,
     startedAt,
     completedAt,
     outcome: worktree.ok ? 'passed' : 'failed',
@@ -557,7 +708,7 @@ export function currentRecordFor(
  * `readVerificationEvidence` is the display reader: it treats a corrupt file as empty. A
  * writer must not: rewriting from that answer would delete every record in it.
  */
-function readVerificationEvidenceForWrite(store: EvidenceStore): EvidenceRecord[] {
+function readVerificationEvidenceForWrite(store: EvidenceStore): EvidenceEntry[] {
   const path = verificationEvidencePath(store)
   if (!existsSync(path)) return []
   let parsed: unknown
@@ -575,9 +726,7 @@ function readVerificationEvidenceForWrite(store: EvidenceStore): EvidenceRecord[
       hint: `Inspect or remove ${path} before recording again.`,
     })
   }
-  const records = parsed.filter(
-    (value): value is EvidenceRecord => isCurrentEvidenceRecord(value) || isLegacyEvidenceRecord(value),
-  )
+  const records = parsed.filter((value): value is EvidenceEntry => isEvidenceEntry(value))
   if (records.length !== parsed.length) {
     throw new AnvilError(ErrorCode.Usage, 'Refusing to replace verification evidence with unreadable entries', {
       hint: `Inspect or remove ${path} before recording again.`,
@@ -607,6 +756,41 @@ export function legacyRecordFor(
 }
 
 /**
+ * The bounded failure marker for an attempted verification that cannot be written as a
+ * command record, or null when the attempt either succeeded or is representable.
+ *
+ * Zero-command failures ("no verify command detected") and failures whose command
+ * directories or command text cannot be described have no valid v2 record shape. A
+ * constructed candidate is not enough: only a record that actually passes the v2
+ * validator counts as accepted, or an invalid candidate would suppress the marker and
+ * leave an earlier pass effective. The marker keeps the claim identity and the claim's
+ * own completion time so the locked merge can invalidate an earlier pass.
+ */
+export function invalidationRecordFor(
+  worktree: CrewVerifyResult['results'][number],
+  store: EvidenceStore,
+): EvidenceInvalidation | null {
+  if (worktree.ok) return null
+  if (isCurrentEvidenceRecord(currentRecordFor(worktree, store))) return null
+  const reason = (
+    worktree.error ??
+    (worktree.commands.length === 0 ? 'no verify command detected' : 'verification failed without a recordable result')
+  )
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .slice(0, 240)
+  const marker: EvidenceInvalidation = {
+    schemaVersion: 2,
+    kind: 'invalidation',
+    claim: worktree.key,
+    repository: store.key,
+    completedAt: worktree.completedAt,
+    reason: reason.trim() === '' ? 'verification failed without a recordable result' : reason,
+  }
+  // Validate our own output: a marker that a reader rejects would not invalidate anything.
+  return isEvidenceInvalidation(marker) ? marker : null
+}
+
+/**
  * Write this run's records beside the ones already stored, never over them wholesale.
  *
  * A run can cover one claim (`--key`), or none at all, so rebuilding the file from this
@@ -615,17 +799,29 @@ export function legacyRecordFor(
  * The read-merge-write runs under one lock so two concurrent runs cannot lose each other's
  * records, and a newer record supersedes the older ones for its own claim.
  */
-async function recordVerificationEvidence(result: CrewVerifyResult, store: EvidenceStore): Promise<void> {
+export async function recordVerificationEvidence(result: CrewVerifyResult, store: EvidenceStore): Promise<void> {
   const fallbackTimestamp = new Date().toISOString()
-  const fresh: EvidenceRecord[] = []
+  const fresh: EvidenceEntry[] = []
   for (const worktree of result.results) {
     for (const command of worktree.commands) {
       const legacy = legacyRecordFor(command, fallbackTimestamp)
-      if (legacy !== null) fresh.push(legacy)
+      // Independently validate: an oversized legacy command would make the whole file
+      // unreadable to the next writer, so it is dropped rather than appended.
+      if (legacy !== null && isLegacyEvidenceRecord(legacy)) fresh.push(legacy)
     }
     const current = currentRecordFor(worktree, store)
-    if (current !== null && isCurrentEvidenceRecord(current)) fresh.push(current)
+    if (isCurrentEvidenceRecord(current)) {
+      fresh.push(current)
+      continue
+    }
+    // The attempt failed but has no *valid* command record (no command at all, an
+    // oversized command, or no trustworthy directory). A timestamped marker still
+    // invalidates the earlier pass for this claim, so a later reader cannot call it current.
+    const marker = invalidationRecordFor(worktree, store)
+    if (marker !== null) fresh.push(marker)
   }
+  // A run that produced nothing to say must not rewrite (and re-lock) the evidence file.
+  if (fresh.length === 0) return
   const anvilDir = join(store.root, '.anvil')
   assertWritableDirectory(anvilDir)
   const path = verificationEvidencePath(store)
@@ -743,29 +939,31 @@ async function crewVerifyFlow(
       const out = [
         `\n${ctx.style.red('error')} ${err.message}\n${err.hint === undefined ? '' : `hint  ${err.hint}\n`}\n`,
       ]
-      out.push(renderVerify(ctx, result, conflicts))
+      out.push(renderVerify(ctx, result, invocationOk, conflicts))
       return out.join('\n')
     })
     return missing ? err.exitCode : ExitCode.Threshold
   }
 
-  ctx.out(data, () => renderVerify(ctx, result, conflicts))
+  ctx.out(data, () => renderVerify(ctx, result, invocationOk, conflicts))
   return undefined
 }
 
 function renderVerify(
   ctx: CommandContext,
   result: CrewVerifyResult,
+  invocationOk: boolean,
   conflicts: readonly { kind: string; declared: string; detected: string }[] = [],
 ): string {
   const s = ctx.style
   const out: string[] = []
   // An empty run is not a green one: with nothing verified, "all worktrees verified" would
-  // claim a result for work that never happened.
+  // claim a result for work that never happened. A mixed request that verified some keys but
+  // not others is a failure too: the green aggregate would hide the keys that never ran.
   const headline =
     result.results.length === 0
       ? s.yellow('no worktrees verified')
-      : result.ok
+      : invocationOk && result.ok
         ? s.green('all worktrees verified')
         : s.red('verification failed')
   out.push(`${headline}  ${s.dim(result.concurrency.reason)}`)
@@ -812,90 +1010,6 @@ function renderVerify(
 // ---------------------------------------------------------------------------
 // crew status
 // ---------------------------------------------------------------------------
-
-const TICKET_REF_FIELD_MAX = 200
-
-interface BoundedTicketRef {
-  provider: string
-  id: string
-  key: string
-  /** GitHub only: the `owner/repo` parsed from the ticket URL, or null for a bare number. */
-  repository?: string | null
-}
-
-/**
- * The `owner/repo` a GitHub ticket URL names, never the URL itself.
- *
- * A bare-number reference has no URL to inspect: it was resolved against the repository's
- * own remote, so the client may trust it as that slot's issue. A URL that is present must
- * name a GitHub repository; anything else disables the hand-off instead of silently
- * presenting a foreign issue as the slot's. Credentials, query and fragment are discarded
- * by the parser and never copied.
- */
-function boundedGithubRepository(url: unknown): { repository: string | null; reason: string | null } {
-  if (url === undefined || url === '') return { repository: null, reason: null }
-  if (typeof url !== 'string') {
-    return { repository: null, reason: 'the ticket URL does not name a GitHub repository' }
-  }
-  const parsed = repositoryOf(url)
-  if (parsed === null || parsed.host !== 'github.com') {
-    return { repository: null, reason: 'the ticket URL does not name a GitHub repository' }
-  }
-  const parts = parsed.path.split('/')
-  if (parts.length !== 2 || parts.some((part) => part === '')) {
-    return { repository: null, reason: 'the ticket URL does not name a GitHub repository' }
-  }
-  const repository = `${parts[0]}/${parts[1]}`
-  if (repository.length > TICKET_REF_FIELD_MAX) {
-    return { repository: null, reason: `ticket.repository exceeds ${String(TICKET_REF_FIELD_MAX)} characters` }
-  }
-  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(repository)) {
-    return { repository: null, reason: 'ticket.repository contains a control character' }
-  }
-  return { repository, reason: null }
-}
-
-/**
- * A bounded, credential-free copy of the claim registry's ticket reference.
- *
- * Portfolio rows only. Every string is capped and must be free of control characters; a
- * missing or unbounded field yields `ticketRef: null` plus a reason instead of a partial
- * reference. The URL is deliberately not copied: GitHub rows carry only the parsed
- * `owner/repo`, so the client can compare it with the slot identity.
- */
-function boundedTicketRef(ticket: TicketRef | null | undefined): {
-  ticketRef: BoundedTicketRef | null
-  ticketRefReason: string | null
-} {
-  if (ticket === null || typeof ticket !== 'object') {
-    return { ticketRef: null, ticketRefReason: 'the claim registry has no ticket reference' }
-  }
-  const fields = ['provider', 'id', 'key'] as const
-  for (const field of fields) {
-    const value = ticket[field]
-    if (typeof value !== 'string' || value.trim() === '') {
-      return { ticketRef: null, ticketRefReason: `ticket.${field} is missing or not a non-empty string` }
-    }
-    if (value.length > TICKET_REF_FIELD_MAX) {
-      return { ticketRef: null, ticketRefReason: `ticket.${field} exceeds ${String(TICKET_REF_FIELD_MAX)} characters` }
-    }
-    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) {
-      return { ticketRef: null, ticketRefReason: `ticket.${field} contains a control character` }
-    }
-  }
-  if (ticket.provider === 'github') {
-    const github = boundedGithubRepository(ticket.url)
-    if (github.reason !== null) return { ticketRef: null, ticketRefReason: github.reason }
-    return {
-      ticketRef: { provider: ticket.provider, id: ticket.id, key: ticket.key, repository: github.repository },
-      ticketRefReason: null,
-    }
-  }
-  return {
-    ticketRef: { provider: ticket.provider, id: ticket.id, key: ticket.key },
-    ticketRefReason: null,
-  }
-}
 
 async function crewStatusFlow(
   ctx: CommandContext,
@@ -979,6 +1093,8 @@ async function crewStatusFlow(
         lastCommitAgeSeconds: r.status.lastCommitAgeSeconds,
         agentPid: r.pid,
         agentAlive: r.alive,
+        agentPidState: claimAgentPidState(r.status.claim),
+        launchPending: claimLaunchPending(r.status.claim),
         agentSessionId: r.sessionId,
         agentRunner: r.status.claim.agent?.runner ?? null,
         agentVersion: r.status.claim.agent?.version ?? null,

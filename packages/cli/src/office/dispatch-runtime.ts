@@ -38,6 +38,8 @@ import {
   DISPATCH_FORWARDER_FILE,
   DISPATCH_PROXY_SOCKET_FILE,
   type DispatchContainment,
+  type DispatchLaunchAvailability,
+  dispatchLaunchAvailability,
   linuxSandboxArgs,
   probeDispatchContainment,
 } from './dispatch-containment.ts'
@@ -48,6 +50,7 @@ import {
   type DispatchLaunchOutcome,
   type DispatchLaunchRun,
   launchDispatchOrder,
+  launchDispatchOrderLocked,
 } from './dispatch-launch.ts'
 import { type DispatchProxy, startDispatchProxy } from './dispatch-proxy.ts'
 import { type DispatchClaimCheck, type DispatchSelection, verifyRegisteredClaim } from './dispatch-selections.ts'
@@ -91,14 +94,27 @@ export interface DispatchRuntimeOptions {
   startProxy?: (options: { socketPath: string; allowedHost: string }) => Promise<DispatchProxy>
   resolveAgent?: () => Promise<{ binary: string; version: string } | null>
   run?: DispatchLaunchRun
+  /**
+   * Test/acceptance seam: states that the pinned permission-event contract was verified.
+   * An injected `run` is a controlled execution path and counts as verified; production
+   * wiring (the real run) never sets this, so it stays gated.
+   */
+  permissionContractVerified?: boolean
   /** The claim revalidation before a launch. Defaults to the live registry check. */
   verifyClaim?: (selection: DispatchSelection) => DispatchClaimCheck
   verifyMembership?: (selection: DispatchSelection) => Promise<boolean>
+  /** The complete asynchronous target revalidation, when the caller has a live portfolio. */
+  verifyTarget?: (selection: DispatchSelection) => Promise<DispatchClaimCheck>
 }
 
 export interface DispatchRuntime {
   /** What a launch can rely on here; a refusal still lets the Office run. */
   containment: DispatchContainment
+  /**
+   * The effective availability: containment plus whether this platform's launch path is
+   * implemented. A macOS sandbox probe alone is not a launch.
+   */
+  availability: DispatchLaunchAvailability
   /** Run after the typed approval. Refuses the order when it cannot launch. */
   launch(input: {
     orderId: string
@@ -107,9 +123,13 @@ export interface DispatchRuntime {
     instructionDigest: string
     signal: AbortSignal
     isCurrent?: () => boolean
+    /** True when the approval handoff already holds the dispatch locks. */
+    locked?: boolean
   }): Promise<{
     outcome: DispatchLaunchOutcome
     detail: string
+    /** The bounded permission classification, kept separate from the process outcome. */
+    permission?: 'wait' | 'denied' | 'resolved' | null
   }>
   close(): Promise<void>
 }
@@ -501,6 +521,12 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
     }
   }
   const containment = options.containment ?? (await probeDispatchContainment({ platform, modelProxy: proxy !== null }))
+  // A controlled injected run is the test/acceptance path. The production run stays gated
+  // while the pinned permission-event contract is unverified -- no config or flag can
+  // change that.
+  const availability = dispatchLaunchAvailability(containment, platform, {
+    permissionContractVerified: options.permissionContractVerified === true || options.run !== undefined,
+  })
 
   async function resolveAgent(): Promise<{ binary: string; version: string } | null> {
     if (options.resolveAgent !== undefined) return await options.resolveAgent()
@@ -525,9 +551,13 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
 
   return {
     containment,
+    availability,
     async launch(input) {
       const worktree = input.selection.rootIdentity.path
-      const agent = containment.ok ? await resolveAgent() : null
+      // Decide known unavailability before touching the agent binary: a gated or
+      // unsupported host must not even run `opencode --version`.
+      const launchRefusal = containment.ok && !availability.available ? availability : null
+      const agent = containment.ok && launchRefusal === null ? await resolveAgent() : null
       const credential = env[DISPATCH_MODEL_CREDENTIAL] ?? ''
 
       let promptPath: string | null = null
@@ -535,13 +565,14 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
       let privatePrompt: PrivatePrompt | undefined
       let preflight: { ok: true } | { ok: false; detail: string } = { ok: true }
       const verifyClaim = options.verifyClaim ?? verifyRegisteredClaim
-      const claimCheck = containment.ok && platform === 'linux' ? verifyClaim(input.selection) : null
+      const claimCheck =
+        containment.ok && launchRefusal === null && platform === 'linux' ? verifyClaim(input.selection) : null
       if (!containment.ok) {
         // Containment refuses first and carries its own reason.
         preflight = { ok: true }
-      } else if (platform !== 'linux') {
-        // ADR-0033: Linux is the first target; a macOS profile is a later slice.
-        preflight = { ok: false, detail: 'sandbox-profile-not-implemented' }
+      } else if (!availability.available) {
+        // A successful sandbox probe is not an implemented launch path.
+        preflight = { ok: false, detail: availability.code }
       } else if (claimCheck !== null && !claimCheck.ok) {
         // Checked again under the locks before the receipt; refusing here first keeps a
         // changed claim from leaving a prompt artifact behind for an order that never runs.
@@ -623,7 +654,10 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
           : undefined
 
       try {
-        const result = await launchDispatchOrder({
+        // The approval handoff already holds the global and claim locks; taking them again
+        // would deadlock. Direct callers keep the public locked wrapper.
+        const launch = input.locked === true ? launchDispatchOrderLocked : launchDispatchOrder
+        const result = await launch({
           store: options.store,
           orderId: input.orderId,
           selection: input.selection,
@@ -634,6 +668,11 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
           ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
           ...(worktreeFd === undefined ? {} : { worktreeFd }),
           instructionDigest: input.instructionDigest,
+          ...(options.verifyTarget === undefined
+            ? {}
+            : {
+                verifyTarget: () => (options.verifyTarget as NonNullable<typeof options.verifyTarget>)(input.selection),
+              }),
           verifyMembership: async () => {
             if (options.verifyMembership) return options.verifyMembership(input.selection)
             const membership = await verifyClaimWorktreeMembership(input.selection.repositoryRoot, {
@@ -741,7 +780,7 @@ export async function createDispatchRuntime(options: DispatchRuntimeOptions): Pr
           ...(options.runtimeMs === undefined ? {} : { runtimeMs: options.runtimeMs }),
           ...(options.outputBytes === undefined ? {} : { outputBytes: options.outputBytes }),
         })
-        return { outcome: result.outcome, detail: result.detail }
+        return { outcome: result.outcome, detail: result.detail, permission: result.permission ?? null }
       } finally {
         if (promptFd !== undefined) closeSync(promptFd)
         if (privatePrompt !== undefined) removePrivatePrompt(privatePrompt.path)

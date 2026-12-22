@@ -356,6 +356,7 @@ function createOfficeDom(): OfficeDom {
     'office-questions-collapse',
     'office-handoff-collapse',
     'office-dispatch',
+    'office-dispatch-note',
     'office-dispatch-selection',
     'office-dispatch-instruction',
     'office-dispatch-refused',
@@ -1796,6 +1797,30 @@ describe('Office dispatch page', () => {
     assert.match(refused.textContent, /CountryTracker gh-7: the worktree is absent/)
   })
 
+  test('the panel states an unavailable host with its specific reason as plain text', async () => {
+    const unavailable = await renderOfficeClient({
+      imageOk: true,
+      snapshot: withDispatch({
+        availability: {
+          available: false,
+          code: 'bubblewrap-unavailable',
+          reason: '<bubblewrap> is not installed',
+        },
+      }),
+    })
+    const note = unavailable.registry.get('office-dispatch-note')?.textContent ?? ''
+    assert.match(note, /This host cannot launch/)
+    assert.match(note, /bubblewrap-unavailable/)
+    // textContent, not markup: the angle brackets stay literal text.
+    assert.match(note, /<bubblewrap> is not installed/)
+
+    const capable = await renderOfficeClient({
+      imageOk: true,
+      snapshot: withDispatch({ availability: { available: true, code: 'available', reason: null } }),
+    })
+    assert.doesNotMatch(capable.registry.get('office-dispatch-note')?.textContent ?? '', /cannot launch/)
+  })
+
   test('preview, confirm and order send only the selection and instruction, and keep tokens out of the page', async () => {
     const previewToken = 'preview-secret-token'
     const writeToken = 'write-secret-token'
@@ -1937,7 +1962,7 @@ describe('the generated browser script is pinned', () => {
     // change to the page's source a deliberate, reviewed update.
     assert.equal(
       createHash('sha256').update(OFFICE_CLIENT_SCRIPT).digest('hex'),
-      'f0a4d47c634590538b7939219ec53fb708f6e04efc44d74d435bb14479feba40',
+      '38c2e070f6e39104fbbe0616e85a231cb9a88317ca3e8e341b6380b5aa8ac413',
     )
   })
 })
