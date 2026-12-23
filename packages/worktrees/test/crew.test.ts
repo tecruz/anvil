@@ -632,6 +632,7 @@ describe('launchOpencodeAgent', () => {
     assert.match(calls[0]?.file ?? '', /cmd(\.exe)?$/i, 'a Windows shim must go through cmd')
     assert.equal(result.pid, 4242)
     assert.equal(calls[0]?.opts.windowsVerbatimArguments, true, 'quoting only survives with verbatim args')
+    assert.equal(calls[0]?.opts.detached, true, 'the agent must outlive the launcher on Windows too')
   })
 
   test('passes run, --print-logs and a read-the-prompt instruction as argv, with the worktree as cwd', async () => {

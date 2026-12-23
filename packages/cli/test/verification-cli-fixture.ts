@@ -76,6 +76,13 @@ export interface RunOptions {
   cwd?: string
   env?: NodeJS.ProcessEnv
   timeoutMs?: number
+  /**
+   * Hold the bounded timeout until this settles.
+   *
+   * Startup readiness and the termination deadline are separate: waiting for artifacts a
+   * child publishes must not consume the time allowed for a stopped invocation to close.
+   */
+  timeoutAfter?: Promise<unknown>
 }
 
 export interface VerificationCliFixture {
@@ -484,6 +491,32 @@ export async function createVerificationCliFixture(
         let stdout = ''
         let stderr = ''
         let timedOut = false
+        let settled = false
+        let timer: NodeJS.Timeout | undefined
+        const armTimeout = (): void => {
+          if (settled || timer !== undefined) return
+          const timeout = runOptions.timeoutMs ?? timeoutMs
+          timer = setTimeout(() => {
+            timedOut = true
+            // Bounded tree termination owns this invocation's outcome: it settles first,
+            // and a failed teardown is reported as such (the child stays tracked, so final
+            // cleanup retries it and keeps the root until termination is established).
+            void terminateTracked(entry).then(
+              () => {
+                if (settled) return
+                settled = true
+                rejectPromise(new Error(`anvil ${args.join(' ')} exceeded ${String(timeout)}ms\n${stdout}\n${stderr}`))
+              },
+              (error: unknown) => {
+                if (settled) return
+                settled = true
+                rejectPromise(error instanceof Error ? error : new Error(String(error)))
+              },
+            )
+          }, timeout)
+        }
+        if (runOptions.timeoutAfter === undefined) armTimeout()
+        else void runOptions.timeoutAfter.then(armTimeout, armTimeout)
         child.stdout?.setEncoding('utf8')
         child.stderr?.setEncoding('utf8')
         child.stdout?.on('data', (chunk: string) => {
@@ -492,38 +525,24 @@ export async function createVerificationCliFixture(
         child.stderr?.on('data', (chunk: string) => {
           stderr += chunk
         })
-        const timer = setTimeout(() => {
-          timedOut = true
-          // Bounded tree termination owns this invocation's outcome: it settles first,
-          // and a failed teardown is reported as such (the child stays tracked, so final
-          // cleanup retries it and keeps the root until termination is established).
-          void terminateTracked(entry).then(
-            () => {
-              rejectPromise(
-                new Error(
-                  `anvil ${args.join(' ')} exceeded ${String(runOptions.timeoutMs ?? timeoutMs)}ms\n${stdout}\n${stderr}`,
-                ),
-              )
-            },
-            (error: unknown) => {
-              rejectPromise(error instanceof Error ? error : new Error(String(error)))
-            },
-          )
-        }, runOptions.timeoutMs ?? timeoutMs)
         child.on('error', (error) => {
-          clearTimeout(timer)
+          if (timer !== undefined) clearTimeout(timer)
+          if (settled) return
+          settled = true
           // An error alone does not prove the process is gone. Keep tracking it so cleanup
           // terminates it and confirms closure before deleting anything.
           entry.failure = error
           rejectPromise(error)
         })
         child.on('close', (status, signal) => {
-          clearTimeout(timer)
+          if (timer !== undefined) clearTimeout(timer)
           // A timed-out invocation is settled by its termination chain, and a pending or
           // failed teardown outlives this leader's close. Only an ordinary close with
           // nothing left to prove untracks the child.
           if (timedOut || entry.termination !== null || entry.failure !== null) return
           children.delete(entry)
+          if (settled) return
+          settled = true
           const result: CliRun = {
             args,
             status: status ?? -1,

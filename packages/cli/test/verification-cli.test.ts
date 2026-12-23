@@ -514,25 +514,38 @@ describe('fixture child process cleanup', () => {
       return Number.isInteger(pid) && pid > 0 ? pid : null
     }
     let survivor: number | null = null
+    let startupSettled: (() => void) | undefined
     try {
       const worktree = fixture.worktreeFor('local-1')
+      // The command needs as long as a loaded machine requires to publish its artifacts;
+      // only after the leader is gone does the termination deadline start.
+      const startup = new Promise<void>((resolve) => {
+        startupSettled = resolve
+      })
       // The invocation settles either by the command's own exit or by the fixture's
       // bounded termination. Both outcomes are kept, so an unexpected error is asserted
       // instead of disappearing into a resolved promise.
-      const invocation = fixture.run(['crew', 'verify', '--key', 'local-1'], { timeoutMs: 3_000 }).then(
-        (run) => ({ kind: 'completed' as const, run }),
-        (error: unknown) => ({ kind: 'failed' as const, error }),
-      )
+      const invocation = fixture
+        .run(['crew', 'verify', '--key', 'local-1'], { timeoutMs: 10_000, timeoutAfter: startup })
+        .then(
+          (run) => ({ kind: 'completed' as const, run }),
+          (error: unknown) => ({ kind: 'failed' as const, error }),
+        )
       // Bounded well past a loaded full-suite run; a missing artifact still fails.
       const leader = await waitFor(() => readPid(join(worktree, 'leader.pid')), 60_000)
       survivor = await waitFor(() => readPid(join(worktree, 'survivor.pid')), 60_000)
       // The descendant is what can still hold the tree open: the leader itself is gone.
       await waitFor(() => (gone(leader) ? true : null), 60_000)
+      startupSettled?.()
 
       const outcome = await invocation
-      if (outcome.kind === 'failed') {
-        // Only the bounded timeout may end it: a teardown failure is a real failure.
-        assert.match(String(outcome.error), /exceeded 3000ms/, 'a failed invocation is the bounded timeout')
+      if (outcome.kind === 'completed') {
+        // A completed invocation must itself be a successful verification, not an
+        // unrelated command failure that happens to leave the artifacts behind.
+        assert.equal(outcome.run.status, 0, combined(outcome.run))
+      } else {
+        // Only the bounded termination may end it: a teardown failure is a real failure.
+        assert.match(String(outcome.error), /exceeded 10000ms/, 'a failed invocation is the bounded timeout')
       }
 
       // Termination must reach the descendant, and must not remove the root by itself.

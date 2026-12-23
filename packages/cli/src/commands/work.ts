@@ -17,6 +17,7 @@ import { repositoryOf } from '@anvil/tickets'
 import { AGENTS_OVERLAY, CONTEXT_FILE, renderAgentsOverlay, renderContextBundle } from '@anvil/tickets/context'
 import {
   type Claim,
+  claimAgentPid,
   claimAgentPidState,
   claimLaunchPending,
   claimStatuses,
@@ -26,6 +27,7 @@ import {
   readClaims,
   releaseClaim,
 } from '@anvil/worktrees'
+import { type ProcessLiveness, probeProcessLiveness } from '@anvil/worktrees/crew'
 import {
   type DispatchHold,
   findUnresolvedDispatchForClaim,
@@ -332,6 +334,8 @@ export async function releaseWithDispatchGuard(options: {
   deleteBranch: boolean
   /** Test seam: the destructive step, with the claim validated under the lock. */
   release?: (claim: Claim) => Promise<ReleaseResult>
+  /** Test seam: process liveness for a recorded agent PID. */
+  probe?: (pid: number) => ProcessLiveness
 }): Promise<ReleaseResult> {
   const release = options.release ?? ((claim: Claim) => releaseClaim({ ...options, claim }))
   try {
@@ -372,6 +376,24 @@ export async function releaseWithDispatchGuard(options: {
             `Refusing to release ${options.key}: the recorded agent PID is unreadable`,
             { hint: 'Inspect the claim in .anvil/claims.json; a running agent cannot be ruled out.' },
           )
+        }
+        const agentPid = claimAgentPid(claim)
+        if (agentPid !== null) {
+          const liveness = (options.probe ?? probeProcessLiveness)(agentPid)
+          if (liveness !== 'not-running') {
+            throw new AnvilError(
+              ErrorCode.PreflightFailed,
+              liveness === 'alive'
+                ? `Refusing to release ${options.key}: agent process ${agentPid} is still running`
+                : `Refusing to release ${options.key}: the recorded agent PID ${agentPid} could not be checked`,
+              {
+                hint:
+                  liveness === 'alive'
+                    ? 'Stop the agent in the worktree first, then retry the release.'
+                    : 'Inspect the process and the claim in .anvil/claims.json; a running agent cannot be ruled out.',
+              },
+            )
+          }
         }
         return await release(claim)
       },

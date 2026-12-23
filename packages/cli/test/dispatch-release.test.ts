@@ -176,7 +176,7 @@ describe('release versus an Office dispatch', () => {
     assert.equal(read.state === 'present' ? read.order.state : read.state, 'DISPATCHED-UNCERTAIN')
   })
 
-  test('a pending or unreadable agent launch refuses the release', {
+  test('a pending, unreadable, live or uncheckable agent refuses the release', {
     timeout: 120_000,
   }, async () => {
     const base = temp('anvil-release-launch-')
@@ -223,8 +223,55 @@ describe('release versus an Office dispatch', () => {
     assert.match(malformed.stdout, /recorded agent PID is unreadable/)
     assert.equal(existsSync(worktree), true, 'an unreadable PID keeps the worktree')
 
-    // With the agent record resolved, the release goes through.
-    writeClaims(repo, { schemaVersion: 1, claims: [claim] })
+    // A live recorded agent still owns the tree, even without an Office dispatch block.
+    withAgent({ runner: 'opencode', launchedAt: new Date().toISOString(), pid: process.pid })
+    const live = run('release', key)
+    assert.notEqual(live.status, 0, live.stdout + live.stderr)
+    assert.match(live.stdout, new RegExp(`agent process ${String(process.pid)} is still running`))
+    assert.equal(existsSync(worktree), true, 'a live agent keeps the worktree')
+
+    // An uncheckable PID is not proof that no agent is running.
+    const probeScript = join(base, 'release-probe.mjs')
+    writeFileSync(
+      probeScript,
+      `
+import { releaseWithDispatchGuard } from ${JSON.stringify(new URL('../src/commands/work.ts', import.meta.url).href)}
+let released = false
+try {
+  await releaseWithDispatchGuard({
+    repoRoot: process.env.REPO_ROOT,
+    key: process.env.CLAIM_KEY,
+    force: true,
+    deleteBranch: false,
+    probe: () => 'unknown',
+    release: async (claim) => {
+      released = true
+      return { claim, worktreeRemoved: true, branchDeleted: false }
+    },
+  })
+  process.stdout.write(JSON.stringify({ released }))
+} catch (error) {
+  process.stdout.write(JSON.stringify({ released, message: String(error?.message ?? error) }))
+}
+`,
+    )
+    const unknown = spawnSync(process.execPath, [probeScript], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...env, REPO_ROOT: repo, CLAIM_KEY: key },
+      timeout: 60_000,
+    })
+    assert.equal(unknown.status, 0, unknown.stdout + unknown.stderr)
+    const probe = JSON.parse(unknown.stdout) as { released: boolean; message?: string }
+    assert.equal(probe.released, false, 'an uncheckable PID must not reach the destructive step')
+    assert.match(probe.message ?? '', /could not be checked/)
+    assert.equal(existsSync(worktree), true, 'an uncheckable PID keeps the worktree')
+
+    // A recorded PID proven not running no longer blocks the release.
+    const exited = spawnSync(process.execPath, ['-e', ''], { encoding: 'utf8', timeout: 60_000 })
+    assert.equal(exited.status, 0, exited.stderr)
+    assert.ok((exited.pid ?? 0) > 0)
+    withAgent({ runner: 'opencode', launchedAt: new Date().toISOString(), pid: exited.pid })
     const released = run('release', key)
     assert.equal(released.status, 0, released.stdout + released.stderr)
     assert.equal(existsSync(worktree), false)

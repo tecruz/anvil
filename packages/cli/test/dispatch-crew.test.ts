@@ -26,6 +26,7 @@ import { delimiter, join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import type { Ticket } from '@anvil/tickets'
 import { claimTicket, readClaims } from '@anvil/worktrees'
+import { probeProcessLiveness } from '@anvil/worktrees/crew'
 import { buildDispatchSelections } from '../src/office/dispatch-selections.ts'
 import {
   createOrder,
@@ -261,6 +262,40 @@ function recordingRunner(log: string): string {
   return dir
 }
 
+/**
+ * An `opencode` on PATH that stays alive long enough to observe post-launcher survival.
+ *
+ * The stub records its own real pid before sleeping, so the test can distinguish the
+ * Windows shim wrapper recorded by the crew from the node process that is the agent.
+ */
+function sleepingRunner(): string {
+  const dir = temp('anvil-crew-race-long-runner-')
+  writeFileSync(
+    join(dir, 'opencode.cjs'),
+    [
+      'const args = process.argv.slice(2)',
+      "if (args.includes('--version')) {",
+      "  process.stdout.write('2.3.0\\n')",
+      '  process.exit(0)',
+      '}',
+      "const { writeFileSync } = require('node:fs')",
+      'const pidFile = process.env.ANVIL_FIXTURE_LONG_RUNNER_PID',
+      'if (pidFile) writeFileSync(pidFile, String(process.pid))',
+      'setTimeout(() => process.exit(0), 60000)',
+      '',
+    ].join('\n'),
+    'utf8',
+  )
+  if (process.platform === 'win32') {
+    writeFileSync(join(dir, 'opencode.cmd'), '@echo off\r\nnode "%~dp0opencode.cjs" %*\r\n', 'utf8')
+  } else {
+    const shim = join(dir, 'opencode')
+    writeFileSync(shim, '#!/bin/sh\nexec node "$(dirname "$0")/opencode.cjs" "$@"\n', 'utf8')
+    chmodSync(shim, 0o755)
+  }
+  return dir
+}
+
 /** A snapshot of one real claim, as the Office would have warmed it. */
 function snapshotFor(
   repo: string,
@@ -395,12 +430,12 @@ const result = await withCrewDispatchGuard(
         writeFileSync(process.env.LAUNCHING, '')
         if (process.env.BLOCK_RELEASE) await waitFor(process.env.BLOCK_RELEASE)
         // Independent lifetime bound: even if cleanup never reaches it, the stub exits
-        // rather than running forever. Same detachment as the production launcher: a POSIX
-        // agent leads its own group, a Windows agent stays attached to its parent.
+        // rather than running forever. Detached as the production launcher now is on every
+        // platform, so the agent stands in for one that outlives the launcher.
         const child = spawn(
           process.execPath,
           ['-e', 'setTimeout(() => process.exit(0), 20000); setInterval(() => {}, 1000)'],
-          { stdio: 'ignore', detached: process.platform !== 'win32' },
+          { stdio: 'ignore', detached: true },
         )
         child.unref()
         writeFileSync(process.env.AGENT_PID, String(child.pid))
@@ -413,10 +448,6 @@ writeFileSync(process.env.DONE, JSON.stringify({
   launches: result.launches,
   failures: result.failures,
 }))
-// Keep the launcher alive while the Office validates the recorded PID. Releasing the
-// dispatch lock is not exiting: the agent's parent must still exist when the Office probes
-// it, because only POSIX detaches the agent from this process.
-if (process.env.WAIT_FOR_OFFICE) await waitFor(process.env.WAIT_FOR_OFFICE)
 `,
   )
   writeFileSync(
@@ -606,6 +637,77 @@ describe('crew launch versus Office dispatch coordination', { concurrency: false
     assert.equal(claims[0]?.agent, undefined)
   })
 
+  test('agent survives after the crew up --launch process exits', {
+    skip: process.platform !== 'win32',
+    timeout: 180_000,
+  }, async (t) => {
+    const item = fixture()
+    const runnerLog = join(item.orderHome, 'agent-self-pid')
+    const runnerDir = sleepingRunner()
+    const ghDir = ghOnPath()
+    const configHome = join(item.orderHome, 'config')
+    mkdirSync(configHome, { recursive: true })
+    writeFileSync(
+      join(configHome, 'anvil.config.json'),
+      JSON.stringify({ schemaVersion: 1, git: { worktreeRoot: item.worktreeRoot } }),
+    )
+    let recordedPid: number | undefined
+    let selfPid: number | undefined
+    try {
+      const crew = startDispatchChild({
+        file: process.execPath,
+        args: [
+          join(import.meta.dirname, '..', 'src', 'main.ts'),
+          'crew',
+          'up',
+          '--launch',
+          '--tickets',
+          'gh-1',
+          '--json',
+        ],
+        cwd: item.repo,
+        env: {
+          ...process.env,
+          NO_COLOR: '1',
+          PATH: `${runnerDir}${delimiter}${ghDir}${delimiter}${process.env.PATH ?? ''}`,
+          ANVIL_ORDER_HOME: item.orderHome,
+          ANVIL_CONFIG_HOME: configHome,
+          ANVIL_FIXTURE_LONG_RUNNER_PID: runnerLog,
+        },
+        role: 'crew up --launch CLI',
+      })
+      await withDispatchChildren([crew], async () => {
+        const result = await crew.succeededWithin(120_000, t.signal)
+        assert.equal(result.code, 0, `crew up failed: ${result.stderr}`)
+      })
+      // The CLI process is gone before either liveness observation below.
+      const deadline = Date.now() + 30_000
+      while (!existsSync(runnerLog)) {
+        if (Date.now() >= deadline) throw new Error('the runner never recorded its own pid')
+        await sleep(25)
+      }
+      selfPid = Number(readFileSync(runnerLog, 'utf8').trim())
+      assert.ok(Number.isInteger(selfPid) && selfPid > 0, 'the runner recorded a pid')
+      agents.add(selfPid)
+      const claim = readClaims(item.repo).claims.find((entry) => entry.key === 'gh-1')
+      assert.ok(claim !== undefined, 'crew up recorded the claim')
+      recordedPid = claim.agent?.pid
+      assert.ok(
+        typeof recordedPid === 'number' && Number.isInteger(recordedPid) && recordedPid > 0,
+        'crew up recorded the agent pid',
+      )
+      agents.add(recordedPid)
+      assert.equal(probeProcessLiveness(selfPid), 'alive', 'the agent process outlives the launcher')
+      assert.equal(probeProcessLiveness(recordedPid), 'alive', 'the recorded agent pid outlives the launcher')
+    } finally {
+      if (selfPid !== undefined) await stopAgentPid(runnerLog)
+      if (recordedPid !== undefined && agents.has(recordedPid)) {
+        await stopProcess(recordedPid)
+        agents.delete(recordedPid)
+      }
+    }
+  })
+
   test('crew first: the durable reservation and recorded PID make the Office refuse the live agent', {
     timeout: 180_000,
   }, async (t) => {
@@ -616,7 +718,6 @@ describe('crew launch versus Office dispatch coordination', { concurrency: false
     const agentPidFile = join(item.orderHome, 'agent-pid')
     const blockRelease = join(item.orderHome, 'crew-release')
     const officeDone = join(item.orderHome, 'office-done')
-    const officeFinished = join(item.orderHome, 'office-finished')
 
     const children: ManagedDispatchChild[] = []
     try {
@@ -627,7 +728,6 @@ describe('crew launch versus Office dispatch coordination', { concurrency: false
           DONE: crewDone,
           AGENT_PID: agentPidFile,
           BLOCK_RELEASE: blockRelease,
-          WAIT_FOR_OFFICE: officeFinished,
         })
         children.push(crew)
         await waitForMarker({ path: launching, child: crew, timeoutMs: 120_000, signal: t.signal })
@@ -658,13 +758,11 @@ describe('crew launch versus Office dispatch coordination', { concurrency: false
         children.push(office)
         await waitForContender({ lockDir: item.lockDir, pid: office.child.pid, child: office })
 
-        // Let the launcher finish: it records the real child PID and releases the lock.
+        // Let the launcher finish: it records the real detached child PID and releases the
+        // lock. The launcher may exit before the Office validates the recorded PID.
         writeFileSync(blockRelease, '')
-        await office.succeededWithin(120_000, t.signal)
-        // Only now may the launcher exit, so the Office observed a live agent whose
-        // parent was still running, exactly as in production.
-        writeFileSync(officeFinished, '')
         await crew.succeededWithin(120_000, t.signal)
+        await office.succeededWithin(120_000, t.signal)
       })
     } finally {
       // The agent is detached from the crew handle, so it is stopped from its recorded pid

@@ -572,7 +572,10 @@ export async function launchOpencodeAgent(options: {
     try {
       child = spawnFn(file, argv, {
         cwd: options.worktree,
-        detached: platform !== 'win32',
+        // Detached on every platform: the agent must outlive this CLI process. On Windows
+        // a non-detached shim (cmd.exe) can exit with the launcher while its node child
+        // keeps running, leaving the recorded PID dead beside a live agent.
+        detached: true,
         stdio: ['ignore', log, log],
         windowsHide: true,
         ...(resolved.isShim ? { windowsVerbatimArguments: true } : {}),
