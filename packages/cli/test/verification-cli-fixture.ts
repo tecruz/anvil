@@ -102,6 +102,8 @@ export interface VerificationCliFixture {
   readEvidence(): unknown[]
   readEvidenceText(): string | null
   writeEvidence(records: unknown[]): void
+  /** Terminate every tracked child tree and confirm closure, without removing the root. */
+  terminate(): Promise<void>
   cleanup(): Promise<void>
 }
 
@@ -278,7 +280,7 @@ export async function createVerificationCliFixture(
     entry.termination = attempt
     return attempt
   }
-  const cleanupBase = async (): Promise<void> => {
+  const terminateAll = async (): Promise<void> => {
     const failures: Error[] = []
     await Promise.all(
       [...children].map(async (entry) => {
@@ -291,11 +293,14 @@ export async function createVerificationCliFixture(
     )
     if (failures.length > 0) {
       throw new Error(
-        `could not confirm termination of ${failures.length} fixture child process(es); keeping ${base}: ${failures
+        `could not confirm termination of ${failures.length} fixture child process(es); the fixture root is kept: ${failures
           .map((error) => error.message)
           .join('; ')}`,
       )
     }
+  }
+  const cleanupBase = async (): Promise<void> => {
+    await terminateAll()
     // Bounded retries: on Windows an inherited handle can delay removal for a moment.
     rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
@@ -602,6 +607,7 @@ export async function createVerificationCliFixture(
         mkdirSync(dirname(path), { recursive: true })
         writeFileSync(path, `${JSON.stringify(records, null, 2)}\n`, 'utf8')
       },
+      terminate: terminateAll,
       cleanup: cleanupBase,
     }
 

@@ -17,6 +17,8 @@ import { repositoryOf } from '@anvil/tickets'
 import { AGENTS_OVERLAY, CONTEXT_FILE, renderAgentsOverlay, renderContextBundle } from '@anvil/tickets/context'
 import {
   type Claim,
+  claimAgentPidState,
+  claimLaunchPending,
   claimStatuses,
   claimTicket,
   findOrphanWorktrees,
@@ -353,6 +355,24 @@ export async function releaseWithDispatchGuard(options: {
           ticket: { provider: claim.ticket.provider, id: claim.ticket.id, key: claim.ticket.key },
         })
         if (hold !== null) throw dispatchHoldError(options.key, claim.worktreePath, hold)
+        // A launch may have started a process without a durably recorded PID. The
+        // reservation is exactly that fact, and removing the worktree under it could pull
+        // the tree from a running child. An unreadable PID is the same danger without the
+        // flag, so it is refused too.
+        if (claimLaunchPending(claim)) {
+          throw new AnvilError(
+            ErrorCode.PreflightFailed,
+            `Refusing to release ${options.key}: an agent launch is pending`,
+            { hint: 'Wait for the launch to record its PID (or fail), then retry. `anvil status` shows the claim.' },
+          )
+        }
+        if (claimAgentPidState(claim) === 'malformed') {
+          throw new AnvilError(
+            ErrorCode.PreflightFailed,
+            `Refusing to release ${options.key}: the recorded agent PID is unreadable`,
+            { hint: 'Inspect the claim in .anvil/claims.json; a running agent cannot be ruled out.' },
+          )
+        }
         return await release(claim)
       },
     )

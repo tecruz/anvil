@@ -480,7 +480,7 @@ describe('deterministic evidence lock contention', () => {
 
 describe('fixture child process cleanup', () => {
   test('an exited leader with a surviving descendant is terminated before the root is removed', {
-    timeout: 120_000,
+    timeout: 180_000,
   }, async () => {
     // The command exits, but its child outlives it. On POSIX the child keeps the inherited
     // pipes open, so the invocation can only settle by terminating the process group; on
@@ -516,21 +516,31 @@ describe('fixture child process cleanup', () => {
     let survivor: number | null = null
     try {
       const worktree = fixture.worktreeFor('local-1')
-      // Never awaited raw: the fixture may settle it by bounded termination instead of by
-      // the command's own exit, and both outcomes are followed by the same invariant check.
-      const settled = fixture.run(['crew', 'verify', '--key', 'local-1'], { timeoutMs: 3_000 }).then(
-        () => null,
-        (error: unknown) => error,
+      // The invocation settles either by the command's own exit or by the fixture's
+      // bounded termination. Both outcomes are kept, so an unexpected error is asserted
+      // instead of disappearing into a resolved promise.
+      const invocation = fixture.run(['crew', 'verify', '--key', 'local-1'], { timeoutMs: 3_000 }).then(
+        (run) => ({ kind: 'completed' as const, run }),
+        (error: unknown) => ({ kind: 'failed' as const, error }),
       )
-      const leader = await waitFor(() => readPid(join(worktree, 'leader.pid')))
-      survivor = await waitFor(() => readPid(join(worktree, 'survivor.pid')))
+      // Bounded well past a loaded full-suite run; a missing artifact still fails.
+      const leader = await waitFor(() => readPid(join(worktree, 'leader.pid')), 60_000)
+      survivor = await waitFor(() => readPid(join(worktree, 'survivor.pid')), 60_000)
       // The descendant is what can still hold the tree open: the leader itself is gone.
-      await waitFor(() => (gone(leader) ? true : null))
+      await waitFor(() => (gone(leader) ? true : null), 60_000)
 
-      await settled
+      const outcome = await invocation
+      if (outcome.kind === 'failed') {
+        // Only the bounded timeout may end it: a teardown failure is a real failure.
+        assert.match(String(outcome.error), /exceeded 3000ms/, 'a failed invocation is the bounded timeout')
+      }
+
+      // Termination must reach the descendant, and must not remove the root by itself.
+      await fixture.terminate()
+      await waitFor(() => (survivor !== null && gone(survivor) ? true : null), 15_000)
+      assert.equal(existsSync(fixture.base), true, 'termination alone does not remove the root')
 
       await fixture.cleanup()
-      await waitFor(() => (survivor !== null && gone(survivor) ? true : null), 15_000)
       assert.equal(existsSync(fixture.base), false, 'the root is removed only after confirmed closure')
     } finally {
       // A failed assertion must not leave the root or a process behind; a second cleanup

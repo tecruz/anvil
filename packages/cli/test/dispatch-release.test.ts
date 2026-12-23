@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
-import { readClaims, writeClaims } from '@anvil/worktrees'
+import { type Claim, readClaims, writeClaims } from '@anvil/worktrees'
 import { buildDispatchSelections } from '../src/office/dispatch-selections.ts'
 import {
   createDispatchBlock,
@@ -174,6 +174,60 @@ describe('release versus an Office dispatch', () => {
     assert.equal(existsSync(worktree), false, 'a resolved claim can be released')
     const read = readOrder(store, order.orderId)
     assert.equal(read.state === 'present' ? read.order.state : read.state, 'DISPATCHED-UNCERTAIN')
+  })
+
+  test('a pending or unreadable agent launch refuses the release', {
+    timeout: 120_000,
+  }, async () => {
+    const base = temp('anvil-release-launch-')
+    const repo = join(base, 'app')
+    const worktree = join(base, 'claim')
+    const env = { ...process.env, ANVIL_ORDER_HOME: join(base, 'orders'), ANVIL_CONFIG_HOME: join(base, 'config') }
+    const git = (...args: string[]): string =>
+      execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe', env }).trim()
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [CLI, ...args, '--json'], { cwd: repo, encoding: 'utf8', env, timeout: 60_000 })
+
+    execFileSync('git', ['init', '--quiet', '--initial-branch=main', repo], { env })
+    git('config', 'user.email', 'test@example.invalid')
+    git('config', 'user.name', 'Anvil review')
+    execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', 'init'], { cwd: repo, env })
+    execFileSync('git', ['worktree', 'add', '--quiet', '-b', 'fixture', worktree], { cwd: repo, env })
+
+    const key = 'gh-9'
+    const claim = {
+      key,
+      branch: 'fixture',
+      baseBranch: 'main',
+      baseRef: 'main',
+      worktreePath: worktree,
+      worktreeId: git('rev-parse', 'HEAD'),
+      ticket: { provider: 'github', id: '9', key },
+      state: 'active' as const,
+      createdAt: new Date().toISOString(),
+    }
+    const withAgent = (agent: NonNullable<Claim['agent']>): void =>
+      writeClaims(repo, { schemaVersion: 1, claims: [{ ...claim, agent }] })
+
+    // A reserved launch that never recorded a PID may have a running child.
+    withAgent({ runner: 'opencode', launchedAt: new Date().toISOString(), launchPending: true })
+    const pending = run('release', key)
+    assert.notEqual(pending.status, 0, pending.stdout + pending.stderr)
+    assert.match(pending.stdout, /an agent launch is pending/)
+    assert.equal(existsSync(worktree), true, 'a pending launch keeps the worktree')
+
+    // An unreadable PID is not "no agent": the claim cannot be proven agent-free.
+    withAgent({ runner: 'opencode', launchedAt: new Date().toISOString(), pid: 0 })
+    const malformed = run('release', key)
+    assert.notEqual(malformed.status, 0, malformed.stdout + malformed.stderr)
+    assert.match(malformed.stdout, /recorded agent PID is unreadable/)
+    assert.equal(existsSync(worktree), true, 'an unreadable PID keeps the worktree')
+
+    // With the agent record resolved, the release goes through.
+    writeClaims(repo, { schemaVersion: 1, claims: [claim] })
+    const released = run('release', key)
+    assert.equal(released.status, 0, released.stdout + released.stderr)
+    assert.equal(existsSync(worktree), false)
   })
 
   test('an order store that cannot be inspected refuses the release', () => {

@@ -395,13 +395,12 @@ const result = await withCrewDispatchGuard(
         writeFileSync(process.env.LAUNCHING, '')
         if (process.env.BLOCK_RELEASE) await waitFor(process.env.BLOCK_RELEASE)
         // Independent lifetime bound: even if cleanup never reaches it, the stub exits
-        // rather than running forever. Detached because it stands in for an agent that
-        // outlives the launcher: without it, a host job object reaps the stub as soon as
-        // the crew process exits and the Office then rightly sees no live agent.
+        // rather than running forever. Same detachment as the production launcher: a POSIX
+        // agent leads its own group, a Windows agent stays attached to its parent.
         const child = spawn(
           process.execPath,
           ['-e', 'setTimeout(() => process.exit(0), 20000); setInterval(() => {}, 1000)'],
-          { stdio: 'ignore', detached: true },
+          { stdio: 'ignore', detached: process.platform !== 'win32' },
         )
         child.unref()
         writeFileSync(process.env.AGENT_PID, String(child.pid))
@@ -414,6 +413,10 @@ writeFileSync(process.env.DONE, JSON.stringify({
   launches: result.launches,
   failures: result.failures,
 }))
+// Keep the launcher alive while the Office validates the recorded PID. Releasing the
+// dispatch lock is not exiting: the agent's parent must still exist when the Office probes
+// it, because only POSIX detaches the agent from this process.
+if (process.env.WAIT_FOR_OFFICE) await waitFor(process.env.WAIT_FOR_OFFICE)
 `,
   )
   writeFileSync(
@@ -613,6 +616,7 @@ describe('crew launch versus Office dispatch coordination', { concurrency: false
     const agentPidFile = join(item.orderHome, 'agent-pid')
     const blockRelease = join(item.orderHome, 'crew-release')
     const officeDone = join(item.orderHome, 'office-done')
+    const officeFinished = join(item.orderHome, 'office-finished')
 
     const children: ManagedDispatchChild[] = []
     try {
@@ -623,6 +627,7 @@ describe('crew launch versus Office dispatch coordination', { concurrency: false
           DONE: crewDone,
           AGENT_PID: agentPidFile,
           BLOCK_RELEASE: blockRelease,
+          WAIT_FOR_OFFICE: officeFinished,
         })
         children.push(crew)
         await waitForMarker({ path: launching, child: crew, timeoutMs: 120_000, signal: t.signal })
@@ -653,10 +658,13 @@ describe('crew launch versus Office dispatch coordination', { concurrency: false
         children.push(office)
         await waitForContender({ lockDir: item.lockDir, pid: office.child.pid, child: office })
 
-        // Let the crew finish: it records the real child PID and releases the lock.
+        // Let the launcher finish: it records the real child PID and releases the lock.
         writeFileSync(blockRelease, '')
-        await crew.succeededWithin(120_000, t.signal)
         await office.succeededWithin(120_000, t.signal)
+        // Only now may the launcher exit, so the Office observed a live agent whose
+        // parent was still running, exactly as in production.
+        writeFileSync(officeFinished, '')
+        await crew.succeededWithin(120_000, t.signal)
       })
     } finally {
       // The agent is detached from the crew handle, so it is stopped from its recorded pid
