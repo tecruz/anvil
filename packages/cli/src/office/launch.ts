@@ -22,7 +22,9 @@ import {
   readOfficeConfig,
 } from './config.ts'
 import { DISPATCH_MODEL_HOST } from './dispatch-agent.ts'
+import type { DispatchLaunchAvailability } from './dispatch-containment.ts'
 import { createDispatchRuntime, type DispatchRuntime } from './dispatch-runtime.ts'
+import { verifyDispatchSelection } from './dispatch-selections.ts'
 import { createDispatchSession, type DispatchSession } from './dispatch-session.ts'
 import { maintainDispatchStore, prepareDispatchStore } from './dispatch-store.ts'
 import type { OfficeSlotFlag } from './options.ts'
@@ -67,6 +69,8 @@ export interface OfficeLaunch {
   snapshot: OfficeSnapshot
   /** Whether dispatch was opted into for this session. */
   dispatch: boolean
+  /** Whether this host can actually launch, or why it cannot; null without dispatch. */
+  dispatchAvailability: DispatchLaunchAvailability | null
   /** Close the listener (and remove signal handlers). Safe to call more than once. */
   close(): Promise<void>
   /** Resolves when the listener closes; the value is the process exit status to return. */
@@ -78,12 +82,18 @@ const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 } as const
 /**
  * The startup line, in text and JSON alike. It says what the listener can do: the default
  * Office is read-only unless `--dispatch` is passed, and a dispatch session accepts orders
- * and launches an approved one only where containment is available.
+ * and launches an approved one only where containment and an implemented launch path are
+ * both available.
  */
-export function officeStartupNote(dispatch: boolean): string {
-  return dispatch
-    ? 'Local. Dispatch is on for this session: the page creates a pending order, and an order needs a typed approval in this terminal before the fixed OpenCode agent may launch in the claim worktree (Linux only today). Open the URL once, then select Work for a repository from a card; stop with Ctrl+C.'
-    : 'Local; read-only. Open the URL once, then select Work for a repository from a card; stop with Ctrl+C.'
+export function officeStartupNote(dispatch: boolean, availability?: DispatchLaunchAvailability | null): string {
+  if (!dispatch) {
+    return 'Local; read-only. Open the URL once, then select Work for a repository from a card; stop with Ctrl+C.'
+  }
+  if (availability !== undefined && availability !== null && !availability.available) {
+    const explanation = availability.reason === null ? '' : `: ${availability.reason}`
+    return `Local. Dispatch is on for this session: the page creates a pending order and this terminal can approve it, but this host cannot launch the agent (${availability.code}${explanation}). Open the URL once, then select Work for a repository from a card; stop with Ctrl+C.`
+  }
+  return 'Local. Dispatch is on for this session: the page creates a pending order, and an order needs a typed approval in this terminal before the fixed OpenCode agent may launch in the claim worktree (Linux only today). Open the URL once, then select Work for a repository from a card; stop with Ctrl+C.'
 }
 
 function bindFailure(error: unknown, port: number): AnvilError {
@@ -203,6 +213,13 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
       modelHost: DISPATCH_MODEL_HOST,
       ...(options.env === undefined ? {} : { env: options.env }),
       ...(options.now === undefined ? {} : { now: options.now }),
+      // The complete target recheck at launch: pinned repository identity, ticket URL
+      // repository and the registered claim, on top of the instance proof.
+      verifyTarget: (selection) =>
+        verifyDispatchSelection(selection, {
+          verifyMembership: true,
+          ...(options.env === undefined ? {} : { env: options.env }),
+        }),
     })
     const runtime = dispatchRuntime
     dispatchSession = createDispatchSession({
@@ -211,6 +228,7 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
       input: dispatchInput,
       output: options.dispatchOutput ?? process.stderr,
       launch: (input) => runtime.launch(input),
+      launchAvailability: runtime.availability,
       ...(options.now === undefined ? {} : { now: options.now }),
     })
     if (dispatchSession.wiring === null) {
@@ -317,6 +335,7 @@ export async function startOffice(options: OfficeLaunchOptions = {}): Promise<Of
     theme,
     snapshot: startup.snapshot,
     dispatch: dispatchSession !== null,
+    dispatchAvailability: dispatchRuntime?.availability ?? null,
     close: () => shutdown(0),
     wait: () => waitPromise,
   }

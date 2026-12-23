@@ -56,6 +56,25 @@ export interface OfficeDispatchSelection {
 }
 
 /**
+ * A page-safe refusal for an expected dispatch selection or target conflict.
+ *
+ * `message` is the only text the browser receives; internal diagnostics stay on the CLI
+ * side in `diagnostic`, which is never serialized into an HTTP response.
+ */
+export class OfficeDispatchRefusal extends Error {
+  readonly code: string
+  readonly diagnostic: string | null
+
+  constructor(code: string, message: string, options: { diagnostic?: string; cause?: unknown } = {}) {
+    super(message)
+    this.name = 'OfficeDispatchRefusal'
+    this.code = code
+    this.diagnostic = options.diagnostic ?? null
+    if (options.cause !== undefined) this.cause = options.cause
+  }
+}
+
+/**
  * The dispatch wiring, supplied by the CLI only when dispatch was deliberately enabled.
  *
  * The listener owns the HTTP checks and the tokens; the CLI owns the store and the
@@ -66,6 +85,11 @@ export interface OfficeDispatchWiring {
   instructionChars: number
   instructionBytes: number
   bodyBytes: number
+  /**
+   * Whether this host can actually launch, with the specific reason when it cannot.
+   * Display only: the browser can never authorize a launch from it.
+   */
+  availability?: { available: boolean; code: string; reason: string | null }
   resolveSelection(selectionId: string): OfficeDispatchSelection | null
   /**
    * The page-safe selections of the current snapshot and the claims refused with a reason.
@@ -330,17 +354,33 @@ export async function createOfficeServer(options: OfficeServerOptions): Promise<
           })
           return
         }
-        // /api/dispatch/order: the write token authorizes exactly one PENDING order.
+        // /api/dispatch/order: the write token authorizes exactly one PENDING order. It is
+        // consumed before creation, so a target that changed since preview cannot be
+        // retried with the same token; the refusal is a client error, not a server crash.
         if (check.writeToken === null || !options.dispatch.authority.consumeWrite(check.writeToken, binding)) {
           sendJson(req, res, 403, { error: 'The write token is missing, expired or already used.' })
           return
         }
-        const created = await options.dispatch.createPendingOrder({
-          selection,
-          instruction: check.instruction,
-          instructionDigest: check.instructionDigest,
-          sessionId: check.sessionId,
-        })
+        let created: { orderId: string }
+        try {
+          created = await options.dispatch.createPendingOrder({
+            selection,
+            instruction: check.instruction,
+            instructionDigest: check.instructionDigest,
+            sessionId: check.sessionId,
+          })
+        } catch (error) {
+          if (error instanceof OfficeDispatchRefusal) {
+            // An expected target/selection conflict: the message was written to be safe
+            // for the page, and the diagnostic stays on the CLI side.
+            sendJson(req, res, 409, { error: error.message, code: error.code })
+            return
+          }
+          // Anything else is internal: filesystem, Git or store detail must not reach the
+          // browser, and it is not a stale-target conflict.
+          sendJson(req, res, 500, { error: 'The dispatch order could not be created.' })
+          return
+        }
         sendJson(req, res, 201, { orderId: created.orderId, state: 'PENDING' })
         return
       }
@@ -423,6 +463,7 @@ export async function createOfficeServer(options: OfficeServerOptions): Promise<
                     enabled: true,
                     approval: 'terminal',
                     instructionChars: options.dispatch.instructionChars,
+                    availability: options.dispatch.availability ?? null,
                     // The page gets a label to show and the opaque id to submit: never a
                     // target, path or command it could send back.
                     selections: (dispatchList?.selections ?? []).map((selection) => ({

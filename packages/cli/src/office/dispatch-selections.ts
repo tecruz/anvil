@@ -15,8 +15,17 @@ import { createHash } from 'node:crypto'
 import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import type { OfficeDispatchSelection, OfficeSnapshot } from '@anvil/dashboard'
-import { claimAgentPid, readClaims } from '@anvil/worktrees'
+import type { GitRunner } from '@anvil/git'
+import {
+  claimAgentPid,
+  claimAgentPidState,
+  claimLaunchPending,
+  readClaims,
+  verifyClaimWorktreeMembership,
+} from '@anvil/worktrees'
 import { probeProcessLiveness } from '@anvil/worktrees/crew'
+import { sameCanonicalPath, validateOfficeSlot } from './slots.ts'
+import { boundedGithubRepository } from './ticket-ref.ts'
 
 /**
  * A worktree instance, captured at selection time and re-proven on submit.
@@ -34,10 +43,26 @@ export interface WorktreeInstanceIdentity {
   birthtimeNs: bigint
 }
 
+/** The repository identity a selection pinned, kept private to the CLI. */
+export interface DispatchRepositoryIdentity {
+  slotId: string
+  /** The operator-configured root the slot was validated from. */
+  configuredRoot: string
+  /** The canonical root the slot resolved to at selection time. */
+  canonicalRoot: string
+  owner: string
+  repo: string
+  source: 'configured' | 'detected'
+}
+
 /** A selectable claim: what the page names, plus what submit re-proves. */
 export interface DispatchSelection extends OfficeDispatchSelection {
   /** The captured worktree instance identity. Never sent to the page. */
   rootIdentity: WorktreeInstanceIdentity
+  /** The pinned slot repository identity. Never sent to the page. */
+  repositoryIdentity: DispatchRepositoryIdentity
+  /** The bounded `owner/repo` the claim ticket URL named, or null for a bare reference. */
+  ticketRepository: string | null
 }
 
 /** Why a claim that appeared on the board is not selectable. */
@@ -168,6 +193,37 @@ export function buildDispatchSelections(snapshot: OfficeSnapshot): DispatchSelec
         refuse('the worktree membership could not be verified')
         continue
       }
+      const state = text(row.state)
+      if (state !== null && state !== 'active') {
+        refuse(`the claim is ${state}`)
+        continue
+      }
+      if (row.launchPending === true) {
+        refuse('the agent launch is pending or indeterminate')
+        continue
+      }
+      if (row.agentPidState === 'malformed') {
+        refuse('the recorded agent PID is malformed')
+        continue
+      }
+      const agentPid = row.agentPid
+      if (agentPid !== null && agentPid !== undefined) {
+        if (typeof agentPid !== 'number' || !Number.isInteger(agentPid) || agentPid <= 0) {
+          refuse('the recorded agent PID is malformed')
+          continue
+        }
+        if (row.agentAlive === true) {
+          refuse(`an agent is still running (pid ${String(agentPid)})`)
+          continue
+        }
+        if (row.agentAlive !== false) {
+          refuse(`the liveness of the recorded agent (pid ${String(agentPid)}) is unknown`)
+          continue
+        }
+      } else if (row.agentAlive === true) {
+        refuse('the crew row reports a live agent without a PID')
+        continue
+      }
       const ticketRef = row.ticketRef
       const ticket = isRecord(ticketRef)
         ? {
@@ -201,7 +257,31 @@ export function buildDispatchSelections(snapshot: OfficeSnapshot): DispatchSelec
         refuse('the worktree instance identity cannot be proven on this host')
         continue
       }
-      const id = selectionId([generation, slot.name, slot.canonicalRoot, claimKey, branch, ticket.provider, ticket.id])
+      const configuredRoot = text(slot.configuredRoot) ?? slot.canonicalRoot
+      const repositoryIdentity: DispatchRepositoryIdentity = {
+        slotId: slot.name,
+        configuredRoot,
+        canonicalRoot: slot.canonicalRoot,
+        owner: identity.owner,
+        repo: identity.repo,
+        source: identity.source,
+      }
+      const ticketRepository = ticket.repository
+      const id = selectionId([
+        generation,
+        slot.name,
+        configuredRoot,
+        slot.canonicalRoot,
+        identity.owner,
+        identity.repo,
+        identity.source,
+        claimKey,
+        branch,
+        ticket.provider,
+        ticket.id,
+        ticket.key,
+        ticketRepository,
+      ])
       selections.set(id, {
         id,
         snapshotGeneration: generation,
@@ -211,6 +291,8 @@ export function buildDispatchSelections(snapshot: OfficeSnapshot): DispatchSelec
         branch,
         ticket: { provider: ticket.provider, id: ticket.id, key: ticket.key },
         rootIdentity,
+        repositoryIdentity,
+        ticketRepository,
       })
     }
   }
@@ -219,15 +301,21 @@ export function buildDispatchSelections(snapshot: OfficeSnapshot): DispatchSelec
 }
 
 /**
- * Re-prove a selection immediately before it is used.
+ * Re-prove only the worktree instance, synchronously.
  *
- * The worktree must still be the same instance (same device and inode at the same canonical
- * path) and still under the slot's canonical root. Any change is a refusal, never a
- * retarget.
+ * This is the lightweight check the synchronous browser `resolveSelection` contract can
+ * make. It is deliberately named for what it proves: path, device, inode and birth time.
+ * The complete target check is the asynchronous {@link verifyDispatchSelection}.
  */
-export function verifyDispatchSelection(selection: DispatchSelection): { ok: true } | { ok: false; reason: string } {
+export function verifyDispatchInstance(
+  selection: DispatchSelection,
+): { ok: true } | { ok: false; code: string; reason: string } {
   if (!verifyInstance(selection.rootIdentity)) {
-    return { ok: false, reason: 'the worktree instance changed since the selection was made' }
+    return {
+      ok: false,
+      code: 'selection-instance-changed',
+      reason: 'the worktree instance changed since the selection was made',
+    }
   }
   return { ok: true }
 }
@@ -342,6 +430,21 @@ export function verifyRegisteredClaim(
   if (claim.state !== 'active') {
     return { ok: false, code: 'claim-not-active', reason: `the claim is ${claim.state}` }
   }
+  if (claimLaunchPending(claim)) {
+    return {
+      ok: false,
+      code: 'claim-launch-pending',
+      reason: 'an agent launch is pending or indeterminate for this claim',
+    }
+  }
+  const pidState = claimAgentPidState(claim)
+  if (pidState === 'malformed') {
+    return {
+      ok: false,
+      code: 'claim-agent-pid-malformed',
+      reason: 'the recorded agent PID is malformed',
+    }
+  }
   if (claim.branch !== selection.branch) {
     return {
       ok: false,
@@ -383,6 +486,14 @@ export function verifyRegisteredClaim(
   ) {
     return { ok: false, code: 'claim-ticket-changed', reason: 'the claim ticket reference changed' }
   }
+  // The URL-derived repository is part of the approved target too. A previously qualified
+  // reference that becomes bare (or vice versa) is a change, even when provider/id/key stay.
+  if (claim.ticket.provider === 'github') {
+    const bounded = boundedGithubRepository(claim.ticket.url)
+    if (bounded.reason !== null || (bounded.repository ?? null) !== selection.ticketRepository) {
+      return { ok: false, code: 'claim-ticket-changed', reason: 'the claim ticket repository changed' }
+    }
+  }
   const pid = claimAgentPid(claim)
   if (pid !== null) {
     const liveness = (options.probe ?? probeProcessLiveness)(pid)
@@ -398,4 +509,138 @@ export function verifyRegisteredClaim(
     }
   }
   return { ok: true }
+}
+
+export interface DispatchSelectionVerifyOptions {
+  probe?: (pid: number) => 'alive' | 'dead' | 'unknown'
+  runGit?: GitRunner
+  env?: NodeJS.ProcessEnv
+  /** Also prove the claim path is a registered linked worktree of the slot. */
+  verifyMembership?: boolean
+}
+
+/**
+ * Re-prove the pinned repository identity of a selection.
+ *
+ * The configured root must still resolve to the pinned canonical root, Git's top level and
+ * both origin reads must still agree with the selected `owner/repo` (including `insteadOf`
+ * rewrites), and a detected identity must not silently become another repository or
+ * disappear. No network lookup is needed: `ls-remote --get-url` is local.
+ */
+export async function verifyDispatchRepository(
+  selection: DispatchSelection,
+  options: DispatchSelectionVerifyOptions = {},
+): Promise<DispatchClaimCheck> {
+  const pinned = selection.repositoryIdentity
+  let canonical: string
+  try {
+    canonical = realpathSync.native(pinned.configuredRoot)
+  } catch {
+    return {
+      ok: false,
+      code: 'repository-root-unavailable',
+      reason: 'the configured repository root is no longer available',
+    }
+  }
+  if (!sameCanonicalPath(canonical, pinned.canonicalRoot)) {
+    return {
+      ok: false,
+      code: 'repository-root-changed',
+      reason: 'the configured repository root no longer resolves to the selected root',
+    }
+  }
+  const validation = await validateOfficeSlot(
+    {
+      id: pinned.slotId,
+      root: pinned.configuredRoot,
+      repo: pinned.source === 'configured' ? `${pinned.owner}/${pinned.repo}` : null,
+    },
+    {
+      pinnedRoot: pinned.canonicalRoot,
+      ...(options.runGit === undefined ? {} : { runGit: options.runGit }),
+      ...(options.env === undefined ? {} : { env: options.env }),
+    },
+  )
+  if (validation.status !== 'validated' || validation.canonicalRoot === null) {
+    return {
+      ok: false,
+      code: 'repository-identity-changed',
+      reason: validation.reason ?? 'the repository identity can no longer be validated',
+    }
+  }
+  if (!sameCanonicalPath(validation.canonicalRoot, pinned.canonicalRoot)) {
+    return {
+      ok: false,
+      code: 'repository-root-changed',
+      reason: 'the repository root changed since the selection was made',
+    }
+  }
+  const identity = validation.identity
+  if (identity === null || identity === undefined) {
+    return {
+      ok: false,
+      code: 'repository-identity-changed',
+      reason: 'the repository no longer has a GitHub identity',
+    }
+  }
+  if (
+    identity.owner.toLowerCase() !== pinned.owner.toLowerCase() ||
+    identity.repo.toLowerCase() !== pinned.repo.toLowerCase()
+  ) {
+    return {
+      ok: false,
+      code: 'repository-identity-changed',
+      reason: 'the repository identity changed since the selection was made',
+    }
+  }
+  if (identity.source !== pinned.source) {
+    return {
+      ok: false,
+      code: 'repository-identity-changed',
+      reason: 'the repository identity provenance changed since the selection was made',
+    }
+  }
+  return { ok: true }
+}
+
+/**
+ * Complete target revalidation: instance, repository identity, registered claim and,
+ * when asked, linked-worktree membership.
+ *
+ * Callers must run this under the dispatch locks and re-prove the synchronous facts after
+ * the last asynchronous check.
+ */
+export async function verifyDispatchSelection(
+  selection: DispatchSelection,
+  options: DispatchSelectionVerifyOptions = {},
+): Promise<DispatchClaimCheck> {
+  const instance = verifyDispatchInstance(selection)
+  if (!instance.ok) return instance
+  const repository = await verifyDispatchRepository(selection, options)
+  if (!repository.ok) return repository
+  const registered = verifyRegisteredClaim(selection, options)
+  if (!registered.ok) return registered
+  if (options.verifyMembership === true) {
+    const membership = await verifyClaimWorktreeMembership(
+      selection.repositoryRoot,
+      { branch: selection.branch, worktreePath: selection.rootIdentity.path },
+      {
+        ...(options.env === undefined ? {} : { env: options.env }),
+        ...(options.runGit === undefined ? {} : { run: options.runGit }),
+      },
+    )
+    if (membership.status !== 'verified') {
+      return {
+        ok: false,
+        code: 'claim-membership-unverified',
+        reason: membership.reason ?? 'claim worktree membership could not be verified',
+      }
+    }
+  }
+  // The asynchronous checks may have taken a while; every synchronous fact must still
+  // hold, including the registered claim, branch, ticket and recorded agent -- an
+  // unchanged directory instance does not prove the claim still describes the target.
+  const finalInstance = verifyDispatchInstance(selection)
+  if (!finalInstance.ok) return finalInstance
+  return verifyRegisteredClaim(selection, options)
 }

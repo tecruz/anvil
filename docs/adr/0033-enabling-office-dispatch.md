@@ -67,18 +67,80 @@ ADR-0030 records.
 
 ### Lock protocol
 
-A lock is an exclusive-create file (`open` with `wx`) holding JSON: order id, claim
-identity, PID and start time. It is held from revalidation until the outcome is recorded,
-or, for an order left uncertain, until a resolution record exists. It is never removed
-automatically while the recorded child may still run. A stale lock is resolved only by the
-explicit resolution command below, under the same typed-terminal rule as the rest of
-dispatch. Every Anvil operation that can launch against, release, remove or invalidate a
-claim or worktree takes the same lock before it acts.
+Coordination has two layers, and they answer different questions.
+
+- **Scoped directory locks** at `locks/global.lock` and `locks/<claimIdentity>.lock` use the
+  repository's existing bakery directory lock: an atomic directory create, bounded polling
+  and release. Every dispatch writer takes the global lock first and the claim lock second,
+  always in that order. The typed approval handoff, the launch, a release, `dispatch resolve`
+  and restart recovery all share them, so a second launch, a release or a recovery waits (or
+  is refused) instead of crossing the first.
+- **The durable block** at `locks/<claimIdentity>.block` is a create-only record naming the
+  one order that holds the claim. It is not the scoped lock: it outlives the process. While
+  a child may still be running it is removed only by a terminal outcome the launch recorded
+  or by the operator's separate resolution record, and it is never removed automatically
+  while the recorded child may still run. A block whose order is missing, or whose block or
+  order cannot be read, is a damaged record recovered only by the explicit token-bound
+  command below.
+
+The typed approval is committed while both scoped locks are held, and the same ownership
+continues through the pre-spawn decision and the durable block creation without a nested
+reacquisition of the global lock. Restart recovery takes the global lock before it examines
+approved orders, so it cannot mistake a live approval for a crash leftover. Blocked and
+blockless approved orders take the same guarded recovery path: block ownership, claim
+identity, child evidence, receipt target and instruction identity are checked before anything
+is resolved, a matching pre-spawn `REFUSED` receipt left by a crash is completed
+idempotently, and an order with no block that is provably pre-spawn is refused; anything that
+may have spawned is preserved for resolution.
+
+Target revalidation is layered: the directory instance is checked synchronously, the
+repository identity and linked-worktree membership asynchronously, and the registered claim,
+branch, ticket, recorded agent and instance again synchronously after the last asynchronous
+check -- at order creation and at the final launch boundary alike. An unchanged directory
+identity never substitutes for an unchanged claim.
+
+Every Anvil operation that can launch against, release, remove or invalidate a claim or
+worktree takes the same coordination before it acts.
+
+### Supervision outcomes
+
+The launch classifies the run from the observed process outcome and, where the pinned
+agent's structured event stream exposes them, permission events. A confirmed permission wait
+at the deadline, or a confirmed noninteractive permission block after a bounded grace, is
+`TIMED-OUT` with detail `permission-wait`; an ordinary runtime expiration is `TIMED-OUT`
+with `runtime-cap`; an output-cap stop is `CANCELLED-RUNNING` with `output-cap`; a shutdown
+after the spawn is `CANCELLED-RUNNING` with `cancelled-after-teardown`. A normal process
+termination is `COMPLETED` with `exit-code:<n>`. A known permission denial is recorded
+beside that exit code in the terminal report and the durable receipt, so process completion
+-- especially a non-zero exit -- is never presented as proof that the assigned work
+succeeded. An outcome that cannot be established stays `DISPATCHED-UNCERTAIN` with its
+block. That includes a cancellation, timeout, output-cap stop or permission block whose
+bounded process-tree termination was not positively established: the termination reason is
+kept as the cause, but the order is not recorded as a resolved outcome and its receipt header
+and block remain.
+
+Permission state is classified only from structured events, never from stderr text
+containing "permission", silence or elapsed time. Frames are bounded in UTF-8 bytes before
+parsing and discarded through their newline when oversized, so chunk boundaries cannot change
+the classification; only contract-established reply values resolve a request, and an absent
+or unrecognized reply leaves it pending. The observer receives no more than the same output
+cap as the retained result. The repository has not yet established the
+pinned OpenCode 2.3.0 permission-event contract, so that acceptance item remains
+outstanding; synthetic decoder fixtures are not real-binary evidence. Until it is
+established, production spawning stays gated with `permission-event-contract-unverified`,
+even on a host whose containment is available. The browser and terminal approval flow
+remains operational, and only controlled injected runs or the opt-in acceptance harness may
+execute.
 
 ### Agent, model and launch
 
 - The launch is `opencode run` with the claim worktree as the child's working directory,
   and never with `--dir`, `--worktree` or `--auto`.
+- A launch is unavailable, with a stable reason, unless containment exists, an implemented
+  profile exists for the platform, and the pinned permission-event contract is verified.
+  Availability is decided before the agent binary is even resolved, and it is shown in the
+  terminal review and the durable refusal. No browser flag, repository setting or
+  environment override bypasses it.
 - Only OpenCode 2.3.0 is supported. The CLI detects the version and refuses any other,
   naming the one it found.
 - The CLI owns the child's configuration and environment. `OPENCODE_CONFIG` and the XDG

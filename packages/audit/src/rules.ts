@@ -27,12 +27,14 @@ export interface RuleContext {
   /** Agent instruction text, concatenated, for content checks. */
   instructionsText: string
   /**
-   * CI workflow bodies, path to text.
+   * CI workflow bodies, path to text, or `null` when the file could not be read.
    *
    * Read by the engine rather than carried in the profile: only `CI_PARITY` needs them, and
-   * the plugin does not want every workflow in its JSON payload.
+   * the plugin does not want every workflow in its JSON payload. `null` and `''` are
+   * different answers: an unreadable workflow is unknown execution evidence, while an empty
+   * one genuinely declares nothing.
    */
-  ciWorkflows: ReadonlyMap<string, string>
+  ciWorkflows: ReadonlyMap<string, string | null>
   /** The `CODEOWNERS` body, for the rule that checks whether its owners are real. */
   codeowners: string | null
   /** The `SECURITY.md` body, for the rule that checks the contact is monitored. */
@@ -1172,6 +1174,529 @@ function inlineRun(value: string): string | null {
   }
 }
 
+/** One structural reason a workflow could not be inspected conservatively. */
+export interface WorkflowUnsupported {
+  file: string
+  line: number
+  reason: string
+}
+
+/**
+ * The executable reading of one workflow file, with its uncertainty kept explicit.
+ *
+ * `commands` is only what could be read safely. `unsupported` is every execution-relevant
+ * construct this line-based parser cannot interpret without guessing -- a flow collection, an
+ * anchor, a heredoc, malformed quoting -- so a consumer can answer `na` instead of turning
+ * partial evidence into a confident pass or warning.
+ */
+export interface WorkflowInspection {
+  commands: WorkflowRunLine[]
+  /** A `run:` step key was structurally present, whether or not its value was readable. */
+  hasRunSteps: boolean
+  unsupported: WorkflowUnsupported[]
+}
+
+interface WorkflowKeyFrame {
+  indent: number
+  key: string
+  /** The key already has a complete scalar value, so an indented child is malformed. */
+  scalar: boolean
+  /** What this ancestor structurally is, independent of what it is named. */
+  role: WorkflowFrameRole
+}
+
+/**
+ * The structural roles an ancestor can have.
+ *
+ * Names alone are not roles: a job may legitimately be called `env`, `with` or `steps`, and
+ * a step key named `env` is metadata while a job key named `env` is still a job. The role is
+ * assigned from the parent's role, never from the key's spelling alone.
+ */
+type WorkflowFrameRole = 'jobs' | 'job' | 'steps' | 'step-key' | 'data' | 'nested' | 'other'
+
+/** Keys a GitHub Actions step mapping actually defines. */
+const WORKFLOW_STEP_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'if',
+  'name',
+  'uses',
+  'run',
+  'working-directory',
+  'shell',
+  'with',
+  'env',
+  'continue-on-error',
+  'timeout-minutes',
+])
+
+/**
+ * The role of a mapping key given its structural parent.
+ *
+ * `jobs -> <job id>` is always a job, whatever the id is called. Only below a job (or a
+ * step) does a name like `env` or `with` mean a metadata container.
+ */
+function workflowFrameRole(parent: WorkflowKeyFrame | undefined, key: string): WorkflowFrameRole {
+  // `defaults.run` (at the workflow root or under a job) configures every step's shell
+  // and working directory; it is metadata, not a step command.
+  if (parent?.key === 'defaults' && key === 'run') return 'data'
+  switch (parent?.role) {
+    case 'data':
+      // Everything inside metadata is metadata, whatever it is named.
+      return 'data'
+    case 'jobs':
+      return 'job'
+    case 'job':
+      if (key === 'steps') return 'steps'
+      return WORKFLOW_DATA_KEYS.has(key) ? 'data' : 'other'
+    case 'steps':
+      return WORKFLOW_DATA_KEYS.has(key) ? 'data' : 'step-key'
+    case 'step-key':
+    case 'nested':
+    case 'other':
+      return WORKFLOW_DATA_KEYS.has(key) ? 'data' : 'nested'
+    default:
+      // Root-level key.
+      if (key === 'jobs') return 'jobs'
+      return WORKFLOW_DATA_KEYS.has(key) ? 'data' : 'other'
+  }
+}
+
+interface ParsedWorkflowKey {
+  key: string
+  value: string
+  quoted: boolean
+  /** Whitespace sat between the key and its `:` (outside the strict subset). */
+  spaced: boolean
+  /** A backslash escape appeared in a double-quoted key (outside the strict subset). */
+  escaped: boolean
+}
+
+/** Containers whose contents are data or action input, never the workflow's own executable. */
+const WORKFLOW_DATA_KEYS: ReadonlySet<string> = new Set([
+  'with',
+  'env',
+  'matrix',
+  'include',
+  'exclude',
+  'secrets',
+  'services',
+  'container',
+  'outputs',
+])
+
+/**
+ * One mapping key line, or null.
+ *
+ * Plain keys are the workflow vocabulary (`run`, `steps`, `node-version`), with no
+ * whitespace before the `:`. A quoted key is returned too -- `quoted: true` -- because
+ * `"run":` is still a run key to YAML, and the caller has to decide whether it can trust
+ * its own reading of it. A key outside the strict subset (whitespace before the colon, or
+ * a backslash escape in a quoted key) is still returned, with the reason recorded, so its
+ * value can be inspected and the unsupported diagnostic is never lost.
+ */
+function parseWorkflowKey(text: string): ParsedWorkflowKey | null {
+  const plain = /^([A-Za-z0-9_.-]+):(?:[ \t]+(.*))?$/.exec(text)
+  if (plain !== null) {
+    return { key: plain[1] as string, value: plain[2] ?? '', quoted: false, spaced: false, escaped: false }
+  }
+  if (text.startsWith('<<')) {
+    const merge = /^<<\s*:(?:\s+(.*))?$/.exec(text)
+    if (merge !== null) {
+      return { key: '<<', value: merge[1] ?? '', quoted: false, spaced: false, escaped: false }
+    }
+  }
+  // A plain key with whitespace before its colon (`other : …`). YAML allows it; this
+  // parser deliberately does not, and says so instead of silently reading it as a value.
+  const spaced = /^([^\s:#][^:]*?)[ \t]+:(?:[ \t]+(.*))?$/.exec(text)
+  if (spaced !== null) {
+    return {
+      key: (spaced[1] as string).trim(),
+      value: spaced[2] ?? '',
+      quoted: false,
+      spaced: true,
+      escaped: false,
+    }
+  }
+  const quote = text[0]
+  if (quote !== '"' && quote !== "'") return null
+  let index = 1
+  let escaped = false
+  for (; index < text.length; index++) {
+    const char = text[index]
+    if (quote === '"' && char === '\\') {
+      escaped = true
+      index++
+      continue
+    }
+    if (char !== quote) continue
+    // YAML escapes a single quote inside a single-quoted scalar by doubling it.
+    if (quote === "'" && text[index + 1] === "'") {
+      index++
+      continue
+    }
+    break
+  }
+  if (index >= text.length) return null
+  const after = /^([ \t]*):(?:[ \t]+(.*))?$/.exec(text.slice(index + 1))
+  if (after === null) return null
+  return {
+    key: text.slice(1, index),
+    value: after[2] ?? '',
+    quoted: true,
+    spaced: (after[1] ?? '') !== '',
+    escaped,
+  }
+}
+
+/**
+ * Escape every control character and bound one diagnostic string to a single short line.
+ *
+ * C0, DEL and C1 (`\u0080-\u009f`, which terminals may interpret as escape introducers) are
+ * all escaped, as are the Unicode line and paragraph separators. Workflow-provided text is
+ * never trusted to be terminal-safe just because it is short.
+ */
+function boundedDiagnostic(reason: string): string {
+  const escaped = Array.from(reason.slice(0, 400))
+    .map((char) => {
+      const code = char.codePointAt(0) ?? 0
+      const control = code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
+      return control ? `\\u${code.toString(16).padStart(4, '0')}` : char
+    })
+    .join('')
+  return escaped.length <= 200 ? escaped : `${escaped.slice(0, 197)}...`
+}
+
+/** A workflow-provided key, safely quotable in a diagnostic: no control characters, bounded. */
+function boundedWorkflowKey(name: string): string {
+  return boundedDiagnostic(name.trim())
+}
+
+/**
+ * The result of scanning one line of flow content.
+ *
+ * A numeric depth is not enough to establish a boundary: `{FOO: [bar}` has depth one at its
+ * end, exactly like a valid half-closed mapping. Keeping the delimiter type of every open
+ * collection makes a mismatched closer visible immediately.
+ */
+interface FlowScan {
+  /** Open flow collections, innermost last. Empty means the line closed cleanly. */
+  stack: Array<'{' | '['>
+  /** A quoted scalar still open at the end of the line. */
+  quote: '"' | "'" | null
+  /** A closer had no matching opener, so no boundary on the line can be trusted. */
+  invalid: boolean
+  /** A YAML node property (anchor, alias or tag) appeared; what it binds is not modelled. */
+  property: boolean
+  /** Whitespace separated a flow mapping key from its `:` (outside the strict subset). */
+  spacedKey: boolean
+  /** A quoted flow mapping key contained a backslash escape (outside the strict subset). */
+  escapedKey: boolean
+  /** A flow mapping used the explicit `?` key indicator (outside the strict subset). */
+  explicitKey: boolean
+}
+
+/**
+ * One open flow collection and, for a mapping, where its key/value reader is.
+ *
+ * Only strict mapping keys are supported: a plain key with no whitespace before its
+ * `:`, or an escape-free quoted key. Tracking the key context lets the scanner report
+ * the forms it cannot trust instead of silently reading them.
+ */
+interface FlowContext {
+  opener: '{' | '['
+  /** A mapping expects a key (true) or a value (false); always false for a sequence. */
+  key: boolean
+  /** The current key token has begun. */
+  started: boolean
+  /** The current key token has ended; only whitespace may precede its `:`. */
+  done: boolean
+  /** Whitespace followed the key token. */
+  gap: boolean
+  /** This collection is itself a key of the enclosing mapping. */
+  asKey: boolean
+}
+
+/** YAML separation whitespace. JavaScript's `\s` also matches U+00A0 and other non-YAML spaces. */
+function yamlSpace(char: string | undefined): boolean {
+  return char === ' ' || char === '\t'
+}
+
+/**
+ * Whether a `:` at `index` separates a key from its value (or otherwise ends a plain
+ * scalar) rather than sitting inside one: YAML requires whitespace, end of line or a flow
+ * indicator after it. `https://example.com` and `a:b` stay whole plain scalars.
+ */
+function flowSeparatorAt(line: string, index: number): boolean {
+  if (index >= line.length) return true
+  const next = line[index] as string
+  return yamlSpace(next) || next === ',' || next === '{' || next === '}' || next === '[' || next === ']'
+}
+
+/**
+ * Whether `char` ends a YAML node property token (`&anchor`, `*alias`, `!tag`).
+ */
+function propertyTerminator(char: string | undefined): boolean {
+  return (
+    char === undefined ||
+    yamlSpace(char) ||
+    char === ',' ||
+    char === '{' ||
+    char === '}' ||
+    char === '[' ||
+    char === ']' ||
+    char === '"' ||
+    char === "'"
+  )
+}
+
+/**
+ * Scan one line of YAML flow content, tracking the open-delimiter stack and scalar context.
+ *
+ * The scanner tracks YAML's scalar contexts rather than just the last character: between
+ * tokens (idle), inside a plain scalar, inside a single-quoted scalar and inside a
+ * double-quoted scalar. A quote only *opens* a quoted scalar from the idle state, so an
+ * apostrophe or double quote inside a plain scalar -- even after whitespace
+ * (`rock 'n roll`, `say "hi"`) -- is ordinary text, not a quote. A plain scalar runs
+ * until flow structure (`,`, `[`, `]`, `{`, `}`), a `:` followed by whitespace or a flow
+ * indicator, a separation-whitespace-preceded `#` comment, or the end of the line.
+ * Single-quoted `''` and double-quoted `\"`/`\\` escapes are honoured. A `#` after YAML
+ * separation whitespace ends the line outside a quote, so a bracket in a trailing comment
+ * never opens a fictitious collection, and a nonbreaking space before `#` stays scalar text.
+ *
+ * In YAML 1.2 a `:` immediately after a JSON-like key -- a quoted scalar or a closed
+ * flow collection, optionally followed by separation whitespace -- is always a
+ * key/value separator, even when the value starts right after it (`{"FOO":"a # b"}`).
+ * `afterJsonLikeKey` records that context so the value's opening quote is not mistaken
+ * for plain-scalar text.
+ *
+ * Node properties (`&anchor`, `*alias`, `!tag`, `!!tag`, `!<verbatim>`) are recognized as
+ * properties, not as the start of a plain scalar: the token after one is still scanned
+ * with its real quoting. They are reported through `property` because this parser cannot
+ * follow what they bind.
+ *
+ * A closing delimiter must match the innermost open collection. A mismatch -- or a closer
+ * with nothing open -- sets `invalid` and stops the scan: after that point no boundary on
+ * the line can be trusted, even if later brackets would balance a numerical depth.
+ *
+ * The scan is deliberately single-line. A collection or quoted scalar still open at the
+ * end is reported as such and the next line is parsed as ordinary block YAML: carrying
+ * flow state across lines is what let one malformed flow swallow the executable lines
+ * after it.
+ */
+function scanFlowLine(line: string): FlowScan {
+  const stack: Array<'{' | '['> = []
+  const contexts: FlowContext[] = []
+  let quote: '"' | "'" | null = null
+  /** The open quote belongs to a mapping key, so its escapes are key escapes. */
+  let keyQuote = false
+  let plain = false
+  let afterJsonLikeKey = false
+  let invalid = false
+  let property = false
+  let spacedKey = false
+  let escapedKey = false
+  let explicitKey = false
+  const commented = (index: number): boolean => index === 0 || yamlSpace(line[index - 1])
+  /** The innermost mapping, when it is reading a key. */
+  const keyContext = (): FlowContext | undefined => {
+    const top = contexts[contexts.length - 1]
+    return top?.opener === '{' && top.key ? top : undefined
+  }
+  const endKey = (): void => {
+    const key = keyContext()
+    if (key === undefined) return
+    key.key = false
+    key.started = false
+    key.done = false
+    key.gap = false
+  }
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index] as string
+    if (quote === '"') {
+      if (char === '\\') {
+        if (keyQuote) escapedKey = true
+        index++
+      } else if (char === '"') {
+        quote = null
+        afterJsonLikeKey = true
+        if (keyQuote) {
+          const key = keyContext()
+          if (key !== undefined) key.done = true
+          keyQuote = false
+        }
+      }
+      continue
+    }
+    if (quote === "'") {
+      if (char === "'") {
+        if (line[index + 1] === "'") index++
+        else {
+          quote = null
+          afterJsonLikeKey = true
+          if (keyQuote) {
+            const key = keyContext()
+            if (key !== undefined) key.done = true
+            keyQuote = false
+          }
+        }
+      }
+      continue
+    }
+    if (plain) {
+      if (char === ',' || char === '}' || char === ']' || char === '{' || char === '[') {
+        // The scalar ends; the delimiter is handled below as flow structure.
+        plain = false
+      } else if (char === ':' && flowSeparatorAt(line, index + 1)) {
+        plain = false
+        if (keyContext() !== undefined) {
+          // A plain key ends at its `:`; trailing whitespace is the spaced-key form.
+          if (yamlSpace(line[index - 1])) spacedKey = true
+          endKey()
+        }
+        continue
+      } else if (char === '#' && commented(index)) {
+        break
+      } else {
+        // Spaces, tabs and quotes are all part of a plain scalar.
+        continue
+      }
+    }
+    if (char === '#' && commented(index)) break
+    const key = keyContext()
+    if (char === '"' || char === "'") {
+      quote = char
+      afterJsonLikeKey = false
+      keyQuote = key !== undefined
+      if (key !== undefined) key.started = true
+    } else if (char === '?' && key !== undefined && !key.started && !key.done && flowSeparatorAt(line, index + 1)) {
+      // The explicit key indicator is outside the strict subset.
+      explicitKey = true
+    } else if (char === '[' || char === '{') {
+      if (key !== undefined) key.started = true
+      contexts.push({
+        opener: char,
+        key: char === '{',
+        started: false,
+        done: false,
+        gap: false,
+        asKey: key !== undefined,
+      })
+      stack.push(char)
+      afterJsonLikeKey = false
+    } else if (char === ']' || char === '}') {
+      const opener = char === ']' ? '[' : '{'
+      if (stack[stack.length - 1] !== opener) {
+        // A stray or mismatched closing delimiter: no reliable boundary follows.
+        invalid = true
+        break
+      }
+      stack.pop()
+      const closed = contexts.pop()
+      if (closed?.asKey) {
+        const parent = keyContext()
+        if (parent !== undefined) parent.done = true
+      }
+      afterJsonLikeKey = true
+    } else if (char === '&' || char === '*' || char === '!') {
+      // A node property. Skip its token so the value it decorates is scanned normally.
+      property = true
+      afterJsonLikeKey = false
+      if (char === '!' && line[index + 1] === '<') {
+        const end = line.indexOf('>', index + 2)
+        index = end === -1 ? line.length : end
+      } else {
+        while (!propertyTerminator(line[index + 1])) index++
+      }
+    } else if (char === ',') {
+      afterJsonLikeKey = false
+      const top = contexts[contexts.length - 1]
+      if (top?.opener === '{') {
+        top.key = true
+        top.started = false
+        top.done = false
+        top.gap = false
+      }
+    } else if (yamlSpace(char)) {
+      // Still between tokens; a pending JSON-like key may still meet its `:`.
+      if (key !== undefined && (key.started || key.done)) key.gap = true
+    } else if (char === ':') {
+      if (afterJsonLikeKey || flowSeparatorAt(line, index + 1)) {
+        afterJsonLikeKey = false
+        if (key !== undefined) {
+          if (key.gap) spacedKey = true
+          endKey()
+        }
+      } else {
+        plain = true
+        afterJsonLikeKey = false
+        if (key !== undefined) key.started = true
+      }
+    } else {
+      plain = true
+      afterJsonLikeKey = false
+      if (key !== undefined) key.started = true
+    }
+  }
+  return { stack, quote, invalid, property, spacedKey, escapedKey, explicitKey }
+}
+
+interface WorkflowNodeProperties {
+  /** Leading node property tokens, in source order (`&anchor`, `*alias`, `!tag`). */
+  properties: string[]
+  /** The value text after the properties. */
+  rest: string
+}
+
+/**
+ * Split leading YAML node properties from a value.
+ *
+ * `&anchor`, `*alias`, `!tag`, `!!tag` and `!<verbatim>` decorate the node that follows.
+ * Keeping them separate lets a caller see the real value shape (`!!map {…}` is still a
+ * flow mapping) without pretending it can follow what the property binds.
+ */
+function splitWorkflowProperties(value: string): WorkflowNodeProperties {
+  const properties: string[] = []
+  let rest = value.trimStart()
+  for (;;) {
+    const match = /^!<[^>]*>|^[&*!][^\s,[\]{}]*/.exec(rest)
+    if (match === null || match[0] === '') break
+    // `!cancelled()` is a GitHub Actions expression, not a YAML tag: a tag token does not
+    // carry expression parentheses. Treating it as a property made `if: !cancelled()` look
+    // like a tagged node.
+    if (match[0].startsWith('!') && match[0].includes('(')) break
+    properties.push(match[0])
+    rest = rest.slice(match[0].length).trimStart()
+  }
+  return { properties, rest }
+}
+
+/**
+ * Whether a standalone flow value or node property in this position can hide executable
+ * commands.
+ *
+ * It is structural, not name-based: a value directly under `jobs`, a job id, `steps` or a
+ * step key is execution-relevant, while one under `env`, `with` or `matrix` is metadata --
+ * even when a job or key happens to be named like one of those containers.
+ */
+function executableStandaloneBoundary(keys: readonly WorkflowKeyFrame[], sequenceItem: boolean): boolean {
+  const parent = keys[keys.length - 1]
+  if (parent === undefined) return true
+  switch (parent.role) {
+    case 'jobs':
+    case 'job':
+    case 'steps':
+    case 'step-key':
+      return true
+    case 'data':
+      return false
+    default:
+      if (sequenceItem && keys.some((entry) => entry.role === 'steps')) return true
+      return (
+        parent.key === 'uses' || parent.key === 'run' || parent.key === 'shell' || parent.key === 'working-directory'
+      )
+  }
+}
+
 /**
  * Only the executable part of a workflow, with the file and line each command came from.
  *
@@ -1183,89 +1708,510 @@ function inlineRun(value: string): string | null {
  * A `run:` key is a command only when it is a step key. The same text nested under
  * `with:`, `env:` or inside another key's block scalar (`with: body: |`) is action input
  * or data, not something the workflow executes, so it is skipped rather than cited.
+ *
+ * This is deliberately a conservative subset of YAML, not a YAML parser. Anything whose
+ * execution meaning depends on a feature it does not model -- flow collections, anchors,
+ * quoted structural keys, heredocs, folded scalars, dynamic executables -- is recorded as
+ * unsupported instead of being partially read.
  */
-export function workflowRunCommandLines(text: string, file = '', unsupported?: () => void): WorkflowRunLine[] {
-  const lines = text.split(/\r?\n/)
-  const out: WorkflowRunLine[] = []
-  const push = (lineNumber: number, command: string | null): boolean => {
-    const commands = command === null ? null : stripDisplayOnlySegments(stripYamlComment(command))
-    if (commands === null) {
-      unsupported?.()
+export function workflowInspection(text: string, file = ''): WorkflowInspection {
+  // Normalize every line ending first: a CR-only file is still a workflow, and a stray
+  // `\r` must not stay glued to the last token of a line.
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  const commands: WorkflowRunLine[] = []
+  const unsupported: WorkflowUnsupported[] = []
+  let hasRunSteps = false
+  const mark = (line: number, reason: string): void => {
+    // Diagnostics are terminal output: keep each reason a bounded single line no matter
+    // what the workflow text contained.
+    unsupported.push({ file, line, reason: boundedDiagnostic(reason) })
+  }
+  const push = (lineNumber: number, command: string, diagnosticLine = lineNumber): boolean => {
+    const parsed = stripDisplayOnlySegments(stripYamlComment(command))
+    if (parsed === null) {
+      mark(diagnosticLine, 'shell quoting cannot be read')
       return false
     }
-    if (commands.length > 0) {
-      out.push({
+    // A GitHub expression can change which program a segment runs, so no command from
+    // this scalar is trustworthy once one appears in an executable segment. Checked after
+    // decoding and per segment, so quoted inline values, literal blocks and later
+    // `&&` segments are all covered.
+    if (parsed.some((words) => words.join(' ').includes('${{'))) {
+      mark(diagnosticLine, 'dynamic executable expression')
+      return false
+    }
+    if (parsed.length > 0) {
+      commands.push({
         file,
         line: lineNumber,
-        text: commands.map((words) => words.join(' ')).join('\n'),
-        commands,
+        text: parsed.map((words) => words.join(' ')).join('\n'),
+        commands: parsed,
       })
     }
     return true
   }
+  // Every strict-subset violation inside a flow collection is sticky: the collection is
+  // still scanned for the executable text it may contain, but it is never trusted.
+  const markFlowScan = (lineNumber: number, scanned: FlowScan): void => {
+    if (scanned.property) mark(lineNumber, 'anchor, alias or tag in flow collection')
+    if (scanned.spacedKey) mark(lineNumber, 'whitespace before a mapping colon')
+    if (scanned.escapedKey) mark(lineNumber, 'quoted mapping key with a backslash escape')
+    if (scanned.explicitKey) mark(lineNumber, 'explicit mapping key')
+  }
+
   // The mapping keys enclosing the current line, by the column of the key itself. Used to
   // tell a step's `run:` from a `run` field under `with:`/`env:` or a job output.
-  const keys: Array<{ indent: number; key: string }> = []
-  // The indent of the current `steps:` sequence item. A `run` without one is a mapping
-  // field that merely happens to be named `run`, not a step.
-  let stepItemIndent: number | null = null
+  const keys: WorkflowKeyFrame[] = []
+  // The current `steps:` sequence item. A `run` without one is a mapping field that merely
+  // happens to be named `run`, not a step. `keyIndent` stays unresolved after a standalone
+  // `-`: YAML lets the mapping that follows be indented anywhere past the dash, so the first
+  // actual mapping key decides it.
+  let stepItem: { dashIndent: number; keyIndent: number | null; line: number } | null = null
+  // True after an unreadable flow forced the pending step mapping to be re-established. The
+  // step did have a mapping; it is just no longer trustworthy, so it must not be reported as
+  // a bare dash.
+  let recoveringStep = false
   // A block scalar's body is data for every key except an accepted `run:`.
-  let block: { indent: number; collectsCommands: boolean; begin: number } | null = null
+  let block: {
+    indent: number
+    collectsCommands: boolean
+    begin: number
+    headerLine: number
+  } | null = null
+  // After an unreadable flow, the frames it opened cannot be trusted to describe what
+  // later lines are nested under. Drop back to the enclosing steps sequence and let the
+  // next mapping key re-establish the step mapping, so executable lines that follow are
+  // still inspected instead of being swallowed by the malformed continuation.
+  const recoverStep = (): void => {
+    let stepsAt = -1
+    for (let at = keys.length - 1; at >= 0; at--) {
+      if ((keys[at] as WorkflowKeyFrame).role === 'steps') {
+        stepsAt = at
+        break
+      }
+    }
+    if (stepsAt < 0) return
+    keys.length = stepsAt + 1
+    if (stepItem !== null) {
+      // Keep the step mapping's own column: a continuation of the malformed flow is not
+      // allowed to overwrite it. A step whose mapping column was never resolved stays
+      // unresolved, and `recoveringStep` lets the next real step key re-establish it.
+      recoveringStep = true
+    }
+  }
+
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index] as string
+    const lineNumber = index + 1
     if (block !== null) {
       const candidateIndent = line.length - line.trimStart().length
       if (line.trim() === '' || candidateIndent > block.indent) {
-        if (block.collectsCommands && !push(index + 1, line.includes('<<') ? null : line)) {
-          // One unreadable line makes the whole scalar a guess: keep none of it.
-          block.collectsCommands = false
-          out.length = block.begin
+        if (block.collectsCommands) {
+          // A heredoc or a trailing continuation makes the whole scalar ambiguous: a later
+          // line may be data for an earlier one, so none of it is kept as a command.
+          if (line.includes('<<') || /\\\s*$/.test(line)) {
+            mark(
+              block.headerLine,
+              line.includes('<<') ? 'heredoc in a run scalar' : 'shell continuation in a run scalar',
+            )
+            block.collectsCommands = false
+            commands.length = block.begin
+          } else if (!push(lineNumber, line, block.headerLine)) {
+            block.collectsCommands = false
+            commands.length = block.begin
+          }
         }
         continue
       }
       block = null
     }
+
     if (line.trim() === '' || line.trimStart().startsWith('#')) continue
-    const match = /^(\s*(?:-\s+)?)([A-Za-z_][\w-]*):(?:\s+(.*))?$/.exec(line)
-    if (match === null) continue
-    // The column of the key, past any sequence marker: `- run:` is a key at the `run`.
-    const keyIndent = (match[1] as string).length
-    const sequenceItem = /^\s*-\s+/.test(line)
-    while (keys.length > 0 && (keys[keys.length - 1] as { indent: number }).indent >= keyIndent) keys.pop()
-    const key = match[2] as string
-    const value = match[3] ?? ''
-    const ancestors = keys.map((entry) => entry.key)
-    const stepsIndex = ancestors.indexOf('steps')
-    // A step run is structurally jobs.<job>.steps[].run: the steps key is a direct child
-    // of one job, and the run belongs to a sequence item beneath it. `outputs: { run: }`
-    // has no steps ancestor; `steps: { run: }` has no sequence item; `with: { run: }`
-    // fails the ancestor check.
-    if (stepsIndex === 2 && ancestors[0] === 'jobs') {
-      if (sequenceItem) stepItemIndent = keyIndent
-    } else {
-      stepItemIndent = null
-    }
-    keys.push({ indent: keyIndent, key })
-    const isRun =
-      key === 'run' &&
-      stepsIndex === 2 &&
-      ancestors[0] === 'jobs' &&
-      stepItemIndent !== null &&
-      keyIndent >= stepItemIndent &&
-      !ancestors.some((name) => name === 'with' || name === 'env')
-    if (/^[|>][+-]?\d*\s*(?:#.*)?$/.test(value)) {
-      // Folded scalars join physical lines, so a later line can be an echo argument.
-      const readable = !value.startsWith('>')
-      if (isRun && !readable) unsupported?.()
-      block = { indent: keyIndent, collectsCommands: isRun && readable, begin: out.length }
+    const leading = /^[ \t]*/.exec(line)?.[0] ?? ''
+    if (leading.includes('\t')) {
+      // A tab is not YAML indentation; the structure after it cannot be known.
+      mark(lineNumber, 'tab indentation')
       continue
     }
-    if (!isRun) continue
-    // A flow collection is a mapping/sequence value, not a command scalar.
-    if (value.startsWith('{') || value.startsWith('[')) continue
-    push(index + 1, inlineRun(value))
+    const content = line.slice(leading.length)
+    const indent: number = leading.length
+    const sequenceItem = /^-(?:[ \t]|$)/.test(content)
+
+    // Pop stale indentation frames before classifying the line. A mapping key at the
+    // same column as an ancestor is that ancestor's sibling, and a sequence item is a
+    // sibling of the previous item. Doing this first keeps a metadata frame (`env`)
+    // from suppressing the structural line that follows it.
+    while (keys.length > 0) {
+      const top = keys[keys.length - 1] as WorkflowKeyFrame
+      // A block sequence may sit at its parent key's own column, so a sequence item
+      // only pops frames that are strictly deeper.
+      if (sequenceItem ? top.indent > indent : top.indent >= indent) keys.pop()
+      else break
+    }
+
+    let rest = content
+    let restIndent: number = indent
+    if (sequenceItem) {
+      const after = content.slice(1)
+      const spaces = /^[ \t]*/.exec(after)?.[0] ?? ''
+      rest = after.slice(spaces.length)
+      restIndent = indent + 1 + spaces.length
+      // `- # comment` is a dash with nothing but a comment after it: the mapping follows
+      // on the next line, exactly as for a standalone dash.
+      if (rest.startsWith('#')) rest = ''
+      const parent = keys[keys.length - 1]
+      if (parent?.scalar && indent > parent.indent) {
+        mark(lineNumber, 'nested structure under a scalar value')
+      }
+    }
+
+    if (rest === '') {
+      const inJobs = keys.some((entry) => entry.role === 'jobs' || entry.role === 'job')
+      const inSteps = keys.some((entry) => entry.role === 'steps')
+      if (inSteps) {
+        if (stepItem === null || indent === stepItem.dashIndent) {
+          // A previous standalone dash with no mapping was an empty step, not a structure
+          // this parser can read.
+          if (stepItem !== null && stepItem.keyIndent === null && !recoveringStep) {
+            mark(stepItem.line, 'standalone step dash without a mapping')
+          }
+          stepItem = { dashIndent: indent, keyIndent: null, line: lineNumber }
+          recoveringStep = false
+        } else if (indent < stepItem.dashIndent || (stepItem.keyIndent !== null && indent < stepItem.keyIndent)) {
+          mark(lineNumber, 'malformed step sequence indentation')
+        } else if (stepItem.keyIndent === null && !recoveringStep) {
+          // Content immediately after a standalone dash must be the step mapping. A nested
+          // sequence here cannot be told apart from a step that was written differently.
+          mark(lineNumber, 'nested sequence after a standalone step dash')
+        }
+        // A deeper dash is a nested metadata sequence (for example a `with:` list), not a step.
+      } else {
+        // A standalone dash still pending when the steps sequence is left never received a
+        // mapping: diagnose it here, before the frame that would remember it is reset.
+        if (stepItem !== null && stepItem.keyIndent === null && !recoveringStep) {
+          mark(stepItem.line, 'standalone step dash without a mapping')
+        }
+        stepItem = null
+        recoveringStep = false
+        if (inJobs && keys.length === 1) mark(lineNumber, 'sequence item where a mapping is expected')
+      }
+      continue
+    }
+
+    const standalone = splitWorkflowProperties(rest)
+    const standaloneFlow = standalone.rest.startsWith('{') || standalone.rest.startsWith('[')
+    const strayCloser = standalone.rest.startsWith('}') || standalone.rest.startsWith(']')
+    const propertyOnlyLine = standalone.properties.length > 0 && standalone.rest === ''
+    if (propertyOnlyLine || standaloneFlow || strayCloser) {
+      // A flow value or node property standing alone on its line belongs to whatever key
+      // is above it -- or to nothing at the root. A job key's next-line `{…}` can hold the
+      // whole `steps` sequence, so relevance comes from the structural parent, never from
+      // the spelling of the line.
+      const boundary = executableStandaloneBoundary(keys, sequenceItem)
+      if (standalone.properties.length > 0) {
+        // Any node property is outside the strict subset, including one decorating
+        // action input or environment metadata.
+        mark(
+          lineNumber,
+          boundary ? 'anchor, alias or merge in executable structure' : 'anchor, alias or tag in metadata',
+        )
+      }
+      if (strayCloser) {
+        mark(lineNumber, 'unbalanced flow collection')
+        recoverStep()
+      } else if (standaloneFlow) {
+        const inSteps = keys.some((entry) => entry.role === 'steps')
+        if (boundary) {
+          if (inSteps && (sequenceItem || (stepItem !== null && indent > stepItem.dashIndent))) {
+            mark(lineNumber, 'flow-style step mapping')
+          } else {
+            const owner = keys[keys.length - 1]?.key ?? 'value'
+            mark(lineNumber, `flow-style ${boundedWorkflowKey(owner)} value`)
+          }
+        }
+        const scanned = scanFlowLine(standalone.rest)
+        markFlowScan(lineNumber, scanned)
+        if (scanned.invalid) {
+          mark(lineNumber, 'unbalanced flow collection')
+          recoverStep()
+        } else if (scanned.stack.length > 0 || scanned.quote !== null) {
+          mark(lineNumber, 'multiline or unterminated flow collection')
+          recoverStep()
+        }
+      }
+      continue
+    }
+
+    // An explicit `? key` mapping entry is outside the subset wherever it appears.
+    if (/^\?(?:[ \t]|$)/.test(standalone.rest)) mark(lineNumber, 'explicit mapping key')
+    const parsed = parseWorkflowKey(standalone.rest)
+    if (parsed === null) {
+      if (standalone.properties.length > 0) {
+        mark(
+          lineNumber,
+          keys.some((entry) => entry.role === 'data')
+            ? 'anchor, alias or tag in metadata'
+            : 'anchor, alias or merge in executable structure',
+        )
+      }
+      const inJobs = keys.some((entry) => entry.role === 'jobs' || entry.role === 'job')
+      const data = keys.some((entry) => entry.role === 'data')
+      if (inJobs && !data) {
+        mark(lineNumber, sequenceItem ? 'step is not a mapping' : 'unrecognized structural line')
+      } else if (!inJobs && keys.length === 0) {
+        // At the root mapping every line must be a plain mapping key. A `? jobs`
+        // indicator, a bare `:` or loose text means the document shape is unknown, and
+        // silently ignoring it could discard an entire workflow.
+        mark(lineNumber, 'unrecognized root line')
+      }
+      continue
+    }
+
+    // Both are outside the strict subset: YAML allows them, this parser does not read
+    // them. They are diagnosed here and the line is still inspected below, so the value
+    // (and any executable it hides) is not lost.
+    if (parsed.spaced) mark(lineNumber, 'whitespace before a mapping colon')
+    if (parsed.escaped) mark(lineNumber, 'quoted mapping key with a backslash escape')
+    if (standalone.properties.length > 0) mark(lineNumber, 'anchor, alias or tag before a mapping key')
+
+    const keyIndent: number = sequenceItem ? restIndent : indent
+    while (keys.length > 0 && (keys[keys.length - 1] as WorkflowKeyFrame).indent >= keyIndent) keys.pop()
+    const parent = keys[keys.length - 1]
+    const parentRole = parent?.role
+    const keyRole = workflowFrameRole(parent, parsed.key)
+    const inJobs = keys.some((entry) => entry.role === 'jobs' || entry.role === 'job')
+    const stepsFrame = keys.find((entry) => entry.role === 'steps')
+    const inSteps = stepsFrame !== undefined
+    // The line being read is metadata too (`env: {…}` or `defaults.run:`) even before
+    // its own frame is pushed.
+    const inData = keyRole === 'data' || keys.some((entry) => entry.role === 'data')
+
+    if (inSteps) {
+      if (sequenceItem) {
+        if (stepItem === null || indent === stepItem.dashIndent) {
+          if (stepItem !== null && stepItem.keyIndent === null && !recoveringStep) {
+            mark(stepItem.line, 'standalone step dash without a mapping')
+          }
+          stepItem = { dashIndent: indent, keyIndent: restIndent, line: lineNumber }
+          recoveringStep = false
+        } else if (indent < stepItem.dashIndent || (stepItem.keyIndent !== null && indent < stepItem.keyIndent)) {
+          mark(lineNumber, 'malformed step sequence indentation')
+        } else if (stepItem.keyIndent === null && !recoveringStep) {
+          mark(lineNumber, 'nested sequence after a standalone step dash')
+        }
+        // A deeper dash is a nested metadata sequence, not a step.
+      } else if (stepItem !== null) {
+        if (stepItem.keyIndent === null) {
+          // The first mapping key after a standalone dash establishes the step mapping,
+          // whatever column it chose (as long as it is past the dash).
+          if (keyIndent > stepItem.dashIndent) {
+            stepItem.keyIndent = keyIndent
+            recoveringStep = false
+          } else mark(lineNumber, 'mapping key outside the step sequence item')
+        } else if (keyIndent > stepItem.dashIndent && keyIndent < stepItem.keyIndent) {
+          mark(lineNumber, 'malformed step mapping indentation')
+        }
+      }
+    } else {
+      // Leaving the steps sequence: a pending standalone dash never received its mapping.
+      if (stepItem !== null && stepItem.keyIndent === null && !recoveringStep) {
+        mark(stepItem.line, 'standalone step dash without a mapping')
+      }
+      stepItem = null
+    }
+
+    // A direct child of the step mapping itself, not a field nested under another key.
+    // While recovering from an unreadable flow the step's own column is kept, but a
+    // recognized step key indented past it is still the step's key: the continuation
+    // that broke the flow must not hide the `run:` that follows it.
+    const directStepKey =
+      inSteps &&
+      stepItem !== null &&
+      parentRole === 'steps' &&
+      (keyIndent === stepItem.keyIndent ||
+        (recoveringStep &&
+          keyIndent > (stepItem.keyIndent ?? stepItem.dashIndent) &&
+          WORKFLOW_STEP_KEYS.has(parsed.key)))
+
+    const value = parsed.value
+    const bareValue = stripYamlComment(value).trim()
+    const valueProperties = splitWorkflowProperties(value)
+    const propertyOnly = valueProperties.properties.length > 0 && stripYamlComment(valueProperties.rest).trim() === ''
+
+    if (directStepKey && !WORKFLOW_STEP_KEYS.has(parsed.key)) {
+      // No recognized execution semantics: `mystery: execute` or a `run` nested under it
+      // must never be read as a command this workflow runs.
+      mark(lineNumber, `unsupported step key "${boundedWorkflowKey(parsed.key)}"`)
+    }
+
+    if (parsed.quoted) {
+      const name = parsed.key.trim()
+      const structural =
+        name === 'jobs' ||
+        name === 'steps' ||
+        name === 'run' ||
+        name === 'uses' ||
+        name === 'with' ||
+        name === 'env' ||
+        name === 'shell' ||
+        name === 'working-directory'
+      const directJobChild = parentRole === 'jobs'
+      const stepKey = directStepKey
+      // A quoted ("run") key under with/env is action input or data, not an executable step.
+      if ((structural && !inData) || directJobChild || (stepKey && !inData)) {
+        mark(lineNumber, `quoted mapping key "${boundedWorkflowKey(name)}"`)
+      }
+    }
+
+    if (parent?.scalar && keyIndent > parent.indent) {
+      mark(lineNumber, 'nested structure under a scalar value')
+    }
+    if (
+      stepsFrame !== undefined &&
+      !sequenceItem &&
+      keyIndent > stepsFrame.indent &&
+      (stepItem === null || stepItem.keyIndent === null || keyIndent < stepItem.keyIndent)
+    ) {
+      mark(lineNumber, 'mapping directly under steps')
+    }
+
+    const isRun = !parsed.quoted && parsed.key === 'run' && directStepKey && !inData
+    if (isRun) hasRunSteps = true
+
+    const header = /^([|>])[0-9+-]*\s*(?:#.*)?$/.exec(bareValue)
+    if (header !== null) {
+      const literal = header[1] === '|'
+      if (isRun && !literal) mark(lineNumber, 'folded run scalar')
+      let hasBody = false
+      if (isRun && literal) {
+        for (let next = index + 1; next < lines.length; next++) {
+          const candidate = lines[next] as string
+          if (candidate.trim() === '') continue
+          hasBody = candidate.length - candidate.trimStart().length > keyIndent
+          break
+        }
+        if (!hasBody) mark(lineNumber, 'empty run scalar')
+      }
+      block = {
+        indent: keyIndent,
+        collectsCommands: isRun && literal && hasBody,
+        begin: commands.length,
+        headerLine: lineNumber,
+      }
+      keys.push({ indent: keyIndent, key: parsed.key, scalar: false, role: keyRole })
+      continue
+    }
+
+    if (valueProperties.rest.startsWith('{') || valueProperties.rest.startsWith('[')) {
+      // A flow value directly under a job is execution-relevant even when its key is not
+      // `steps`: `other: {steps: [{run: make}]}` still describes what the job runs.
+      // Node properties in front of the collection (`&anchor`, `!tag`) do not make it
+      // readable: they are reported too, at the same structural boundary.
+      const relevant =
+        !inData &&
+        (parsed.key === '<<' ||
+          (parsed.key === 'jobs' && parent === undefined) ||
+          (parsed.key === 'steps' && parentRole === 'job') ||
+          parentRole === 'jobs' ||
+          isRun ||
+          (parentRole === 'job' && parsed.key === 'uses') ||
+          (inSteps && (parsed.key === 'uses' || parsed.key === 'shell' || parsed.key === 'working-directory')))
+      if (valueProperties.properties.length > 0) {
+        mark(lineNumber, inData ? 'anchor, alias or tag in metadata' : 'anchor, alias or merge in executable structure')
+      }
+      if (relevant) {
+        mark(lineNumber, `flow-style ${boundedWorkflowKey(parsed.key)} value`)
+      }
+      // The scanner reads comments itself: a `# [` in a trailing comment is text, and
+      // treating it as an opening bracket would skip every executable line after it.
+      const scanned = scanFlowLine(valueProperties.rest)
+      markFlowScan(lineNumber, scanned)
+      const unreadable = scanned.invalid || scanned.stack.length > 0 || scanned.quote !== null
+      if (scanned.invalid) {
+        mark(lineNumber, 'unbalanced flow collection')
+      } else if (scanned.stack.length > 0 || scanned.quote !== null) {
+        mark(lineNumber, 'multiline or unterminated flow collection')
+      }
+      if (unreadable) {
+        // The key's subtree cannot be trusted, and carrying it forward would hide the
+        // executable lines that follow. Resume from the enclosing steps sequence.
+        recoverStep()
+      } else {
+        keys.push({ indent: keyIndent, key: parsed.key, scalar: true, role: keyRole })
+      }
+      continue
+    }
+
+    if (valueProperties.properties.length > 0) {
+      // A node property is outside the strict subset wherever it decorates a value,
+      // including action input and environment metadata.
+      mark(lineNumber, inData ? 'anchor, alias or tag in metadata' : 'anchor, alias or merge in executable structure')
+    }
+    if (parsed.key === '<<' && !inData) {
+      // A merge key at the job-value boundary can stand for the whole steps sequence:
+      // `other: *steps` executes whatever that anchor names.
+      mark(lineNumber, 'anchor, alias or merge in executable structure')
+    }
+
+    // A steps key whose value is a plain scalar is not a step sequence this parser can read.
+    // Under with/env it is action input or data, not the workflow's own steps.
+    if (parentRole === 'job' && parsed.key === 'steps' && bareValue !== '' && !inData) {
+      mark(lineNumber, 'steps value is not a step sequence')
+    }
+    // `run` under a job but outside its steps is executable-looking yet not a step:
+    // refuse to guess rather than silently reading it as metadata.
+    if (inJobs && !inSteps && !inData && (parsed.key === 'run' || parsed.key === 'shell')) {
+      mark(lineNumber, `execution key "${boundedWorkflowKey(parsed.key)}" outside a step`)
+    }
+
+    if (isRun) {
+      if (bareValue === '' || /^(?:null|~)$/i.test(bareValue)) {
+        mark(lineNumber, 'run step with no command')
+      } else if (/^\$\{\{/.test(bareValue)) {
+        mark(lineNumber, 'dynamic executable expression')
+      } else if (valueProperties.properties.length > 0) {
+        // Already marked above: an anchored, aliased or tagged executable is exactly
+        // what this parser refuses to guess at.
+      } else if (bareValue.includes('<<')) {
+        mark(lineNumber, 'heredoc in an inline run value')
+      } else if (/\\$/.test(bareValue)) {
+        mark(lineNumber, 'shell continuation in an inline run value')
+      } else {
+        const decoded = inlineRun(value)
+        if (decoded === null) mark(lineNumber, 'run value cannot be decoded')
+        else if (decoded.trim() === '') mark(lineNumber, 'run step with no command')
+        else push(lineNumber, decoded)
+      }
+      keys.push({ indent: keyIndent, key: parsed.key, scalar: true, role: keyRole })
+      continue
+    }
+
+    const aliasOnly = propertyOnly && valueProperties.properties.every((property) => property.startsWith('*'))
+    keys.push({
+      indent: keyIndent,
+      key: parsed.key,
+      // A property alone is not a value: an anchor or tag decorates the node that follows
+      // (so children are legal), while an alias is itself the complete node.
+      scalar: propertyOnly ? aliasOnly : bareValue !== '',
+      role: keyRole,
+    })
   }
-  return out
+
+  if (stepItem !== null && stepItem.keyIndent === null && !recoveringStep) {
+    // A standalone dash that never received a mapping is not a step this parser can read.
+    mark(stepItem.line, 'standalone step dash without a mapping')
+  }
+
+  return { commands, hasRunSteps, unsupported }
+}
+
+/** Backwards-compatible view of {@link workflowInspection} for callers that only want lines. */
+export function workflowRunCommandLines(text: string, file = '', unsupported?: () => void): WorkflowRunLine[] {
+  const inspection = workflowInspection(text, file)
+  if (unsupported !== undefined) {
+    for (let index = 0; index < inspection.unsupported.length; index++) unsupported()
+  }
+  return inspection.commands
 }
 
 /** The executable workflow text, without file/line provenance. */
@@ -1572,28 +2518,52 @@ const CI_PARITY: Rule = {
     // expanded independently and to a bounded depth, because a script may chain
     // (`check` -> `verify` -> `test:unit`). Each line keeps its file and line, so a
     // matched token can be cited at the workflow line that actually runs it.
-    let unsupported = false
-    const executable = [...ctx.ciWorkflows.entries()].flatMap(([file, text]) =>
-      workflowRunCommandLines(text, file, () => {
-        unsupported = true
-      }).map((entry) => ({
+    //
+    // The inspection, not a raw regex over the file text, decides whether there were run
+    // steps: a nested data field named `run` is not an executable step.
+    const inspections = [...ctx.ciWorkflows.entries()].map(([file, text]) =>
+      text === null
+        ? {
+            file,
+            commands: [] as WorkflowRunLine[],
+            hasRunSteps: false,
+            unsupported: [{ file, line: 1, reason: 'workflow could not be read' }],
+          }
+        : { file, ...workflowInspection(text, file) },
+    )
+    const executable = inspections.flatMap((inspection) =>
+      inspection.commands.map((entry) => ({
         ...entry,
         // Case is preserved: an npm script name is case-sensitive, and so is the
         // distinction between `npm run TEST` and `npm run test`.
         segments: expandExecutableScripts(entry.commands, ctx.npmScripts),
       })),
     )
-    if (executable.length === 0) {
+    const unsupported = inspections
+      .flatMap((inspection) => inspection.unsupported)
+      // A node property inside action input or env metadata is reported by the
+      // inspection (the strict subset admits none), but it cannot change which workflow
+      // commands execute: it is not uncertainty about the executable reading.
+      .filter((note) => note.reason !== 'anchor, alias or tag in metadata')
+    if (unsupported.length > 0) {
+      // Uncertainty outranks both a confident pass and a confident warning: a workflow
+      // that may run something this parser cannot read must not be reported as covered,
+      // nor as a specific missing command. Only bounded diagnostics, never file contents.
+      const shown = unsupported
+        .slice(0, 3)
+        .map((note) => boundedDiagnostic(`${note.file}:${note.line} ${note.reason}`))
+        .join('; ')
+      const more = unsupported.length > 3 ? ` (+${unsupported.length - 3} more)` : ''
+      return na(`CI contains structure that cannot be inspected conservatively: ${shown}${more}`)
+    }
+    if (executable.length === 0 && !inspections.some((inspection) => inspection.hasRunSteps)) {
       // A workflow built only from `uses:` steps cannot be inspected: this rule cannot see
       // inside another action, so it says it does not know. A workflow with `run:` steps
       // whose text is all display-only is different: CI exists and runs no comparable
       // command, so the documented commands are reported unsatisfied below.
-      const hasRunSteps = [...ctx.ciWorkflows.values()].some((text) => /^\s*(?:-\s+)?run:/m.test(text))
-      if (!hasRunSteps) {
-        return na(
-          'CI workflow files declare no executable run commands; steps that only use another action cannot be inspected',
-        )
-      }
+      return na(
+        'CI workflow files declare no executable run commands; steps that only use another action cannot be inspected',
+      )
     }
 
     const satisfied: string[] = []
@@ -1668,7 +2638,6 @@ const CI_PARITY: Rule = {
     if (unsatisfied.length === 0) {
       return pass(`CI runs every documented command: ${satisfied.join(', ')}`, citations)
     }
-    if (unsupported) return na('CI contains a run step whose shell or YAML quoting cannot be inspected reliably')
 
     // Divergence on a subset is a real finding: an agent is told `lint` verifies the
     // change, CI never runs it, and the breakage reaches main.

@@ -473,6 +473,7 @@ describe('buildTaskBrief', () => {
           cwd: null,
           planDigest: null,
           claim: null,
+          repository: null,
           clean: null,
         },
       ],
@@ -480,7 +481,39 @@ describe('buildTaskBrief', () => {
     const brief = buildTaskBrief(snapshot, { text: 'Update README.md' })
 
     assert.deepEqual(brief.verification, snapshot.verification)
-    assert.match(brief.unknowns.join('\n'), /not a claim that the current worktree passes/)
+    const unknowns = brief.unknowns.join('\n')
+    assert.match(unknowns, /not a claim that the current worktree passes/)
+    assert.match(unknowns, /different commit than the one sampled for this snapshot/)
+    assert.doesNotMatch(unknowns, /dashboard started|sampled at startup/)
+  })
+
+  test('an unknown current revision is not described as a stale record', () => {
+    const snapshot = makeSnapshot({ checked: true })
+    snapshot.verification = {
+      status: 'recorded',
+      verdict: 'legacy',
+      reason: 'Recorded by an explicit, bounded verification run.',
+      currentRevision: null,
+      incompleteCount: 0,
+      evidence: [
+        {
+          command: 'npm test',
+          revision: 'abcdef1234',
+          exitCode: 0,
+          timestamp: '2026-11-20T10:00:00.000Z',
+          matchesCurrent: null,
+          format: 1,
+          verdict: 'legacy',
+          cwd: null,
+          planDigest: null,
+          claim: null,
+          repository: null,
+          clean: null,
+        },
+      ],
+    }
+    const brief = buildTaskBrief(snapshot, { text: 'Update README.md' })
+    assert.doesNotMatch(brief.unknowns.join('\n'), /different commit/)
   })
 
   test('an unprobed environment is reported once, in the blockers section', () => {

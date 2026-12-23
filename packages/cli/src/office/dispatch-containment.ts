@@ -10,9 +10,10 @@
  * which bridges to the unix socket of the host-side proxy; that proxy is the one place
  * that allowlists the model host. Only the socket crosses the boundary.
  *
- * Nothing here spawns an agent or is wired into a command yet: the supervised launch is
- * a later slice, and this module only answers "may this platform contain a launch?" and
- * builds the argv it would use.
+ * This module answers "may this platform contain a launch?", builds the argv it uses and
+ * names every known refusal with a stable code. The supervised launch itself lives in
+ * [`dispatch-launch.ts`](./dispatch-launch.ts) and is assembled by
+ * [`dispatch-runtime.ts`](./dispatch-runtime.ts).
  */
 
 import { isAbsolute } from 'node:path'
@@ -25,9 +26,83 @@ export const DISPATCH_PROXY_SOCKET_FILE = 'proxy.sock'
 
 export type DispatchSandbox = 'bubblewrap' | 'sandbox-exec'
 
+/**
+ * Every known containment refusal, as a stable value an operator or a test can match.
+ *
+ * The human-readable `reason` beside it is bounded explanation, not the contract: the code
+ * is what distinguishes "no bubblewrap" from "no user namespaces" from "no proxy".
+ */
+export type DispatchContainmentCode =
+  | 'platform-windows-unsupported'
+  | 'platform-unsupported'
+  | 'bubblewrap-unavailable'
+  | 'user-namespaces-unavailable'
+  | 'model-proxy-unavailable'
+  | 'sandbox-exec-unavailable'
+
 export type DispatchContainment =
-  | { ok: true; platform: NodeJS.Platform; sandbox: DispatchSandbox; network: 'private-proxy'; reason: null }
-  | { ok: false; platform: NodeJS.Platform | string; sandbox: null; network: null; reason: string }
+  | {
+      ok: true
+      platform: NodeJS.Platform
+      sandbox: DispatchSandbox
+      network: 'private-proxy'
+      reason: null
+      code: null
+    }
+  | {
+      ok: false
+      platform: NodeJS.Platform | string
+      sandbox: null
+      network: null
+      reason: string
+      code: DispatchContainmentCode
+    }
+
+/**
+ * The effective answer a launch can rely on: containment plus whether this platform's
+ * launch path is actually implemented.
+ *
+ * A successful `sandbox-exec` probe is not a launch. macOS has capability detection but no
+ * deny-default profile wired to a command, so it stays unavailable with its own code
+ * instead of inheriting the probe's success.
+ */
+export interface DispatchLaunchAvailability {
+  available: boolean
+  code: string
+  reason: string | null
+}
+
+/**
+ * The effective answer a launch can rely on: containment, an implemented launch path and
+ * a verified permission-event contract.
+ *
+ * The default is fail-closed. A caller may say the contract is verified only when it has
+ * evidence; the production wiring never does while the pinned contract is unverified.
+ */
+export function dispatchLaunchAvailability(
+  containment: DispatchContainment,
+  platform: NodeJS.Platform = process.platform,
+  options: { permissionContractVerified?: boolean } = {},
+): DispatchLaunchAvailability {
+  if (!containment.ok) return { available: false, code: containment.code, reason: containment.reason }
+  if (platform !== 'linux') {
+    return {
+      available: false,
+      code: 'sandbox-profile-not-implemented',
+      reason: `Containment was detected on ${platform}, but the ${containment.sandbox} launch profile is not implemented yet.`,
+    }
+  }
+  if (options.permissionContractVerified !== true) {
+    // Containment may be fully available; the supervised permission-wait behavior is not.
+    return {
+      available: false,
+      code: 'permission-event-contract-unverified',
+      reason:
+        'OS containment is available, but the pinned OpenCode 2.3.0 permission-event contract is unverified, so a supervised launch stays gated.',
+    }
+  }
+  return { available: true, code: 'available', reason: null }
+}
 
 /** What the capability check observed. Injected so the decision is testable everywhere. */
 export interface DispatchContainmentProbes {
@@ -42,8 +117,12 @@ export interface DispatchContainmentProbes {
   modelProxy: boolean
 }
 
-function refuse(platform: NodeJS.Platform | string, reason: string): DispatchContainment {
-  return { ok: false, platform, sandbox: null, network: null, reason }
+function refuse(
+  platform: NodeJS.Platform | string,
+  code: DispatchContainmentCode,
+  reason: string,
+): DispatchContainment {
+  return { ok: false, platform, sandbox: null, network: null, reason, code }
 }
 
 /**
@@ -58,23 +137,54 @@ export function dispatchContainment(probes: DispatchContainmentProbes): Dispatch
   if (probes.platform === 'win32') {
     return refuse(
       'win32',
+      'platform-windows-unsupported',
       'Office dispatch cannot launch on Windows: no OS containment has been demonstrated (ADR-0033).',
     )
   }
   if (probes.platform === 'linux') {
-    if (!probes.bubblewrap) return refuse('linux', 'bubblewrap is not installed or cannot run.')
-    if (!probes.userNamespaces) {
-      return refuse('linux', 'unprivileged user namespaces are unavailable, so bubblewrap cannot isolate the launch.')
+    if (!probes.bubblewrap) {
+      return refuse('linux', 'bubblewrap-unavailable', 'bubblewrap is not installed or cannot run.')
     }
-    if (!probes.modelProxy) return refuse('linux', 'the model-host proxy is not available.')
-    return { ok: true, platform: 'linux', sandbox: 'bubblewrap', network: 'private-proxy', reason: null }
+    if (!probes.userNamespaces) {
+      return refuse(
+        'linux',
+        'user-namespaces-unavailable',
+        'unprivileged user namespaces are unavailable, so bubblewrap cannot isolate the launch.',
+      )
+    }
+    if (!probes.modelProxy) {
+      return refuse('linux', 'model-proxy-unavailable', 'the model-host proxy is not available.')
+    }
+    return {
+      ok: true,
+      platform: 'linux',
+      sandbox: 'bubblewrap',
+      network: 'private-proxy',
+      reason: null,
+      code: null,
+    }
   }
   if (probes.platform === 'darwin') {
-    if (!probes.sandboxExec) return refuse('darwin', 'sandbox-exec cannot apply the deny-default profile.')
-    if (!probes.modelProxy) return refuse('darwin', 'the model-host proxy is not available.')
-    return { ok: true, platform: 'darwin', sandbox: 'sandbox-exec', network: 'private-proxy', reason: null }
+    if (!probes.sandboxExec) {
+      return refuse('darwin', 'sandbox-exec-unavailable', 'sandbox-exec cannot apply the deny-default profile.')
+    }
+    if (!probes.modelProxy) {
+      return refuse('darwin', 'model-proxy-unavailable', 'the model-host proxy is not available.')
+    }
+    return {
+      ok: true,
+      platform: 'darwin',
+      sandbox: 'sandbox-exec',
+      network: 'private-proxy',
+      reason: null,
+      code: null,
+    }
   }
-  return refuse(probes.platform, 'Office dispatch has no demonstrated containment on this platform.')
+  return refuse(
+    probes.platform,
+    'platform-unsupported',
+    'Office dispatch has no demonstrated containment on this platform.',
+  )
 }
 
 /** Run one probe command. Injected, so no test has to depend on the host's tools. */
@@ -83,7 +193,7 @@ export type DispatchProbeRun = (file: string, args: readonly string[]) => Promis
 export interface ProbeDispatchContainmentOptions {
   platform?: NodeJS.Platform
   run?: DispatchProbeRun
-  /** The spawn slice supplies a started, reachable proxy check; none exists yet. */
+  /** The caller's already-started, reachable proxy check. */
   modelProxy?: boolean
 }
 

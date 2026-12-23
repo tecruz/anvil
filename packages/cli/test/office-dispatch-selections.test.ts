@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import type { OfficeSnapshot, OfficeSnapshotSlot } from '@anvil/dashboard'
-import { buildDispatchSelections, verifyDispatchSelection } from '../src/office/dispatch-selections.ts'
+import { buildDispatchSelections, verifyDispatchInstance } from '../src/office/dispatch-selections.ts'
 
 const roots: string[] = []
 after(() => {
@@ -112,6 +112,36 @@ describe('dispatch selections', () => {
     )
   })
 
+  test('the opaque id changes with the pinned repository identity or ticket repository', {
+    skip: !hostHasInodes && 'no inode on this host',
+  }, () => {
+    const idFor = (crew: unknown[], identity?: OfficeSnapshotSlot['identity']): string | undefined => {
+      const snap = snapshot(crew)
+      if (identity !== undefined) {
+        const slot = snap.slots[0]
+        assert.ok(slot !== undefined)
+        slot.identity = identity
+      }
+      return [...buildDispatchSelections(snap).selections.keys()][0]
+    }
+    const base = idFor([crewRow()])
+    assert.ok(base !== undefined)
+    assert.notEqual(
+      idFor([crewRow({ ticketRef: { provider: 'github', id: '42', key: 'gh-42', repository: 'other/repo' } })], {
+        owner: 'other',
+        repo: 'repo',
+        source: 'configured',
+      }),
+      base,
+      'the pinned repository identity is part of the id',
+    )
+    assert.notEqual(
+      idFor([crewRow({ ticketRef: { provider: 'github', id: '42', key: 'gh-42', repository: null } })]),
+      base,
+      'a bare reference is a different target from a qualified one',
+    )
+  })
+
   test('every reason a claim is not offered is reported, not dropped', () => {
     const set = buildDispatchSelections(
       snapshot([
@@ -168,12 +198,12 @@ describe('dispatch selections', () => {
   }, () => {
     const selection = [...buildDispatchSelections(snapshot([crewRow()])).selections.values()][0]
     assert.ok(selection !== undefined)
-    assert.deepEqual(verifyDispatchSelection(selection), { ok: true })
+    assert.deepEqual(verifyDispatchInstance(selection), { ok: true })
 
     // Same path, same branch, different instance.
     rmdirSync(worktree)
     mkdirSync(worktree)
-    const verified = verifyDispatchSelection(selection)
+    const verified = verifyDispatchInstance(selection)
     assert.equal(verified.ok, false)
     if (!verified.ok) assert.match(verified.reason, /instance changed/)
   })

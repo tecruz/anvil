@@ -262,7 +262,7 @@ ${OFFICE_QUESTIONS.map((question) => `            <option value="${question.id}"
   </section>
   <section id="office-dispatch" class="office-dispatch" aria-labelledby="office-dispatch-heading" hidden>
     <h2 id="office-dispatch-heading">Dispatch a claim</h2>
-    <p class="office-dispatch-note">Creates one pending order for an existing claim. The order must then be approved by typing its id in the terminal that started this Office, which may launch the fixed OpenCode agent in that claim's worktree where OS containment is available (Linux today). This panel exists only when the Office was started with --dispatch.</p>
+    <p id="office-dispatch-note" class="office-dispatch-note">Creates one pending order for an existing claim. The order must then be approved by typing its id in the terminal that started this Office, which may launch the fixed OpenCode agent in that claim's worktree where OS containment is available (Linux today). This panel exists only when the Office was started with --dispatch.</p>
     <p class="office-dispatch-field">
       <label for="office-dispatch-selection">Claim to dispatch</label>
       <select id="office-dispatch-selection"></select>

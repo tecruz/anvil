@@ -8,7 +8,10 @@ import { describe, test } from 'node:test'
 
 import {
   isUnsafeArgument,
+  markProcessTermination,
   probeCommandVersion,
+  processTerminationEstablished,
+  processTerminationFacts,
   quoteForCmd,
   resolveCommand,
   runProcess,
@@ -360,8 +363,65 @@ describe('runProcess cancellation', () => {
     assert.ok(err instanceof Error, 'abort rejects with an Error')
     assert.equal(err.name, 'AbortError')
     assert.equal((err as Error & { code?: string }).code, 'ABORT_ERR')
+    assert.equal(processTerminationEstablished(err), true, 'a settled abort proves nothing is still running')
     return true
   }
+
+  /**
+   * A cancellation whose process-tree termination could not be established: the reason is
+   * still available as the cause, but the outcome is not reported as resolved.
+   */
+  function assertTeardownUncertain(err: unknown, causeMatches?: (cause: Error) => void): true {
+    assert.ok(err instanceof Error, 'uncertain teardown rejects with an Error')
+    assert.equal((err as Error & { code?: string }).code, 'TEARDOWN_UNCERTAIN')
+    assert.equal(err.name, 'TeardownUncertainError')
+    assert.equal(processTerminationEstablished(err), false, 'an uncertain teardown carries no termination proof')
+    const cause = (err as Error & { cause?: unknown }).cause
+    assert.ok(cause instanceof Error, 'the termination reason is preserved as the cause')
+    assert.equal(processTerminationEstablished(cause), false, 'the reason is not proof for the tree')
+    causeMatches?.(cause)
+    return true
+  }
+
+  test('termination proof is a structured fact, never a message or a copied field', () => {
+    // This is exactly the shape a caller used to classify as a resolved abort from text.
+    const lookalike = Object.assign(new Error('transport operation was aborted by remote peer'), {
+      name: 'AbortError',
+      code: 'ABORT_ERR',
+    })
+    assert.equal(processTerminationEstablished(lookalike), false, 'a message and a name prove nothing')
+
+    const marked = markProcessTermination(lookalike, { teardown: 'established' })
+    assert.equal(processTerminationEstablished(marked), true)
+    assert.deepEqual(processTerminationFacts(marked), { teardown: 'established' })
+
+    // Spreading the facts into a plain object must not reproduce the proof: the key is a
+    // module-private symbol, not a field name.
+    const copied = Object.assign(new Error('looks the same'), { ...processTerminationFacts(marked) })
+    assert.equal(processTerminationEstablished(copied), false, 'copied facts are not termination proof')
+  })
+
+  test('a spawn failure is structured as pre-spawn termination', async () => {
+    try {
+      cancellationHooks.spawn = () => {
+        throw Object.assign(new Error('spawn nope EACCES'), { code: 'EACCES' })
+      }
+      await assert.rejects(
+        () => runProcess(process.execPath, ['-e', '0'], { signal: new AbortController().signal }),
+        (err: unknown) => {
+          // runProcess wraps the spawn failure in an AnvilError; the structured fact stays
+          // on the underlying cause.
+          const cause = (err as Error & { cause?: unknown }).cause
+          assert.ok(cause instanceof Error)
+          assert.equal(processTerminationEstablished(cause), true)
+          assert.equal(processTerminationFacts(cause)?.spawnFailed, true)
+          return true
+        },
+      )
+    } finally {
+      delete cancellationHooks.spawn
+    }
+  })
 
   test('a pre-aborted call writes nothing and never launches', async () => {
     // The marker is written as the fixture's first action, so its absence proves Node never
@@ -461,6 +521,76 @@ describe('runProcess cancellation', () => {
     assert.equal(result.stdout, 'ok')
     assert.equal(pids.length, 1)
     assert.ok(typeof pids[0] === 'number' && pids[0] > 0)
+  })
+
+  test('onOutput observes chunks and a throwing observer cannot fail the run', async () => {
+    const seen: Array<{ stream: string; chunk: string }> = []
+    const result = await runProcess(
+      process.execPath,
+      ['-e', 'process.stdout.write("one"); process.stderr.write("two"); process.stdout.write("three")'],
+      {
+        onOutput: (stream, chunk) => {
+          seen.push({ stream, chunk })
+          // The first observation is deliberately hostile: it must be isolated.
+          if (seen.length === 1) throw new Error('observer bug')
+        },
+      },
+    )
+    assert.equal(result.exitCode, 0)
+    assert.equal(result.stdout, 'onethree')
+    assert.equal(result.stderr, 'two')
+    assert.equal(
+      seen
+        .filter((entry) => entry.stream === 'stdout')
+        .map((entry) => entry.chunk)
+        .join(''),
+      'onethree',
+    )
+    assert.equal(
+      seen
+        .filter((entry) => entry.stream === 'stderr')
+        .map((entry) => entry.chunk)
+        .join(''),
+      'two',
+    )
+  })
+
+  test('onOutput runs during cancellation and stops with the teardown', async () => {
+    const controller = new AbortController()
+    let observed = ''
+    // Independent lifetime bound: if a regression stops the observer or the teardown from
+    // working, this fixture exits on its own instead of running for the whole suite.
+    const script = 'setTimeout(() => process.exit(97), 20000); process.stdout.write("x"); setInterval(() => {}, 1000)'
+    await assert.rejects(
+      runProcess(process.execPath, ['-e', script], {
+        signal: controller.signal,
+        onOutput: (stream, chunk) => {
+          if (stream !== 'stdout') return
+          observed += chunk
+          controller.abort()
+        },
+      }),
+      (error: unknown) => (error as { name?: string }).name === 'AbortError',
+    )
+    assert.match(observed, /x/)
+  })
+
+  test('onOutput is bounded by maxBuffer like the retained output', async () => {
+    let observed = 0
+    let delivered = ''
+    await assert.rejects(
+      runProcess(process.execPath, ['-e', 'process.stdout.write("a".repeat(100000))'], {
+        maxBuffer: 1024,
+        onOutput: (_stream, chunk) => {
+          observed += Buffer.byteLength(chunk, 'utf8')
+          delivered += chunk
+        },
+      }),
+      /maxBuffer/,
+    )
+    // The observer sees at most the cap, never the whole overflowing chunk it arrived in.
+    assert.equal(observed, 1024, 'the observer delivers exactly the bounded maximum, no more')
+    assert.equal(Buffer.byteLength(delivered, 'utf8'), 1024)
   })
 
   test('abort kills descendants after the group leader has exited', async () => {
@@ -704,7 +834,13 @@ describe('runProcess cancellation', () => {
         'the ChildProcess exit event after the leader exited',
       )
       controller.abort()
-      await assert.rejects(() => within(run, 10_000, 'the abort with a reused leader pid'), assertAbort)
+      await assert.rejects(
+        () => within(run, 10_000, 'the abort with a reused leader pid'),
+        (error: unknown) =>
+          assertTeardownUncertain(error, (cause) => {
+            assert.equal(cause.name, 'AbortError')
+          }),
+      )
       assert.deepEqual(groupCalls, [], 'a reused leader pid must not be signalled as a process group')
     } finally {
       delete cancellationHooks.spawn
@@ -714,6 +850,64 @@ describe('runProcess cancellation', () => {
       stopDescendant()
       parentLoop.close()
       childLoop.close()
+    }
+  })
+
+  test('a confirmed abort settles only after the child and its group are gone', async () => {
+    // POSIX process groups are the mechanism; Windows uses a job object or taskkill.
+    if (process.platform === 'win32') return
+    const loop = await loopback()
+    const holder = holderFixture()
+    let pid: number | undefined
+    const controller = new AbortController()
+    try {
+      const run = runProcess(process.execPath, [holder, String(loop.port)], {
+        signal: controller.signal,
+        onSpawn: (spawned) => {
+          pid = spawned
+        },
+      })
+      await within(loop.ready, 15_000, 'the direct child to connect')
+      controller.abort()
+      await assert.rejects(() => within(run, 10_000, 'the confirmed abort'), assertAbort)
+      const captured = pid
+      assert.ok(typeof captured === 'number' && captured > 0, 'the spawned pid is known')
+      // At the settlement boundary itself -- not eventually afterwards -- the direct
+      // child and its process group are already gone. This is what makes the abort
+      // "confirmed" rather than "a signal was delivered".
+      assert.throws(() => process.kill(captured, 0), { code: 'ESRCH' }, 'the direct child is gone at rejection')
+      assert.throws(() => process.kill(-captured, 0), { code: 'ESRCH' }, 'the process group is gone at rejection')
+    } finally {
+      controller.abort()
+      loop.close()
+    }
+  })
+
+  test('a process group that does not disappear within the bound is uncertain, not confirmed', async () => {
+    if (process.platform === 'win32') return
+    const loop = await loopback()
+    const holder = holderFixture()
+    const controller = new AbortController()
+    try {
+      // The group probe keeps saying the group exists: the bounded wait must expire and
+      // the cancellation must be reported as uncertain, never as a resolved abort.
+      cancellationHooks.pidGroupIsLive = () => true
+      cancellationHooks.teardownDeadlineMs = 100
+      const run = runProcess(process.execPath, [holder, String(loop.port)], { signal: controller.signal })
+      await within(loop.ready, 15_000, 'the direct child to connect')
+      controller.abort()
+      await assert.rejects(
+        () => within(run, 10_000, 'the bounded group wait'),
+        (error: unknown) =>
+          assertTeardownUncertain(error, (cause) => {
+            assert.equal(cause.name, 'AbortError')
+          }),
+      )
+    } finally {
+      delete cancellationHooks.pidGroupIsLive
+      delete cancellationHooks.teardownDeadlineMs
+      controller.abort()
+      loop.close()
     }
   })
 
@@ -770,9 +964,10 @@ describe('runProcess cancellation', () => {
     }
   })
 
-  test('a failed process-tree kill still stops the direct child', async () => {
+  test('a failed process-tree kill still stops the direct child, and reports uncertain teardown', async () => {
     // The fallback branch differs per OS, but the invariant does not: whatever the helper
-    // does, the direct child stops and the abort rejects as cancelled.
+    // does, the direct child stops -- and because the tree could not be proven stopped, the
+    // cancellation is not reported as a resolved outcome.
     if (process.platform !== 'win32') {
       // POSIX: the process-group signal fails, so the direct child handle is the only stop.
       const loop = await loopback()
@@ -781,13 +976,19 @@ describe('runProcess cancellation', () => {
       try {
         cancellationHooks.killProcessGroup = () => {
           groupCalls += 1
-          throw new Error('no such process group')
+          throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' })
         }
         const controller = new AbortController()
         const run = runProcess(process.execPath, [holder, String(loop.port)], { signal: controller.signal })
         await within(loop.ready, 15_000, 'the direct child to connect')
         controller.abort()
-        await assert.rejects(() => within(run, 10_000, 'the failed-group abort'), assertAbort)
+        await assert.rejects(
+          () => within(run, 10_000, 'the failed-group abort'),
+          (error: unknown) =>
+            assertTeardownUncertain(error, (cause) => {
+              assert.equal(cause.name, 'AbortError')
+            }),
+        )
         assert.equal(groupCalls, 1, 'the group signal was attempted before falling back')
         await within(loop.closed, 10_000, 'the direct child to stop after the failed group signal')
       } finally {
@@ -816,7 +1017,13 @@ describe('runProcess cancellation', () => {
         const run = runProcess(process.execPath, [holder, String(loop.port)], { signal: controller.signal })
         await within(loop.ready, 15_000, 'the direct child to connect')
         controller.abort()
-        await assert.rejects(() => within(run, 10_000, 'the launch-failure abort'), assertAbort)
+        await assert.rejects(
+          () => within(run, 10_000, 'the launch-failure abort'),
+          (error: unknown) =>
+            assertTeardownUncertain(error, (cause) => {
+              assert.equal(cause.name, 'AbortError')
+            }),
+        )
         assert.equal(calls, 1, 'the system helper was attempted once')
         await within(loop.closed, 10_000, 'the direct child to stop after a launch failure')
 
@@ -844,7 +1051,13 @@ describe('runProcess cancellation', () => {
           }, 10)
           try {
             controller2.abort()
-            await assert.rejects(() => within(run2, 10_000, 'the over-deadline abort'), assertAbort)
+            await assert.rejects(
+              () => within(run2, 10_000, 'the over-deadline abort'),
+              (error: unknown) =>
+                assertTeardownUncertain(error, (cause) => {
+                  assert.equal(cause.name, 'AbortError')
+                }),
+            )
             assert.ok(ticks > 0, 'the abort must not block the event loop while the helper runs')
           } finally {
             clearInterval(ticker)
@@ -897,6 +1110,9 @@ describe('runProcess cancellation', () => {
         assert.ok(err instanceof Error)
         assert.notEqual(err.name, 'AbortError', 'a timeout is not a cancellation')
         assert.match(err.message, /timed out/)
+        const cause = (err as Error & { cause?: unknown }).cause
+        assert.ok(cause instanceof Error, 'the timeout reason is preserved as the cause')
+        assert.equal(processTerminationEstablished(cause), true, 'a settled timeout proves the tree stopped')
         return true
       },
     )
@@ -923,6 +1139,7 @@ describe('runProcess cancellation', () => {
           assert.notEqual(err.name, 'AbortError', 'a buffer overflow is not a cancellation')
           assert.match(err.message, /maxBuffer/)
           assert.ok(err.cause !== undefined && typeof err.cause === 'object' && err.cause !== null)
+          assert.equal(processTerminationEstablished(err.cause), true, 'a settled output cap proves the tree stopped')
           const captured = (err.cause as { stdout?: string }).stdout
           assert.ok(typeof captured === 'string' && captured.length > 0, 'the overflowing write must be captured')
           assert.match(captured, /^x+$/)

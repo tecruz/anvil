@@ -137,6 +137,19 @@ Two consequences worth knowing:
   deferred ([ADR-0028](adr/0028-portfolio-presidency.md),
   [ADR-0032](adr/0032-office-optin-main-view.md)). Theme selection is startup-only and
   presentation-only ([ADR-0029](adr/0029-presentation-only-png-themes.md)).
+  Dispatch coordination is shared across processes: the repository's bakery directory locks
+  (`locks/global.lock` plus one lock per claim identity) serialize the approval handoff,
+  launch, release and restart recovery, and a durable `.block` file outlives the process for
+  an order whose child may still run. The page never sees the private target identity -- the
+  worktree instance (`dev:ino`), the ticket repository or the command -- only an opaque
+  selection id, which the CLI re-resolves and revalidates under those locks. Only the
+  terminal can authorize a launch, and the typed approval is committed under the same locks
+  that continue into block creation, so a second process cannot mistake a live approval for a
+  crash leftover. An order whose outcome cannot be established stays `DISPATCHED-UNCERTAIN`
+  (or `UNKNOWN`) with its block intact until an operator resolution record exists; a
+  pre-spawn order is refused instead of staying approved, and every refusal names its
+  specific reason ([ADR-0030](adr/0030-office-handoff-to-opencode.md),
+  [ADR-0033](adr/0033-enabling-office-dispatch.md)).
 
 ## The surfaces
 
@@ -144,13 +157,13 @@ The CLI is the product; every other surface is a transport or a view over it, wi
 deliberately smaller subset. This table is the whole map, so no surface's limits have to be
 discovered one document at a time.
 
-| Surface   | Entry point                | Exposes                                                                                                                           | Deliberate limits                                                                                                                                                                                                                                                            |
-| --------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| CLI       | `anvil <command>`          | the full command surface (`anvil --help`)                                                                                         | the only surface that can do everything                                                                                                                                                                                                                                      |
-| MCP       | `anvil mcp` over stdio     | `anvil_doctor`, `anvil_plan`, `anvil_crew_status`, each running the CLI with `--json`                                             | no write tools; no `brief`, `ready`, `profile`, `status` or ticket tools; the client supplies `cwd`; `plan` can fetch and write the discovery cache, so "read-only" describes the commands, not every side effect; results carry `structuredContent` plus the text of `data` |
-| Plugin    | `opencode-anvil`           | `anvil_doctor`, `anvil_plan`, `anvil_ticket`, `anvil_status`                                                                      | returns the CLI envelope as text, so the agent re-parses it; `anvil_ticket` reads `.anvil/ticket.md` directly; `anvil_status` is `anvil status`, not `anvil crew status`                                                                                                     |
-| Dashboard | `anvil dashboard`          | `doctor`, `ready`, `plan`, `profile`, `brief`, `crew status`, the staging view, and gated Claim/Verify/Ship actions               | loopback only, token-gated; a browser page can start work, so the token is a credential; `plan` and `brief` run `--offline`, unlike the CLI                                                                                                                                  |
-| Office    | `anvil dashboard --office` | `doctor`, `plan --offline`, `crew status` for three pinned slots; with `--dispatch`, the order POSTs and terminal-approved launch | read-only by default; no brief, staging view or Work actions; hand-off to OpenCode is copy-only. `--dispatch` is session-only, and the launch needs OS containment (Linux today; macOS and Windows refuse)                                                                   |
+| Surface   | Entry point                | Exposes                                                                                                                           | Deliberate limits                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CLI       | `anvil <command>`          | the full command surface (`anvil --help`)                                                                                         | the only surface that can do everything                                                                                                                                                                                                                                                                                                                                                                                                       |
+| MCP       | `anvil mcp` over stdio     | `anvil_doctor`, `anvil_plan`, `anvil_crew_status`, each running the CLI with `--json`                                             | no write tools; no `brief`, `ready`, `profile`, `status` or ticket tools; the client supplies `cwd`; `plan` can fetch and write the discovery cache, so "read-only" describes the commands, not every side effect; results carry `structuredContent` plus the text of `data`                                                                                                                                                                  |
+| Plugin    | `opencode-anvil`           | `anvil_doctor`, `anvil_plan`, `anvil_ticket`, `anvil_status`                                                                      | returns the CLI envelope as text, so the agent re-parses it; `anvil_ticket` reads `.anvil/ticket.md` directly; `anvil_status` is `anvil status`, not `anvil crew status`                                                                                                                                                                                                                                                                      |
+| Dashboard | `anvil dashboard`          | `doctor`, `ready`, `plan`, `profile`, `brief`, `crew status`, the staging view, and gated Claim/Verify/Ship actions               | loopback only, token-gated; a browser page can start work, so the token is a credential; `plan` and `brief` run `--offline`, unlike the CLI                                                                                                                                                                                                                                                                                                   |
+| Office    | `anvil dashboard --office` | `doctor`, `plan --offline`, `crew status` for three pinned slots; with `--dispatch`, the order POSTs and terminal-approved launch | read-only by default; no brief, staging view or Work actions; hand-off to OpenCode is copy-only. `--dispatch` is session-only, and the launch needs OS containment, an implemented platform profile and a verified permission-event contract (Linux with bubblewrap is the only containment today; macOS and Windows refuse with a specific reason, and the pinned OpenCode 2.3.0 contract is unverified, so production spawning stays gated) |
 
 The surfaces share the CLI's JSON contracts rather than reimplementing them, which is what
 keeps a tool result and a terminal result from disagreeing. Where a surface has fewer
@@ -402,6 +415,12 @@ generator is the documentation of the format.
 The build is deliberately boring: esbuild, one entry point, node built-ins left
 external, everything else inlined. `ANVIL_MINIFY=1` and `ANVIL_SOURCEMAP=1` are
 available when you want them.
+
+The registry artifact is packed only the way the release workflow packs it:
+`packages/cli/package.json` lists `dist/cli.js`, so the root `LICENSE` and `README.md`
+are staged beside the manifest before `npm pack --workspace @anvil-workflows/cli`.
+The exact-candidate procedure, the required four-file contents and the evidence a
+release review needs are in [RELEASE-EVIDENCE.md](RELEASE-EVIDENCE.md).
 
 ## The rules that hold everywhere
 

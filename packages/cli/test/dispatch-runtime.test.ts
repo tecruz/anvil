@@ -145,6 +145,7 @@ const contained: DispatchContainment = {
   sandbox: 'bubblewrap',
   network: 'private-proxy',
   reason: null,
+  code: null,
 }
 const refused: DispatchContainment = {
   ok: false,
@@ -152,6 +153,7 @@ const refused: DispatchContainment = {
   sandbox: null,
   network: null,
   reason: 'no containment',
+  code: 'platform-windows-unsupported',
 }
 
 interface FakeProxy extends DispatchProxy {
@@ -700,23 +702,196 @@ describe('the dispatch runtime', () => {
     }
   })
 
-  test('refused containment leaves the Office usable and refuses the order', async () => {
+  test('refused containment leaves the Office usable and refuses the order specifically', async () => {
+    const cases: Array<{ name: string; platform: NodeJS.Platform; containment: DispatchContainment; code: string }> = [
+      { name: 'Windows', platform: 'win32', containment: refused, code: 'platform-windows-unsupported' },
+      {
+        name: 'missing bubblewrap',
+        platform: 'linux',
+        containment: {
+          ok: false,
+          platform: 'linux',
+          sandbox: null,
+          network: null,
+          reason: 'bubblewrap is not installed or cannot run.',
+          code: 'bubblewrap-unavailable',
+        },
+        code: 'bubblewrap-unavailable',
+      },
+      {
+        name: 'missing user namespaces',
+        platform: 'linux',
+        containment: {
+          ok: false,
+          platform: 'linux',
+          sandbox: null,
+          network: null,
+          reason: 'unprivileged user namespaces are unavailable.',
+          code: 'user-namespaces-unavailable',
+        },
+        code: 'user-namespaces-unavailable',
+      },
+      {
+        name: 'missing model proxy',
+        platform: 'linux',
+        containment: {
+          ok: false,
+          platform: 'linux',
+          sandbox: null,
+          network: null,
+          reason: 'the model-host proxy is not available.',
+          code: 'model-proxy-unavailable',
+        },
+        code: 'model-proxy-unavailable',
+      },
+    ]
+    for (const item of cases) {
+      const selection = freshSelection()
+      const { orderId, instructionDigest } = approved(selection)
+      const runtime = await createDispatchRuntime(
+        runtimeOptions({
+          platform: item.platform,
+          containment: item.containment,
+          ...(item.platform === 'win32'
+            ? { startProxy: async () => assert.fail('no proxy on a platform without a sandbox') }
+            : {}),
+          run: async () => assert.fail('nothing may spawn without containment'),
+        }),
+      )
+      try {
+        const result = await runtime.launch({ orderId, selection, instructionDigest, signal })
+        assert.equal(result.outcome, 'REFUSED', item.name)
+        assert.equal(result.detail, item.code, item.name)
+        assert.equal(stateOf(orderId), 'REFUSED', item.name)
+        assert.equal(receiptOf(orderId), 'absent', item.name)
+        assert.equal(existsSync(join(worktree, '.anvil', 'dispatch', `${orderId}-prompt.md`)), false, item.name)
+      } finally {
+        await runtime.close()
+      }
+    }
+  })
+
+  test('effective availability keeps every refusal specific, and a macOS probe is not a launch', async () => {
+    const cases: Array<{
+      platform: NodeJS.Platform
+      containment: DispatchContainment
+      code: string
+    }> = [
+      { platform: 'win32', containment: refused, code: 'platform-windows-unsupported' },
+      {
+        platform: 'linux',
+        containment: {
+          ok: false,
+          platform: 'linux',
+          sandbox: null,
+          network: null,
+          reason: 'no bwrap',
+          code: 'bubblewrap-unavailable',
+        },
+        code: 'bubblewrap-unavailable',
+      },
+      {
+        platform: 'linux',
+        containment: {
+          ok: false,
+          platform: 'linux',
+          sandbox: null,
+          network: null,
+          reason: 'no namespaces',
+          code: 'user-namespaces-unavailable',
+        },
+        code: 'user-namespaces-unavailable',
+      },
+      {
+        platform: 'linux',
+        containment: {
+          ok: false,
+          platform: 'linux',
+          sandbox: null,
+          network: null,
+          reason: 'no proxy',
+          code: 'model-proxy-unavailable',
+        },
+        code: 'model-proxy-unavailable',
+      },
+      {
+        platform: 'darwin',
+        containment: {
+          ok: false,
+          platform: 'darwin',
+          sandbox: null,
+          network: null,
+          reason: 'no sandbox-exec',
+          code: 'sandbox-exec-unavailable',
+        },
+        code: 'sandbox-exec-unavailable',
+      },
+      {
+        // The probe succeeded; the profile still does not exist.
+        platform: 'darwin',
+        containment: {
+          ok: true,
+          platform: 'darwin',
+          sandbox: 'sandbox-exec',
+          network: 'private-proxy',
+          reason: null,
+          code: null,
+        },
+        code: 'sandbox-profile-not-implemented',
+      },
+    ]
+    for (const item of cases) {
+      const runtime = await createDispatchRuntime(
+        runtimeOptions({
+          platform: item.platform,
+          containment: item.containment,
+          ...(item.platform === 'win32' ? { startProxy: async () => assert.fail('no proxy on Windows') } : {}),
+        }),
+      )
+      try {
+        assert.equal(runtime.availability.available, false, item.code)
+        assert.equal(runtime.availability.code, item.code)
+        assert.ok(runtime.availability.reason !== null && runtime.availability.reason !== '')
+      } finally {
+        await runtime.close()
+      }
+    }
+    const available = await createDispatchRuntime(runtimeOptions())
+    try {
+      assert.deepEqual(available.availability, { available: true, code: 'available', reason: null })
+    } finally {
+      await available.close()
+    }
+  })
+
+  test('the unverified permission contract gates the production run before agent resolution', async () => {
     const selection = freshSelection()
     const { orderId, instructionDigest } = approved(selection)
-    const runtime = await createDispatchRuntime(
-      runtimeOptions({
-        containment: refused,
-        startProxy: async () => assert.fail('no proxy on a platform without a sandbox'),
-        run: async () => assert.fail('nothing may spawn without containment'),
-      }),
-    )
+    let resolved = 0
+    const { run: _controlledRun, ...productionOptions } = runtimeOptions()
+    void _controlledRun
+    const runtime = await createDispatchRuntime({
+      ...productionOptions,
+      // The production run, not an injected one, plus a fully eligible host.
+      resolveAgent: async () => {
+        resolved += 1
+        return { binary: '/usr/local/bin/opencode', version: '2.3.0' }
+      },
+    })
     try {
+      assert.equal(runtime.containment.ok, true)
+      assert.deepEqual(runtime.availability, {
+        available: false,
+        code: 'permission-event-contract-unverified',
+        reason:
+          'OS containment is available, but the pinned OpenCode 2.3.0 permission-event contract is unverified, so a supervised launch stays gated.',
+      })
       const result = await runtime.launch({ orderId, selection, instructionDigest, signal })
       assert.equal(result.outcome, 'REFUSED')
-      assert.equal(result.detail, 'containment-unavailable')
+      assert.equal(result.detail, 'permission-event-contract-unverified')
+      assert.equal(resolved, 0, 'the agent binary is never resolved while the contract is unverified')
       assert.equal(stateOf(orderId), 'REFUSED')
       assert.equal(receiptOf(orderId), 'absent')
-      assert.equal(existsSync(join(worktree, '.anvil', 'dispatch', `${orderId}-prompt.md`)), false)
     } finally {
       await runtime.close()
     }
@@ -735,6 +910,35 @@ describe('the dispatch runtime', () => {
       const result = await runtime.launch({ orderId, selection, instructionDigest, signal })
       assert.equal(result.outcome, 'REFUSED')
       assert.equal(result.detail, 'claim-branch-changed')
+      assert.equal(receiptOf(orderId), 'absent')
+      assert.equal(existsSync(join(worktree, '.anvil', 'dispatch', `${orderId}-prompt.md`)), false)
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  test('a target identity changed during revalidation refuses with no child, artifact or receipt', async () => {
+    const selection = freshSelection()
+    const { orderId, instructionDigest } = approved(selection)
+    let starts = 0
+    const runtime = await createDispatchRuntime(
+      runtimeOptions({
+        verifyTarget: async () => ({
+          ok: false,
+          code: 'repository-identity-changed',
+          reason: 'the origin changed',
+        }),
+        run: async () => {
+          starts += 1
+          return { exitCode: 0 }
+        },
+      }),
+    )
+    try {
+      const result = await runtime.launch({ orderId, selection, instructionDigest, signal })
+      assert.equal(result.outcome, 'REFUSED')
+      assert.equal(result.detail, 'repository-identity-changed')
+      assert.equal(starts, 0, 'no competing agent may start')
       assert.equal(receiptOf(orderId), 'absent')
       assert.equal(existsSync(join(worktree, '.anvil', 'dispatch', `${orderId}-prompt.md`)), false)
     } finally {
@@ -776,7 +980,15 @@ describe('the dispatch runtime', () => {
     const runtime = await createDispatchRuntime(
       runtimeOptions({
         platform: 'darwin',
-        containment: { ok: true, platform: 'darwin', sandbox: 'sandbox-exec', network: 'private-proxy', reason: null },
+        containment: {
+          ok: true,
+          platform: 'darwin',
+          sandbox: 'sandbox-exec',
+          network: 'private-proxy',
+          reason: null,
+          code: null,
+        },
+        run: async () => assert.fail('a macOS probe must not spawn without a profile'),
       }),
     )
     try {
@@ -784,6 +996,7 @@ describe('the dispatch runtime', () => {
       assert.equal(result.outcome, 'REFUSED')
       assert.equal(result.detail, 'sandbox-profile-not-implemented')
       assert.equal(receiptOf(orderId), 'absent')
+      assert.equal(existsSync(join(worktree, '.anvil', 'dispatch', `${orderId}-prompt.md`)), false)
     } finally {
       await runtime.close()
     }

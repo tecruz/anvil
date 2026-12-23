@@ -752,6 +752,7 @@ describe('the snapshot reader', () => {
       format: 1,
       planDigest: null,
       claim: null,
+      repository: null,
       clean: null,
       verdict: 'legacy',
       ...over,
@@ -858,7 +859,7 @@ describe('the snapshot reader', () => {
     ...overrides,
   })
 
-  async function verification(records: unknown[], revision: string | null = COMMIT) {
+  async function verification(records: unknown[], revision: string | null = COMMIT, repository?: string) {
     const { invoke } = fakeInvoke()
     return loadSnapshot({
       cwd: '/repo',
@@ -866,6 +867,7 @@ describe('the snapshot reader', () => {
       readStaged: () => staged,
       readVerification: () => records,
       currentRevision: revision,
+      ...(repository === undefined ? {} : { verificationRepository: repository }),
     }).then((snapshot) => snapshot.verification)
   }
 
@@ -936,6 +938,70 @@ describe('the snapshot reader', () => {
     assert.equal(result.verdict, 'legacy')
     assert.equal(result.evidence[0]?.format, 1)
     assert.match(result.reason, /Only legacy verification rows exist/)
+  })
+
+  test('a failure marker is readable history and can never produce a current verdict', async () => {
+    const result = await verification([
+      {
+        schemaVersion: 2,
+        kind: 'invalidation',
+        claim: 'local-1',
+        repository: '0123456789abcdef',
+        completedAt: '2026-11-26T10:00:05.000Z',
+        reason: 'no verify command detected',
+      },
+    ])
+    assert.equal(result.status, 'recorded')
+    assert.notEqual(result.verdict, 'current')
+    assert.equal(result.verdict, 'stale')
+    assert.equal(result.evidence.length, 1)
+    assert.equal(result.evidence[0]?.verdict, 'stale')
+    assert.equal(result.evidence[0]?.revision, null)
+    assert.match(result.evidence[0]?.command ?? '', /no verify command detected/)
+  })
+
+  test('a newer invalidation is not obscured by an older current row for the same claim', async () => {
+    const olderPass = current({ completedAt: '2026-11-26T10:00:01.000Z' })
+    const newerMarker = {
+      schemaVersion: 2,
+      kind: 'invalidation',
+      claim: 'local-1',
+      repository: '0123456789abcdef',
+      completedAt: '2026-11-26T10:00:09.000Z',
+      reason: 'no verify command detected',
+    }
+    for (const records of [
+      [olderPass, newerMarker],
+      [newerMarker, olderPass],
+    ]) {
+      const result = await verification(records)
+      assert.equal(result.verdict, 'stale', JSON.stringify(records))
+    }
+    // The converse: a newer pass for the same claim supersedes the older marker.
+    const newerPass = await verification([
+      { ...newerMarker, completedAt: '2026-11-26T10:00:01.000Z' },
+      current({ completedAt: '2026-11-26T10:00:09.000Z' }),
+    ])
+    assert.equal(newerPass.verdict, 'current')
+  })
+
+  test('a same-named claim from another repository cannot supersede the authoritative one', async () => {
+    const repositoryA = '0123456789abcdef'
+    const repositoryB = 'fedcba9876543210'
+    const olderPassA = current({ repository: repositoryA, completedAt: '2026-11-26T10:00:01.000Z' })
+    const newerFailureB = current({
+      repository: repositoryB,
+      claim: 'local-1',
+      outcome: 'failed',
+      commands: [{ command: 'npm test', exitCode: 1, exitObserved: true }],
+      completedAt: '2026-11-26T10:00:09.000Z',
+    })
+
+    const result = await verification([olderPassA, newerFailureB], COMMIT, repositoryA)
+    assert.equal(result.verdict, 'current', "repository B must not decide repository A's verdict")
+    assert.equal(result.evidence.length, 1)
+    assert.equal(result.evidence[0]?.repository, repositoryA)
+    assert.equal(result.evidence[0]?.verdict, 'current')
   })
 
   test('a malformed record is counted as incomplete, not displayed as a fact', async () => {
@@ -2539,6 +2605,87 @@ describe('the dashboard page', () => {
     const unprobed = target.text()
     assert.match(unprobed, /environment was not probed/)
     assert.doesNotMatch(unprobed, /anvil ready failed/)
+  })
+
+  test('a verification row is labelled against this snapshot, not dashboard startup', () => {
+    const target = new FakeElement('div')
+    const fakeDocument = {
+      createElement: (tag: string) => new FakeElement(tag),
+      querySelector: (id: string) => (id === '#task-brief' ? target : new FakeElement('button')),
+      querySelectorAll: () => [],
+    }
+    const context = createContext({ document: fakeDocument })
+    runInContext(JS.replace('load(false);', ''), context)
+    ;(context as Record<string, unknown>).__stale = {
+      title: 'Update README.md',
+      startHere: [],
+      howToCheck: [],
+      blockers: [],
+      gates: [],
+      readiness: { ok: true, checked: true, status: 'ok' },
+      unknowns: [],
+      verification: {
+        status: 'recorded',
+        reason: '',
+        evidence: [
+          {
+            command: 'npm test',
+            revision: 'abcdef1',
+            exitCode: 0,
+            timestamp: '2026-11-20T10:00:00.000Z',
+            matchesCurrent: false,
+          },
+        ],
+      },
+    }
+    runInContext('renderBrief(document.querySelector("#task-brief"), __stale)', context)
+    const stale = target.text()
+    assert.match(stale, /sampled for this snapshot/)
+    assert.doesNotMatch(stale, /dashboard startup|sampled at startup/)
+  })
+
+  test('a null comparison distinguishes an untrustworthy record from unavailable HEAD', () => {
+    const target = new FakeElement('div')
+    const fakeDocument = {
+      createElement: (tag: string) => new FakeElement(tag),
+      querySelector: (id: string) => (id === '#task-brief' ? target : new FakeElement('button')),
+      querySelectorAll: () => [],
+    }
+    const context = createContext({ document: fakeDocument })
+    runInContext(JS.replace('load(false);', ''), context)
+    ;(context as Record<string, unknown>).__unavailable = {
+      title: 'Update README.md',
+      startHere: [],
+      howToCheck: [],
+      blockers: [],
+      gates: [],
+      readiness: { ok: true, checked: true, status: 'ok' },
+      unknowns: [],
+      verification: {
+        status: 'recorded',
+        reason: '',
+        evidence: [
+          {
+            command: 'npm test',
+            revision: null,
+            exitCode: 0,
+            timestamp: '2026-11-20T10:00:00.000Z',
+            matchesCurrent: null,
+          },
+          {
+            command: 'npm run lint',
+            revision: 'abcdef1',
+            exitCode: 0,
+            timestamp: '2026-11-20T10:00:00.000Z',
+            matchesCurrent: null,
+          },
+        ],
+      },
+    }
+    runInContext('renderBrief(document.querySelector("#task-brief"), __unavailable)', context)
+    const text = target.text()
+    assert.match(text, /record has no trustworthy revision/)
+    assert.match(text, /current HEAD unavailable/)
   })
 
   test('a selected edge shows the edge evidence, not its destination node', () => {

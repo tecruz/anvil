@@ -562,9 +562,11 @@ function renderBrief(parent, brief) {
       const timestamp = item.timestamp || 'unknown time';
       const revisionNote =
         item.matchesCurrent === false
-          ? ' · recorded at a different commit than the one sampled at dashboard startup'
+          ? ' · recorded at a different commit than the one sampled for this snapshot'
           : item.matchesCurrent === null
-            ? ' · revision not compared (current revision unknown)'
+            ? item.revision
+              ? ' · revision not compared (current HEAD unavailable)'
+              : ' · revision not compared (the record has no trustworthy revision)'
             : '';
       row.appendChild(make('div', 'muted', 'exit ' + exitCode + ' · ' + revision + ' · ' + timestamp + revisionNote));
       card.appendChild(row);

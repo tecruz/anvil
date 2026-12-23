@@ -1173,9 +1173,7 @@ export function buildTaskBrief(snapshot: DashboardSnapshot, input: TaskBriefInpu
         : 'Verification rows were found in the CLI-owned evidence file. The dashboard cannot independently prove their origin, and they are not a claim that the current worktree passes.'
     unknowns.push(prefix)
     if (snapshot.verification.evidence.some((item) => item.matchesCurrent === false)) {
-      unknowns.push(
-        'At least one verification record names a different commit than the one sampled when this dashboard started.',
-      )
+      unknowns.push('At least one verification record names a different commit than the one sampled for this snapshot.')
     }
     if (snapshot.verification.incompleteCount > 0) {
       unknowns.push(

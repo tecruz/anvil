@@ -643,9 +643,16 @@ export function transitionOrder(options: TransitionOrderOptions): DispatchOrder 
 
 /** The order ids in the store, ignoring anything that is not an order directory name. */
 export function listOrderIds(store: DispatchStore): string[] {
-  return readdirSync(store.orders)
-    .filter((name) => ORDER_ID.test(name))
-    .sort()
+  let entries: string[]
+  try {
+    entries = readdirSync(store.orders)
+  } catch (error) {
+    // A store that was prepared for locks but never held an order has no orders directory.
+    // That is an empty inventory, not a damaged store.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+  return entries.filter((name) => ORDER_ID.test(name)).sort()
 }
 
 /**
@@ -654,7 +661,12 @@ export function listOrderIds(store: DispatchStore): string[] {
  * Only `PENDING` is touched. A `DISPATCHED-UNCERTAIN` order is never resolved
  * automatically, whatever its age, because a live child may still exist.
  */
-export function expirePendingOrders(options: { store: DispatchStore; now?: Date }): string[] {
+export function expirePendingOrders(options: {
+  store: DispatchStore
+  now?: Date
+  /** Test seam: the write, so a partial persistence failure can be exercised. */
+  transition?: typeof transitionOrder
+}): string[] {
   const now = options.now ?? new Date()
   const expired: string[] = []
   for (const orderId of listOrderIds(options.store)) {
@@ -662,13 +674,22 @@ export function expirePendingOrders(options: { store: DispatchStore; now?: Date 
     if (read.state !== 'present' || read.order.state !== 'PENDING') continue
     if (Date.parse(read.order.pendingExpiresAt) > now.getTime()) continue
     try {
-      transitionOrder({ store: options.store, orderId, to: 'EXPIRED', now, detail: 'pending-order-expired' })
+      ;(options.transition ?? transitionOrder)({
+        store: options.store,
+        orderId,
+        to: 'EXPIRED',
+        now,
+        detail: 'pending-order-expired',
+      })
     } catch (cause) {
-      // Two sessions may reconcile the same store. If the order is no longer pending, the
-      // other writer won and this one has nothing left to do; otherwise the failure is real.
+      // Two sessions may reconcile the same store. Only a positively observed competing
+      // state -- the order is present and no longer pending -- means the other writer won.
+      // An absent or unreadable reread proves nothing: the failed write may have appended
+      // its journal entry before the state replacement failed, so suppressing the error
+      // would report an expiry that did not happen.
       const again = readOrder(options.store, orderId)
-      if (again.state === 'present' && again.order.state === 'PENDING') throw cause
-      continue
+      if (again.state === 'present' && again.order.state !== 'PENDING') continue
+      throw cause
     }
     expired.push(orderId)
   }
@@ -754,6 +775,13 @@ export interface DispatchReconcileReport {
   preserved: DispatchReconcileEntry[]
   /** Blocks an operator explicitly discarded without a provable order. */
   discarded: DispatchReconcileEntry[]
+  /**
+   * Blockless `LAUNCH-APPROVED` orders refused during restart recovery. They are separate
+   * from `released` because no block existed to release.
+   */
+  recovered: DispatchReconcileEntry[]
+  /** Approved orders recovery could not settle, kept for explicit handling. */
+  preservedOrders: DispatchReconcileEntry[]
 }
 
 /**
@@ -763,7 +791,8 @@ export interface DispatchReconcileReport {
  * a block behind an order that is provably past it: a terminal outcome with no
  * resolution record, or `LAUNCH-APPROVED` -- the spawn transition happens *before* the
  * child starts, so an order that never left that state never spawned. Those blocks are
- * released, and a pre-spawn order is recorded `REFUSED` rather than left approved forever.
+ * released, and a clean pre-spawn order is recorded `REFUSED` rather than left approved.
+ * An approval contradicted by a child, receipt or ownership record is preserved instead.
  *
  * Anything less certain is preserved: an order in `DISPATCHED-UNCERTAIN` or `UNKNOWN` may
  * have a live child, an unreadable order or block cannot be judged, and a block whose
@@ -782,7 +811,13 @@ export function reconcileDispatchBlocks(options: {
   /** Required to discard a block or order whose contents cannot be read. */
   acceptUncertainty?: boolean
 }): DispatchReconcileReport {
-  const report: DispatchReconcileReport = { released: [], preserved: [], discarded: [] }
+  const report: DispatchReconcileReport = {
+    released: [],
+    preserved: [],
+    discarded: [],
+    recovered: [],
+    preservedOrders: [],
+  }
   let entries: string[]
   try {
     entries = readdirSync(options.store.locks)
@@ -860,6 +895,19 @@ export function reconcileDispatchBlocks(options: {
       continue
     }
 
+    // Ownership comes before every release path, including a recorded resolution or a
+    // terminal order: a block at B that names an order describing claim A is a
+    // contradictory record, and releasing B would discard protection for A (and vice
+    // versa) based on evidence that does not belong to it.
+    if (order.order.claimIdentity !== claimIdentity) {
+      report.preserved.push({
+        claimIdentity,
+        orderId,
+        reason: 'the durable block names another claim identity',
+        recoveryToken,
+      })
+      continue
+    }
     if (readDispatchResolution(options.store, orderId).state === 'present') {
       releaseDispatchBlock({ store: options.store, claimIdentity, orderId })
       report.released.push({ claimIdentity, orderId, reason: 'a resolution is recorded' })
@@ -871,42 +919,36 @@ export function reconcileDispatchBlocks(options: {
       continue
     }
     if (order.order.state === 'LAUNCH-APPROVED') {
-      // Provably pre-spawn: a launch moves the order to DISPATCHED-UNCERTAIN durably
-      // before it starts the child, and it holds this global lock across both writes.
-      // We hold the lock now, so the process that made the block is gone.
-      try {
-        const receipt = readDispatchReceipt(options.store, orderId)
-        if (receipt.state === 'unknown') {
-          report.preserved.push({ claimIdentity, orderId, reason: receipt.reason, recoveryToken })
-          continue
-        }
-        if (receipt.state === 'present' && receipt.outcome === null) {
-          finalizeDispatchReceipt({
-            store: options.store,
-            orderId,
-            outcome: 'REFUSED',
-            ...(options.now === undefined ? {} : { at: options.now.toISOString() }),
-            detail: 'reconciled-before-spawn',
-          })
-        }
-        transitionOrder({
-          store: options.store,
-          orderId,
-          to: 'REFUSED',
-          ...(options.now === undefined ? {} : { now: options.now }),
-          detail: 'reconciled-before-spawn',
-        })
-      } catch (error) {
+      // One guarded recovery for blocked and blockless approvals alike: block ownership,
+      // claim identity, child evidence, receipt target/instruction and receipt outcome are
+      // validated before anything is resolved or released. The block scan must not take a
+      // weaker path just because a durable block exists.
+      //
+      // The complete inventory is checked here, not only the block at this identity: a
+      // second block at another identity that names the same order is contradictory, and
+      // resolving the order through the matching block would release it on evidence that
+      // does not belong to it.
+      const ownership = ownershipConflict(readDispatchBlockInventory(options.store), orderId, claimIdentity)
+      if (ownership !== null) {
         report.preserved.push({
           claimIdentity,
           orderId,
-          reason: `the pre-spawn order could not be reconciled: ${error instanceof Error ? error.message : String(error)}`,
+          reason: ownership.reason,
           recoveryToken,
         })
         continue
       }
-      releaseDispatchBlock({ store: options.store, claimIdentity, orderId })
-      report.released.push({ claimIdentity, orderId, reason: 'the order was refused before a spawn' })
+      const refusal = refuseApprovedOrder({
+        store: options.store,
+        orderId,
+        detail: 'reconciled-before-spawn',
+        ...(options.now === undefined ? {} : { now: options.now }),
+      })
+      if (refusal.outcome === 'refused') {
+        report.released.push({ claimIdentity, orderId, reason: 'the order was refused before a spawn' })
+      } else if (refusal.outcome === 'preserved') {
+        report.preserved.push({ claimIdentity, orderId, reason: refusal.reason, recoveryToken })
+      }
       continue
     }
     if (requested) {
@@ -939,6 +981,380 @@ export function reconcileDispatchBlocks(options: {
   return report
 }
 
+/** One approved order's recovery outcome. */
+export interface ApprovedOrderRefusal {
+  orderId: string
+  claimIdentity: string
+  /** `refused` settled it, `preserved` needs an operator, `already-resolved` changed nothing. */
+  outcome: 'refused' | 'already-resolved' | 'preserved'
+  reason: string
+  receipt: 'not-applicable' | 'absent' | 'finalized' | 'already-finalized' | 'unknown'
+  block: 'not-applicable' | 'released' | 'absent' | 'held-by-another' | 'still-held' | 'unknown'
+}
+
+function sameTarget(left: DispatchOrderTarget, right: DispatchOrderTarget): boolean {
+  return (
+    left.slotId === right.slotId &&
+    left.repositoryRoot === right.repositoryRoot &&
+    left.claimKey === right.claimKey &&
+    left.branch === right.branch &&
+    (left.ticket === null
+      ? right.ticket === null
+      : right.ticket !== null &&
+        left.ticket.provider === right.ticket.provider &&
+        left.ticket.id === right.ticket.id &&
+        left.ticket.key === right.ticket.key)
+  )
+}
+
+/**
+ * Settle one `LAUNCH-APPROVED` order that provably never spawned.
+ *
+ * The spawn transition to `DISPATCHED-UNCERTAIN` is durable and happens before the child
+ * starts, so an order still approved has no child. That is only concluded after checking
+ * the record around it: a child record, an unreadable receipt, a receipt that already has
+ * an outcome, or a receipt describing another target is contradictory and preserved for
+ * an operator instead of guessed away.
+ *
+ * The caller must hold the global dispatch lock. A matching block is released only after
+ * the order is terminal; another order's block is never touched.
+ */
+export function refuseApprovedOrder(options: {
+  store: DispatchStore
+  orderId: string
+  detail: string
+  now?: Date
+}): ApprovedOrderRefusal {
+  const { store, orderId } = options
+  const read = readOrder(store, orderId)
+  if (read.state === 'absent') {
+    return {
+      orderId,
+      claimIdentity: '',
+      outcome: 'already-resolved',
+      reason: 'the order is missing',
+      receipt: 'not-applicable',
+      block: 'not-applicable',
+    }
+  }
+  if (read.state === 'unknown') {
+    return {
+      orderId,
+      claimIdentity: '',
+      outcome: 'preserved',
+      reason: read.reason,
+      receipt: 'unknown',
+      block: 'unknown',
+    }
+  }
+  const order = read.order
+  const base = {
+    orderId,
+    claimIdentity: order.claimIdentity,
+    receipt: 'not-applicable' as const,
+    block: 'not-applicable' as const,
+  }
+  if (order.state !== 'LAUNCH-APPROVED') {
+    return { ...base, outcome: 'already-resolved', reason: `the order is ${order.state}` }
+  }
+
+  // A recorded child beside an approved order contradicts the state machine: it may mean
+  // a spawn happened and the uncertain transition was lost. Preserve, never resolve.
+  const child = readPrivateStoreRecord(store.root, join(store.orders, orderId, 'child.json'), MAX_RECEIPT_BYTES)
+  if (child.state === 'unknown') {
+    return { ...base, outcome: 'preserved', reason: child.reason, receipt: 'unknown', block: 'unknown' }
+  }
+  if (child.state === 'present') {
+    return {
+      ...base,
+      outcome: 'preserved',
+      reason: 'a child record exists beside an approved order',
+      receipt: 'unknown',
+      block: 'unknown',
+    }
+  }
+
+  // Complete ownership comes before every mutation: a block at this identity that names
+  // another order, a block at another identity that names this one, or a block that cannot
+  // be read all make the record ambiguous. Refusing the order or releasing the matching
+  // block on that evidence would resolve an approval whose ownership is not established.
+  // The inventory is read here too (not only at the call sites) so every caller -- the
+  // restart scan, `dispatch resolve` and session cleanup -- gets the same validation.
+  const ownership = ownershipConflict(readDispatchBlockInventory(store), orderId, order.claimIdentity)
+  if (ownership !== null) {
+    return {
+      ...base,
+      outcome: 'preserved',
+      reason: ownership.reason,
+      receipt: ownership.block === 'unknown' ? 'unknown' : 'not-applicable',
+      block: ownership.block,
+    }
+  }
+
+  let receipt: ApprovedOrderRefusal['receipt'] = 'absent'
+  const receiptRead = readDispatchReceipt(store, orderId)
+  if (receiptRead.state === 'unknown') {
+    return { ...base, outcome: 'preserved', reason: receiptRead.reason, receipt: 'unknown', block: 'unknown' }
+  }
+  if (receiptRead.state === 'present') {
+    if (
+      receiptRead.header.instructionDigest !== order.instructionDigest ||
+      !sameTarget(receiptRead.header.target, order)
+    ) {
+      return {
+        ...base,
+        outcome: 'preserved',
+        reason: 'the receipt describes another target',
+        receipt: 'unknown',
+        block: 'unknown',
+      }
+    }
+    if (receiptRead.outcome !== null) {
+      // A matching pre-spawn REFUSED receipt is the crash-between-writes case: the receipt
+      // was finalized but the order transition (or block release) did not happen. Continue
+      // idempotently instead of preserving an approved order forever. Any other outcome
+      // may describe a spawn and is never resolved by recovery.
+      if (receiptRead.outcome.outcome !== 'REFUSED') {
+        return {
+          ...base,
+          outcome: 'preserved',
+          reason: `the receipt already records ${receiptRead.outcome.outcome}`,
+          receipt: 'already-finalized',
+          block: 'unknown',
+        }
+      }
+      receipt = 'already-finalized'
+    } else {
+      try {
+        finalizeDispatchReceipt({
+          store,
+          orderId,
+          outcome: 'REFUSED',
+          ...(options.now === undefined ? {} : { at: options.now.toISOString() }),
+          detail: options.detail,
+        })
+        receipt = 'finalized'
+      } catch (error) {
+        return {
+          ...base,
+          outcome: 'preserved',
+          reason: `the receipt could not be finalized: ${error instanceof Error ? error.message : String(error)}`,
+          receipt: 'unknown',
+          block: 'unknown',
+        }
+      }
+    }
+  }
+
+  try {
+    transitionOrder({
+      store,
+      orderId,
+      to: 'REFUSED',
+      ...(options.now === undefined ? {} : { now: options.now }),
+      detail: options.detail,
+    })
+  } catch (error) {
+    return {
+      ...base,
+      outcome: 'preserved',
+      reason: `the order could not be refused: ${error instanceof Error ? error.message : String(error)}`,
+      receipt,
+      block: 'unknown',
+    }
+  }
+  const block = releaseDispatchBlock({ store, claimIdentity: order.claimIdentity, orderId })
+  return { ...base, outcome: 'refused', reason: options.detail, receipt, block }
+}
+
+/** One readable durable block, with the claim identity whose lock name holds it. */
+interface DispatchBlockInventoryEntry {
+  claimIdentity: string
+  orderId: string
+}
+
+/**
+ * The durable blocks one recovery pass must reason about, indexed both ways.
+ *
+ * A block and an order are two records of the same hold, and either can be damaged or
+ * point at the wrong partner. Recovery therefore reads the whole inventory once, under
+ * the global lock, instead of looking up only the order's own claim identity: a
+ * contradictory block at another identity would otherwise be invisible to the
+ * approved-order pass.
+ */
+interface DispatchBlockInventory {
+  byOrderId: Map<string, DispatchBlockInventoryEntry[]>
+  byClaimIdentity: Map<string, DispatchBlockInventoryEntry>
+  /** Blocks that cannot be read; they may name any order. */
+  unreadable: Array<{ claimIdentity: string; reason: string }>
+}
+
+function readDispatchBlockInventory(store: DispatchStore): DispatchBlockInventory {
+  const inventory: DispatchBlockInventory = {
+    byOrderId: new Map(),
+    byClaimIdentity: new Map(),
+    unreadable: [],
+  }
+  let entries: string[]
+  try {
+    entries = readdirSync(store.locks)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return inventory
+    inventory.unreadable.push({
+      claimIdentity: '',
+      reason: `the dispatch lock directory cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    })
+    return inventory
+  }
+  for (const entry of entries.sort()) {
+    if (!entry.endsWith('.block')) continue
+    const claimIdentity = entry.slice(0, -'.block'.length)
+    if (!CLAIM_IDENTITY.test(claimIdentity)) continue
+    const block = readDispatchBlock(store, claimIdentity)
+    if (block.state === 'unknown') {
+      inventory.unreadable.push({ claimIdentity, reason: block.reason })
+      continue
+    }
+    if (block.state === 'absent') continue
+    const readable = { claimIdentity, orderId: block.block.orderId }
+    inventory.byClaimIdentity.set(claimIdentity, readable)
+    const named = inventory.byOrderId.get(readable.orderId) ?? []
+    named.push(readable)
+    inventory.byOrderId.set(readable.orderId, named)
+  }
+  return inventory
+}
+
+/**
+ * Whether the block inventory leaves one approved order's ownership ambiguous.
+ *
+ * An unreadable block may name any order; a block at another identity naming this order,
+ * or a block at this identity naming another order, contradicts the order record. None of
+ * those may be resolved away, and the matching block must not be released either.
+ */
+function ownershipConflict(
+  inventory: DispatchBlockInventory,
+  orderId: string,
+  claimIdentity: string,
+): { reason: string; block: ApprovedOrderRefusal['block'] } | null {
+  if (inventory.unreadable.length > 0) {
+    const damaged = inventory.unreadable[0] as DispatchBlockInventory['unreadable'][number]
+    return { reason: damaged.reason, block: 'unknown' }
+  }
+  const naming = inventory.byOrderId.get(orderId) ?? []
+  if (naming.some((entry) => entry.claimIdentity !== claimIdentity)) {
+    return { reason: 'a durable block for another claim identity names this order', block: 'unknown' }
+  }
+  const atIdentity = inventory.byClaimIdentity.get(claimIdentity)
+  if (atIdentity !== undefined && atIdentity.orderId !== orderId) {
+    return { reason: 'the durable block at this claim identity names another order', block: 'held-by-another' }
+  }
+  return null
+}
+
+/**
+ * Whether the complete block inventory leaves one order's ownership ambiguous.
+ *
+ * Every path that records a resolution or releases a block must validate this itself,
+ * before it mutates: an automatic refusal may have been preserved for a child or receipt
+ * reason before ownership was ever checked, and that evidence is not proof that the blocks
+ * around the order agree with it.
+ */
+export function dispatchOwnershipConflict(options: {
+  store: DispatchStore
+  orderId: string
+  claimIdentity: string
+}): { reason: string; block: ApprovedOrderRefusal['block'] } | null {
+  return ownershipConflict(readDispatchBlockInventory(options.store), options.orderId, options.claimIdentity)
+}
+
+/**
+ * Recover approved orders that crashed before writing their durable block.
+ *
+ * `reconcileDispatchBlocks` scans blocks, so it can never see this order. Scanning every
+ * approved order at startup would be a race if an approval could be committed without
+ * coordination, so the approval-to-launch handoff holds the global lock across both
+ * writes. Startup maintenance holds that same lock: by the time this runs, an approved
+ * order with no matching block has no live listener preparing one.
+ *
+ * An order is only treated as blockless when the complete inventory proves it: a block
+ * that names it under another claim identity, a block at its identity that names another
+ * order, or an unreadable block all preserve it instead. A preserved order still holds
+ * its claim through {@link findUnresolvedDispatchForClaim}, so preserving it is not the
+ * same as leaving it unprotected.
+ *
+ * The caller must hold the global dispatch lock.
+ */
+export function reconcileApprovedOrders(options: { store: DispatchStore; now?: Date }): {
+  recovered: DispatchReconcileEntry[]
+  preserved: DispatchReconcileEntry[]
+} {
+  const recovered: DispatchReconcileEntry[] = []
+  const preserved: DispatchReconcileEntry[] = []
+  const inventory = readDispatchBlockInventory(options.store)
+  for (const orderId of listOrderIds(options.store)) {
+    const read = readOrder(options.store, orderId)
+    if (read.state !== 'present' || read.order.state !== 'LAUNCH-APPROVED') continue
+    // An explicit resolution already settled this order: the order intentionally stays
+    // LAUNCH-APPROVED, so scanning it again would report a resolved approval as preserved.
+    // An unreadable resolution proves nothing and is preserved instead.
+    const resolution = readDispatchResolution(options.store, orderId)
+    if (resolution.state === 'unknown') {
+      preserved.push({ claimIdentity: read.order.claimIdentity, orderId, reason: resolution.reason })
+      continue
+    }
+    if (resolution.state === 'present') continue
+    // An unreadable block may name any order, so nothing is refused behind a damaged
+    // record.
+    if (inventory.unreadable.length > 0) {
+      const damaged = inventory.unreadable[0] as DispatchBlockInventory['unreadable'][number]
+      preserved.push({ claimIdentity: read.order.claimIdentity, orderId, reason: damaged.reason })
+      continue
+    }
+    // A block naming this order is the block scan's business only when it sits at the
+    // order's own identity. A block for another identity that names it is contradictory:
+    // the block scan preserves it, and this pass must not recover the order behind it.
+    const naming = inventory.byOrderId.get(orderId) ?? []
+    const contradictory = naming.find((entry) => entry.claimIdentity !== read.order.claimIdentity)
+    if (contradictory !== undefined) {
+      preserved.push({
+        claimIdentity: read.order.claimIdentity,
+        orderId,
+        reason: 'a durable block for another claim identity names this order',
+      })
+      continue
+    }
+    if (naming.some((entry) => entry.claimIdentity === read.order.claimIdentity)) continue
+    // A block at this order's identity that names a different order is also not proof that
+    // this order is blockless.
+    const atIdentity = inventory.byClaimIdentity.get(read.order.claimIdentity)
+    if (atIdentity !== undefined && atIdentity.orderId !== orderId) {
+      preserved.push({
+        claimIdentity: read.order.claimIdentity,
+        orderId,
+        reason: 'the durable block at this claim identity names another order',
+      })
+      continue
+    }
+    const result = refuseApprovedOrder({
+      store: options.store,
+      orderId,
+      detail: 'reconciled-approved-before-spawn',
+      ...(options.now === undefined ? {} : { now: options.now }),
+    })
+    if (result.outcome === 'refused') {
+      recovered.push({
+        claimIdentity: result.claimIdentity,
+        orderId,
+        reason: 'the approved order was refused before a spawn',
+      })
+    } else if (result.outcome === 'preserved') {
+      preserved.push({ claimIdentity: result.claimIdentity, orderId, reason: result.reason })
+    }
+  }
+  return { recovered, preserved }
+}
+
 /** A digest of the block's parsed meaning and the exact file instance holding it. */
 function blockRecoveryToken(
   store: DispatchStore,
@@ -964,7 +1380,7 @@ function requireUncertaintyAcceptance(accepted: boolean | undefined, claimIdenti
     ErrorCode.PreflightFailed,
     `Refusing to discard the block for ${claimIdentity}: ${what}. Rerun with --accept-uncertainty only after inspecting it.`,
     {
-      hint: 'Inspect the block and its order first; --accept-uncertainty records that you did.',
+      hint: 'Token-based discard performs NO child-liveness probe, whether the block is unreadable, its order is unreadable, or the order is missing. Inspect the block, its order and any child first; for an unreadable order prefer `dispatch resolve <order-id> --accept-uncertainty`. --accept-uncertainty records that you inspected them.',
     },
   )
 }
@@ -1077,17 +1493,30 @@ function discardRecoveryBlock(options: {
 }
 
 /**
- * Startup maintenance: reconcile blocks, expire pending orders and prune old terminals,
- * all under the one global lock every dispatch writer shares.
+ * Startup maintenance: reconcile blocks and approved-before-block orders, expire pending
+ * orders and prune old terminals, all under the one global lock every dispatch writer
+ * shares.
  */
 export async function maintainDispatchStore(options: {
   store: DispatchStore
   now?: Date
+  /** Test seam: forwarded to pending-order expiry so a persistence failure is observable. */
+  transitionOrder?: typeof transitionOrder
 }): Promise<{ reconciled: DispatchReconcileReport; expired: string[]; pruned: string[] }> {
   const maintenance = options.now === undefined ? {} : { now: options.now }
   return withDispatchGlobalLock(options.store, async () => {
-    const reconciled = reconcileDispatchBlocks({ store: options.store, ...maintenance })
-    const expired = expirePendingOrders({ store: options.store, ...maintenance })
+    const blocks = reconcileDispatchBlocks({ store: options.store, ...maintenance })
+    const approved = reconcileApprovedOrders({ store: options.store, ...maintenance })
+    const reconciled: DispatchReconcileReport = {
+      ...blocks,
+      recovered: approved.recovered,
+      preservedOrders: approved.preserved,
+    }
+    const expired = expirePendingOrders({
+      store: options.store,
+      ...maintenance,
+      ...(options.transitionOrder === undefined ? {} : { transition: options.transitionOrder }),
+    })
     const pruned = pruneTerminalOrders({ store: options.store, ...maintenance })
     return { reconciled, expired, pruned }
   })
@@ -1107,14 +1536,61 @@ export async function withDispatchGlobalLock<T>(store: DispatchStore, fn: () => 
   )
 }
 
-/** Reconcile durable blocks under the global lock, as `anvil dispatch reconcile` does. */
+/** Reconcile durable blocks and blockless approvals under the global lock, as `anvil dispatch reconcile` does. */
 export async function reconcileDispatchStore(options: {
   store: DispatchStore
   now?: Date
   discard?: readonly string[]
   acceptUncertainty?: boolean
 }): Promise<DispatchReconcileReport> {
-  return withDispatchGlobalLock(options.store, async () => reconcileDispatchBlocks(options))
+  return withDispatchGlobalLock(options.store, async () => {
+    const blocks = reconcileDispatchBlocks(options)
+    const approved = reconcileApprovedOrders({
+      store: options.store,
+      ...(options.now === undefined ? {} : { now: options.now }),
+    })
+    return { ...blocks, recovered: approved.recovered, preservedOrders: approved.preserved }
+  })
+}
+
+export interface DispatchOperationGuardOptions {
+  repositoryRoot: string | readonly string[]
+  env?: NodeJS.ProcessEnv
+  /** How long to wait for another dispatch operation before giving up. */
+  timeoutMs?: number
+  pollMs?: number
+  now?: Date
+}
+
+/**
+ * Run one operation that must not overlap a dispatch, a release or a crew launch.
+ *
+ * This is the shared coordination point: the protected global lock is taken first, crash
+ * leftovers behind provably finished orders are reconciled, and only then does `fn` see
+ * the store. Callers that need a per-claim lock take it inside `fn`, keeping the order
+ * global lock -> claim lock -> claims registry lock. The lock is always released, including
+ * when `fn` throws, so a refused operation cannot leave an orphaned hold behind.
+ */
+export async function withDispatchOperationGuard<T>(
+  options: DispatchOperationGuardOptions,
+  fn: (store: DispatchStore) => Promise<T>,
+): Promise<T> {
+  const { root, locks } = prepareDispatchLocks(options.repositoryRoot, options.env)
+  const store: DispatchStore = {
+    root,
+    orders: join(root, 'orders'),
+    receipts: join(root, 'receipts'),
+    locks,
+  }
+  return withDirectoryLock(
+    join(locks, 'global.lock'),
+    { root, timeoutMs: options.timeoutMs ?? 20_000, pollMs: options.pollMs ?? 50, name: 'dispatch' },
+    async () => {
+      reconcileDispatchBlocks({ store, ...(options.now === undefined ? {} : { now: options.now }) })
+      reconcileApprovedOrders({ store, ...(options.now === undefined ? {} : { now: options.now }) })
+      return fn(store)
+    },
+  )
 }
 
 export interface WithDispatchLockOptions {
@@ -1160,11 +1636,23 @@ export interface DispatchReceiptHeader {
   outcome: null
 }
 
+/** The bounded permission classification carried beside a receipt outcome. */
+export type DispatchPermissionClassification = 'wait' | 'denied' | 'resolved'
+
+function isPermissionClassification(value: unknown): value is DispatchPermissionClassification {
+  return value === 'wait' || value === 'denied' || value === 'resolved'
+}
+
 /** The final line of a receipt. A terminal outcome only. */
 export interface DispatchReceiptOutcome {
   outcome: DispatchOrderState
   at: string
   detail?: string
+  /**
+   * What the structured stream established about permissions, when it said anything.
+   * A denial is not success: the process may have completed without doing the work.
+   */
+  permission?: DispatchPermissionClassification
 }
 
 export type DispatchReceiptRead =
@@ -1215,9 +1703,13 @@ export function finalizeDispatchReceipt(options: {
   outcome: DispatchOrderState
   at?: string
   detail?: string
+  permission?: DispatchPermissionClassification
 }): DispatchReceiptOutcome {
   if (!isTerminalState(options.outcome)) {
     throw new AnvilError(ErrorCode.Usage, `A dispatch receipt records a terminal outcome, not ${options.outcome}`)
+  }
+  if (options.permission !== undefined && !isPermissionClassification(options.permission)) {
+    throw new AnvilError(ErrorCode.Usage, `The dispatch permission classification is invalid: ${options.permission}`)
   }
   const read = readDispatchReceipt(options.store, options.orderId)
   if (read.state === 'absent') {
@@ -1236,6 +1728,7 @@ export function finalizeDispatchReceipt(options: {
     outcome: options.outcome,
     at: options.at ?? new Date().toISOString(),
     ...(options.detail === undefined ? {} : { detail: options.detail }),
+    ...(options.permission === undefined ? {} : { permission: options.permission }),
   }
   if (!isIsoTimestamp(outcome.at)) {
     throw new AnvilError(ErrorCode.Usage, 'The receipt outcome time must be an ISO timestamp')
@@ -1323,6 +1816,8 @@ export function readDispatchReceipt(store: DispatchStore, orderId: string): Disp
     if (!isIsoTimestamp(value.at)) throw new Error('the receipt outcome timestamp is malformed')
     if (value.detail !== undefined && typeof value.detail !== 'string')
       throw new Error('the receipt outcome detail is malformed')
+    if (value.permission !== undefined && !isPermissionClassification(value.permission))
+      throw new Error('the receipt outcome permission is malformed')
     return {
       state: 'present',
       header,
@@ -1330,6 +1825,7 @@ export function readDispatchReceipt(store: DispatchStore, orderId: string): Disp
         outcome: value.outcome,
         at: value.at,
         ...(value.detail === undefined ? {} : { detail: value.detail }),
+        ...(value.permission === undefined ? {} : { permission: value.permission }),
       },
     }
   } catch (cause) {
@@ -1407,6 +1903,12 @@ export function readDispatchBlock(store: DispatchStore, claimIdentity: string): 
   }
 }
 
+/**
+ * Orders whose record can describe a child that is still running, or that recovery
+ * preserved because it could not prove otherwise. They hold a claim even without a block.
+ */
+const ORDER_HOLDS_CLAIM: readonly DispatchOrderState[] = ['LAUNCH-APPROVED', 'DISPATCHED-UNCERTAIN', 'UNKNOWN']
+
 /** Outcomes that end a hold without a resolution record: no child may still be running. */
 const RESOLVED_WITHOUT_RESOLUTION: readonly DispatchOrderState[] = [
   'REFUSED',
@@ -1443,8 +1945,11 @@ export function releaseDispatchBlock(options: {
   if (read.state === 'absent') return 'absent'
   if (read.state === 'unknown') return 'unknown'
   if (read.block.orderId !== options.orderId) return 'held-by-another'
+  const order = readOrder(options.store, options.orderId)
+  // The block and the order must describe the same claim. A terminal order at another
+  // identity cannot prove this block is finished, so it is never released from here.
+  if (order.state === 'present' && order.order.claimIdentity !== options.claimIdentity) return 'still-held'
   if (readDispatchResolution(options.store, options.orderId).state !== 'present') {
-    const order = readOrder(options.store, options.orderId)
     if (order.state !== 'present' || !RESOLVED_WITHOUT_RESOLUTION.includes(order.order.state)) return 'still-held'
   }
   options.onValidated?.()
@@ -1456,12 +1961,19 @@ export function releaseDispatchBlock(options: {
   return 'released'
 }
 
-/** The claim facts both a dispatch order and a release name. */
+/** The claim facts a dispatch order and a competing operation name. */
 export interface DispatchClaimMatch {
   repositoryRoot: string
-  claimKey: string
-  branch: string
+  /** Omit to match any claim key for this ticket. */
+  claimKey?: string
+  /** Omit to match any branch for this ticket. */
+  branch?: string
   ticket: { provider: string; id: string; key: string } | null
+  /**
+   * The order that is doing the asking itself. A launch must not treat its own approved
+   * order as a competing hold; every other caller leaves this unset.
+   */
+  exceptOrderId?: string
 }
 
 /**
@@ -1483,6 +1995,19 @@ function canonicalRoot(path: string): string {
 }
 
 /**
+ * Whether an approved order still needs to hold its claim.
+ *
+ * A clean `LAUNCH-APPROVED` order with no child record and no receipt is provably
+ * pre-spawn: the launch that owns it is the operation asking. Recovery preserves one only
+ * when something contradicts that, and a preserved order must keep holding.
+ */
+function approvedOrderHoldsClaim(store: DispatchStore, order: DispatchOrder): boolean {
+  const child = readPrivateStoreRecord(store.root, join(store.orders, order.orderId, 'child.json'), MAX_RECEIPT_BYTES)
+  if (child.state !== 'absent') return true
+  return readDispatchReceipt(store, order.orderId).state !== 'absent'
+}
+
+/**
  * The unresolved dispatch order holding this claim, if one exists.
  *
  * The order store is global across repositories, so a claim key alone is not enough:
@@ -1492,6 +2017,22 @@ function canonicalRoot(path: string): string {
  */
 export function findUnresolvedDispatchForClaim(store: DispatchStore, target: DispatchClaimMatch): DispatchHold | null {
   const root = canonicalRoot(target.repositoryRoot)
+  const matches = (order: DispatchOrder): boolean => {
+    if (target.claimKey !== undefined && order.claimKey !== target.claimKey) return false
+    if (target.branch !== undefined && order.branch !== target.branch) return false
+    if (canonicalRoot(order.repositoryRoot) !== root) return false
+    if (target.ticket !== null) {
+      if (
+        order.ticket === null ||
+        order.ticket.provider !== target.ticket.provider ||
+        order.ticket.id !== target.ticket.id ||
+        order.ticket.key !== target.ticket.key
+      ) {
+        return false
+      }
+    }
+    return true
+  }
   let entries: string[]
   try {
     entries = readdirSync(store.locks)
@@ -1499,12 +2040,14 @@ export function findUnresolvedDispatchForClaim(store: DispatchStore, target: Dis
     // A missing lock directory means no block was ever written here. Any other failure
     // (permissions, a damaged store) cannot prove that, and treating it as an empty
     // inventory would let a release or a renamed-slot launch pass a held claim.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    return {
-      kind: 'unreadable',
-      claimIdentity: '',
-      reason: `the dispatch lock directory cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return {
+        kind: 'unreadable',
+        claimIdentity: '',
+        reason: `the dispatch lock directory cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+      }
     }
+    entries = []
   }
   for (const entry of entries.sort()) {
     if (!entry.endsWith('.block')) continue
@@ -1516,31 +2059,81 @@ export function findUnresolvedDispatchForClaim(store: DispatchStore, target: Dis
     const read = readOrder(store, block.block.orderId)
     // A block without its order can name a running child whose record was lost; nothing
     // proves the hold ended, so it refuses like a damaged record instead of being skipped
-    // as if it held nothing.
+    // as if it held nothing. The one exception is an operator's explicit resolution for
+    // that order: it is the auditable statement that the record was inspected and is no
+    // longer an active hold, so a damaged order does not disable every unrelated claim.
+    const resolved = readDispatchResolution(store, block.block.orderId).state === 'present'
     if (read.state === 'absent') {
+      if (resolved) continue
       return { kind: 'unreadable', claimIdentity, reason: 'the order named by the block is missing' }
     }
-    if (read.state === 'unknown') return { kind: 'unreadable', claimIdentity, reason: read.reason }
-    const order = read.order
-    if (order.claimKey !== target.claimKey || order.branch !== target.branch) continue
-    if (canonicalRoot(order.repositoryRoot) !== root) continue
-    if (target.ticket !== null) {
-      if (
-        order.ticket === null ||
-        order.ticket.provider !== target.ticket.provider ||
-        order.ticket.id !== target.ticket.id ||
-        order.ticket.key !== target.ticket.key
-      ) {
-        continue
-      }
+    if (read.state === 'unknown') {
+      if (resolved) continue
+      return { kind: 'unreadable', claimIdentity, reason: read.reason }
     }
+    const order = read.order
+    // The block and its order describe different claims: neither record proves what holds
+    // this identity, so it refuses like a damaged record instead of being skipped as a
+    // terminal order's leftover.
+    if (order.claimIdentity !== claimIdentity) {
+      return { kind: 'unreadable', claimIdentity, reason: 'the durable block names another claim identity' }
+    }
+    if (!matches(order)) continue
     if (readDispatchResolution(store, order.orderId).state === 'present') continue
     // A terminal outcome that proves no child can run no longer holds the claim, even
     // when a crash left the block behind. Reconciliation removes the block itself.
     if (RESOLVED_WITHOUT_RESOLUTION.includes(order.state)) continue
     return { kind: 'held', orderId: order.orderId, state: order.state }
   }
+
+  // A durable block is not the only hold. Recovery can preserve an approved order with no
+  // block (or with a contradictory block at another identity), and that order may have
+  // spawned before its record became contradictory. Until an operator resolves it, it must
+  // keep refusing competing releases and launches exactly like a block.
+  let orderIds: string[]
+  try {
+    orderIds = listOrderIds(store)
+  } catch (error) {
+    return {
+      kind: 'unreadable',
+      claimIdentity: '',
+      reason: `the dispatch orders cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+  for (const orderId of orderIds) {
+    if (orderId === target.exceptOrderId) continue
+    const read = readOrder(store, orderId)
+    if (read.state === 'absent') continue
+    if (read.state === 'unknown') {
+      // Only an explicit resolution ends a damaged order's global hold; until then it is
+      // treated as possibly naming this claim, because it cannot be read to prove it does not.
+      if (readDispatchResolution(store, orderId).state === 'present') continue
+      return { kind: 'unreadable', claimIdentity: '', reason: read.reason }
+    }
+    const order = read.order
+    if (!ORDER_HOLDS_CLAIM.includes(order.state)) continue
+    if (order.state === 'LAUNCH-APPROVED' && !approvedOrderHoldsClaim(store, order)) continue
+    if (!matches(order)) continue
+    // Only a recorded resolution ends a preserved hold; an unreadable one proves nothing.
+    if (readDispatchResolution(store, order.orderId).state === 'present') continue
+    return { kind: 'held', orderId: order.orderId, state: order.state }
+  }
   return null
+}
+
+/**
+ * The unresolved dispatch order holding any claim for this ticket, if one exists.
+ *
+ * A crew resolves the ticket before it knows the branch or worktree, and it must not start
+ * a second agent for a ticket whose earlier dispatch may still be running. Matching the
+ * ticket alone (within this canonical repository) is deliberately broader than the
+ * per-claim check: a renamed branch must not hide an active hold.
+ */
+export function findUnresolvedDispatchForTicket(
+  store: DispatchStore,
+  target: { repositoryRoot: string; ticket: { provider: string; id: string; key: string } },
+): DispatchHold | null {
+  return findUnresolvedDispatchForClaim(store, target)
 }
 
 /**

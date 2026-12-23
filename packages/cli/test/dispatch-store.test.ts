@@ -13,9 +13,12 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import {
   createDispatchBlock,
+  createOrder,
   type DispatchClaimMatch,
   type DispatchStore,
+  dispatchClaimIdentity,
   findUnresolvedDispatchForClaim,
+  findUnresolvedDispatchForTicket,
   prepareDispatchStore,
 } from '../src/office/dispatch-store.ts'
 
@@ -63,4 +66,34 @@ test('an unreadable lock directory is a refusal, not an empty inventory', () => 
   const hold = findUnresolvedDispatchForClaim(store, target)
   assert.equal(hold?.kind, 'unreadable')
   assert.match(hold?.kind === 'unreadable' ? hold.reason : '', /cannot be read/)
+})
+
+test('a ticket-only lookup finds a hold even when the branch was renamed', () => {
+  const store = freshStore()
+  const orderTarget = {
+    slotId: 'anvil',
+    repositoryRoot: process.cwd(),
+    claimKey: 'local-1',
+    branch: 'local-1-fix',
+    ticket: { provider: 'github', id: '1', key: 'local-1' },
+  }
+  const order = createOrder({ store, target: orderTarget, instruction: 'Fix it.' })
+  assert.equal(
+    createDispatchBlock({ store, claimIdentity: dispatchClaimIdentity(orderTarget), orderId: order.orderId }),
+    'created',
+  )
+  const hold = findUnresolvedDispatchForTicket(store, {
+    repositoryRoot: process.cwd(),
+    ticket: { provider: 'github', id: '1', key: 'local-1' },
+  })
+  assert.equal(hold?.kind, 'held')
+  assert.equal(hold?.kind === 'held' ? hold.orderId : null, order.orderId)
+  // Another ticket in the same repository is not held by this order.
+  assert.equal(
+    findUnresolvedDispatchForTicket(store, {
+      repositoryRoot: process.cwd(),
+      ticket: { provider: 'github', id: '2', key: 'local-2' },
+    }),
+    null,
+  )
 })

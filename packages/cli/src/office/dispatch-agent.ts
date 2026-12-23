@@ -146,6 +146,8 @@ export function dispatchAgentCommand(options: DispatchAgentCommandOptions): Disp
       DISPATCH_AGENT_ID,
       '--model',
       model,
+      // The structured stream the launch observes. Its permission-event contract is
+      // documented in dispatch-events.ts, including the still-unverified pinned version.
       '--format',
       'json',
       `Read ${options.promptPath} for the task, acceptance criteria and verify commands.`,

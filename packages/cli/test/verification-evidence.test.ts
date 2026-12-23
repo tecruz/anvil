@@ -3,9 +3,11 @@ import { describe, test } from 'node:test'
 
 import {
   type CurrentEvidenceRecord,
+  type EvidenceInvalidation,
   evidenceMatchesPlan,
   evidencePlanMatches,
   isCurrentEvidenceRecord,
+  isEvidenceInvalidation,
   isLegacyEvidenceRecord,
   type LegacyEvidenceRecord,
   mergeVerificationRecords,
@@ -259,6 +261,15 @@ describe('merging one run into the stored evidence', () => {
       outcome: 'failed',
       commands: [{ command: 'npm test', exitCode: 1, exitObserved: true }],
     })
+  const invalidation = (overrides: Partial<EvidenceInvalidation> = {}): EvidenceInvalidation => ({
+    schemaVersion: 2,
+    kind: 'invalidation',
+    claim: 'local-1',
+    repository: '0123456789abcdef',
+    completedAt: '2026-11-26T10:00:06.000Z',
+    reason: 'no verify command detected',
+    ...overrides,
+  })
 
   test('a filtered run keeps the other claims', () => {
     const existing = [pass('local-1'), pass('local-2')]
@@ -285,9 +296,98 @@ describe('merging one run into the stored evidence', () => {
     assert.equal(current.find((entry) => entry.claim === 'local-2')?.outcome, 'passed')
   })
 
+  test('a delayed older writer cannot resurrect a pass over a newer completed failure', () => {
+    const newerFailure = record({
+      outcome: 'failed',
+      commands: [{ command: 'npm test', exitCode: 1, exitObserved: true }],
+      completedAt: '2026-11-26T10:00:09.000Z',
+    })
+    const olderPass = record({ completedAt: '2026-11-26T10:00:05.000Z' })
+    const merged = mergeVerificationRecords([newerFailure], [olderPass])
+    assert.deepEqual(merged.filter(isCurrentEvidenceRecord), [newerFailure])
+  })
+
+  test('a newer pass after a failure supersedes it', () => {
+    const olderFailure = record({
+      outcome: 'failed',
+      commands: [{ command: 'npm test', exitCode: 1, exitObserved: true }],
+      completedAt: '2026-11-26T10:00:05.000Z',
+    })
+    const newerPass = record({ completedAt: '2026-11-26T10:00:09.000Z' })
+    const merged = mergeVerificationRecords([olderFailure], [newerPass])
+    assert.deepEqual(merged.filter(isCurrentEvidenceRecord), [newerPass])
+  })
+
+  test('at an equal timestamp the failure wins over a pass', () => {
+    const at = '2026-11-26T10:00:05.000Z'
+    const passed = record({ claim: 'local-1', completedAt: at })
+    const failed = record({
+      claim: 'local-1',
+      completedAt: at,
+      outcome: 'failed',
+      commands: [{ command: 'npm test', exitCode: 1, exitObserved: true }],
+    })
+    for (const [existing, fresh] of [
+      [passed, failed],
+      [failed, passed],
+    ] as const) {
+      const merged = mergeVerificationRecords([existing], [fresh])
+      assert.equal(merged.filter(isCurrentEvidenceRecord).length, 1)
+      assert.equal(merged.find(isCurrentEvidenceRecord)?.outcome, 'failed')
+    }
+  })
+
+  test('different repository or claim identities never supersede each other', () => {
+    const otherRepository = record({ repository: 'fedcba9876543210', completedAt: '2026-11-26T09:00:00.000Z' })
+    const otherClaim = record({ claim: 'local-2', completedAt: '2026-11-26T09:00:00.000Z' })
+    const merged = mergeVerificationRecords([otherRepository, otherClaim], [pass('local-1')])
+    assert.equal(merged.filter(isCurrentEvidenceRecord).length, 3)
+  })
+
+  test('an invalidation marker supersedes an earlier pass and survives a delayed older writer', () => {
+    const olderPass = record({ completedAt: '2026-11-26T10:00:05.000Z' })
+    const marker = invalidation()
+    assert.equal(isEvidenceInvalidation(marker), true)
+    assert.equal(isCurrentEvidenceRecord(marker), false, 'a marker is never a verification result')
+    for (const merged of [
+      mergeVerificationRecords([olderPass], [marker]),
+      mergeVerificationRecords([marker], [olderPass]),
+    ]) {
+      assert.deepEqual(merged.filter(isCurrentEvidenceRecord), [])
+      assert.deepEqual(merged.filter(isEvidenceInvalidation), [marker])
+    }
+  })
+
+  test('a newer pass supersedes an invalidation marker', () => {
+    const newerPass = record({ completedAt: '2026-11-26T10:00:09.000Z' })
+    const merged = mergeVerificationRecords([invalidation()], [newerPass])
+    assert.deepEqual(merged.filter(isEvidenceInvalidation), [])
+    assert.deepEqual(merged.filter(isCurrentEvidenceRecord), [newerPass])
+  })
+
   test('legacy rows stay as history', () => {
     const old = legacy()
     const merged = mergeVerificationRecords([old], [pass('local-1')])
     assert.ok(merged.includes(old))
+  })
+
+  test('retention keeps the failure at the cap and stays inside the byte budget', () => {
+    const at = '2026-11-26T10:00:05.000Z'
+    const passes = Array.from({ length: 20 }, (_, index) => record({ claim: `local-${index}`, completedAt: at }))
+    const failure = record({
+      claim: 'local-failure',
+      completedAt: at,
+      outcome: 'failed',
+      commands: [{ command: 'npm test', exitCode: 1, exitObserved: true }],
+    })
+    const selected = selectVerificationRecords([failure, ...passes])
+    assert.equal(selected.length, 20)
+    assert.ok(selected.includes(failure), 'a same-timestamp failure must survive the capped tail')
+    const huge = record({
+      commands: Array.from({ length: 20 }, () => ({ command: 'x'.repeat(200), exitCode: 0, exitObserved: true })),
+    })
+    const bounded = selectVerificationRecords([huge, invalidation(), ...passes])
+    assert.ok(bounded.length <= 20)
+    assert.ok(Buffer.byteLength(`${JSON.stringify(bounded, null, 2)}\n`) <= VERIFICATION_EVIDENCE_MAX_BYTES)
   })
 })

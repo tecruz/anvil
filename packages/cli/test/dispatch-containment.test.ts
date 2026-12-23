@@ -18,6 +18,7 @@ import {
   DISPATCH_FORWARDER_FILE,
   DISPATCH_PROXY_SOCKET_FILE,
   dispatchContainment,
+  dispatchLaunchAvailability,
   linuxSandboxArgs,
   probeDispatchContainment,
 } from '../src/office/dispatch-containment.ts'
@@ -43,6 +44,7 @@ describe('the containment policy', () => {
     const verdict = dispatchContainment({ ...PROBES, platform: 'win32' })
     assert.equal(verdict.ok, false)
     assert.equal(verdict.sandbox, null)
+    assert.equal(verdict.ok ? null : verdict.code, 'platform-windows-unsupported')
     assert.match(verdict.reason ?? '', /Windows/)
     assert.match(verdict.reason ?? '', /ADR-0033/)
   })
@@ -54,26 +56,60 @@ describe('the containment policy', () => {
       sandbox: 'bubblewrap',
       network: 'private-proxy',
       reason: null,
+      code: null,
     })
-    assert.match(dispatchContainment({ ...PROBES, bubblewrap: false }).reason ?? '', /bubblewrap/)
-    assert.match(dispatchContainment({ ...PROBES, userNamespaces: false }).reason ?? '', /user namespaces/)
-    assert.match(dispatchContainment({ ...PROBES, modelProxy: false }).reason ?? '', /proxy/)
+    const noBubblewrap = dispatchContainment({ ...PROBES, bubblewrap: false })
+    assert.equal(noBubblewrap.ok ? null : noBubblewrap.code, 'bubblewrap-unavailable')
+    assert.match(noBubblewrap.reason ?? '', /bubblewrap/)
+    const noNamespaces = dispatchContainment({ ...PROBES, userNamespaces: false })
+    assert.equal(noNamespaces.ok ? null : noNamespaces.code, 'user-namespaces-unavailable')
+    assert.match(noNamespaces.reason ?? '', /user namespaces/)
+    const noProxy = dispatchContainment({ ...PROBES, modelProxy: false })
+    assert.equal(noProxy.ok ? null : noProxy.code, 'model-proxy-unavailable')
+    assert.match(noProxy.reason ?? '', /proxy/)
   })
 
   test('macOS needs sandbox-exec and the proxy', () => {
     const mac = dispatchContainment({ ...PROBES, platform: 'darwin', sandboxExec: true })
     assert.equal(mac.ok, true)
     assert.equal(mac.sandbox, 'sandbox-exec')
-    assert.match(
-      dispatchContainment({ ...PROBES, platform: 'darwin', sandboxExec: false }).reason ?? '',
-      /sandbox-exec/,
-    )
+    const noSandbox = dispatchContainment({ ...PROBES, platform: 'darwin', sandboxExec: false })
+    assert.equal(noSandbox.ok ? null : noSandbox.code, 'sandbox-exec-unavailable')
+    assert.match(noSandbox.reason ?? '', /sandbox-exec/)
+    const noProxy = dispatchContainment({ ...PROBES, platform: 'darwin', sandboxExec: true, modelProxy: false })
+    assert.equal(noProxy.ok ? null : noProxy.code, 'model-proxy-unavailable')
   })
 
   test('a platform with no demonstrated sandbox is refused', () => {
     const verdict = dispatchContainment({ ...PROBES, platform: 'freebsd' })
     assert.equal(verdict.ok, false)
+    assert.equal(verdict.ok ? null : verdict.code, 'platform-unsupported')
     assert.match(verdict.reason ?? '', /no demonstrated containment/)
+  })
+
+  test('a successful macOS probe is still not an implemented launch', () => {
+    const mac = dispatchContainment({ ...PROBES, platform: 'darwin', sandboxExec: true })
+    assert.equal(mac.ok, true)
+    const availability = dispatchLaunchAvailability(mac, 'darwin')
+    assert.equal(availability.available, false)
+    assert.equal(availability.code, 'sandbox-profile-not-implemented')
+    assert.match(availability.reason ?? '', /not implemented/)
+    assert.deepEqual(
+      dispatchLaunchAvailability(dispatchContainment(PROBES), 'linux', { permissionContractVerified: true }),
+      {
+        available: true,
+        code: 'available',
+        reason: null,
+      },
+    )
+    // Fail-closed by default: containment alone is not a launch while the permission
+    // contract is unverified.
+    assert.deepEqual(dispatchLaunchAvailability(dispatchContainment(PROBES), 'linux'), {
+      available: false,
+      code: 'permission-event-contract-unverified',
+      reason:
+        'OS containment is available, but the pinned OpenCode 2.3.0 permission-event contract is unverified, so a supervised launch stays gated.',
+    })
   })
 })
 

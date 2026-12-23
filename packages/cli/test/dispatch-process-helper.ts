@@ -19,6 +19,7 @@ const DEFAULT_POLL_MS = 10
 export interface DispatchChildResult {
   code: number | null
   signal: NodeJS.Signals | null
+  stdout: string
   stderr: string
   error?: Error
 }
@@ -34,6 +35,8 @@ export interface ManagedDispatchChild {
   settled: () => DispatchChildResult | null
   /** Everything the child wrote to stderr so far. */
   stderr: () => string
+  /** Everything the child wrote to stdout so far (for CLI JSON assertions). */
+  stdout: () => string
   /** Wait for closure, rejecting on the deadline or the abort signal. */
   closedWithin: (timeoutMs: number, signal?: AbortSignal) => Promise<DispatchChildResult>
   /** Wait for a successful closure, rejecting immediately on abnormal completion. */
@@ -71,9 +74,14 @@ export function startDispatchChild(options: StartDispatchChildOptions): ManagedD
   const child = spawn(options.file, [...options.args], {
     cwd: options.cwd ?? process.cwd(),
     env: options.env,
-    stdio: ['ignore', 'ignore', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe'],
   })
+  let stdout = ''
   let stderr = ''
+  child.stdout?.setEncoding('utf8')
+  child.stdout?.on('data', (chunk: string) => {
+    stdout += chunk
+  })
   child.stderr?.setEncoding('utf8')
   child.stderr?.on('data', (chunk: string) => {
     stderr += chunk
@@ -90,6 +98,7 @@ export function startDispatchChild(options: StartDispatchChildOptions): ManagedD
       const result: DispatchChildResult = {
         code,
         signal,
+        stdout,
         stderr,
         ...(spawnError === undefined ? {} : { error: spawnError }),
       }
@@ -143,6 +152,7 @@ export function startDispatchChild(options: StartDispatchChildOptions): ManagedD
     closed,
     settled: () => current,
     stderr: () => stderr,
+    stdout: () => stdout,
     closedWithin,
     succeededWithin,
     stop,
@@ -264,7 +274,7 @@ snapshot.slots[0].name = process.env.SLOT_NAME
 const selection = [...buildDispatchSelections(snapshot).selections.values()][0]
 if (selection === undefined) throw new Error('no selection')
 const store = prepareDispatchStore(process.env.REPO_ROOT, { ANVIL_ORDER_HOME: process.env.ORDER_HOME })
-const containment = { ok: true, platform: 'linux', sandbox: 'bubblewrap', network: 'private-proxy', reason: null }
+const containment = { ok: true, platform: 'linux', sandbox: 'bubblewrap', network: 'private-proxy', reason: null, code: null }
 let competitorObserved = false
 const result = await launchDispatchOrder({
   store,

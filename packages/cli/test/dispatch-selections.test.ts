@@ -13,10 +13,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import type { OfficeSnapshot } from '@anvil/dashboard'
+import { git } from '@anvil/git'
 import { type Claim, writeClaims } from '@anvil/worktrees'
 import {
   buildDispatchSelections,
   type DispatchSelection,
+  verifyDispatchRepository,
+  verifyDispatchSelection,
   verifyRegisteredClaim,
 } from '../src/office/dispatch-selections.ts'
 
@@ -144,6 +147,32 @@ describe('hostile or incomplete dispatch snapshots', () => {
     assert.equal(selection.claimKey, 'gh-42')
     assert.ok(selection.rootIdentity.path !== '')
   })
+
+  test('a recorded live or indeterminate agent is refused, never selectable', () => {
+    assert.match(refused(snapshot([row({ agentPid: process.pid, agentAlive: true })])), /still running/)
+    assert.match(refused(snapshot([row({ agentPid: process.pid, agentAlive: null })])), /liveness.*unknown/)
+    assert.match(refused(snapshot([row({ agentPid: process.pid })])), /liveness.*unknown/)
+    assert.match(refused(snapshot([row({ agentPid: 'not-a-pid', agentAlive: false })])), /malformed/)
+    assert.match(refused(snapshot([row({ agentPid: 0, agentAlive: false })])), /malformed/)
+    assert.match(refused(snapshot([row({ agentPidState: 'malformed' })])), /malformed/)
+  })
+
+  test('a pending launch and an explicitly inactive claim are refused', () => {
+    assert.match(refused(snapshot([row({ launchPending: true })])), /launch is pending/)
+    assert.match(refused(snapshot([row({ state: 'released' })])), /claim is released/)
+    assert.match(refused(snapshot([row({ state: 'shipped' })])), /claim is shipped/)
+  })
+
+  test('a recorded agent proven dead, and no recorded agent at all, stay eligible', () => {
+    for (const overrides of [
+      { agentPid: 999_999, agentAlive: false },
+      { agentPid: null, agentAlive: null },
+    ]) {
+      const built = buildDispatchSelections(snapshot([row(overrides)]))
+      assert.equal(built.selections.size, 1, JSON.stringify(overrides))
+      assert.deepEqual(built.refused, [])
+    }
+  })
 })
 
 describe('revalidating the registered claim before a launch', () => {
@@ -154,7 +183,12 @@ describe('revalidating the registered claim before a launch', () => {
     baseRef: 'main',
     worktreePath: worktree,
     worktreeId: null,
-    ticket: { provider: 'github', id: '42', key: 'gh-42' },
+    ticket: {
+      provider: 'github',
+      id: '42',
+      key: 'gh-42',
+      url: 'https://github.com/tecruz/anvil/issues/42',
+    },
     state: 'active',
     createdAt: '2026-12-17T09:00:00.000Z',
     ...overrides,
@@ -251,5 +285,205 @@ describe('revalidating the registered claim before a launch', () => {
     assert.equal(unknownCheck.ok === false ? unknownCheck.code : null, 'claim-agent-unknown')
     const deadCheck = verifyRegisteredClaim(alive.selection, { probe: () => 'dead' })
     assert.deepEqual(deadCheck, { ok: true }, 'a recorded agent that is gone does not block')
+  })
+})
+
+describe('complete target revalidation', () => {
+  interface FullFixture {
+    root: string
+    worktree: string
+    selection: DispatchSelection
+    git: (...args: string[]) => string
+    rewriteClaim: (overrides: Partial<Claim>) => void
+  }
+
+  function fullFixture(options: { detected?: boolean } = {}): FullFixture {
+    const root = temp('anvil-full-root-')
+    const git = (...args: string[]): string =>
+      execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim()
+    git('init', '--quiet', '--initial-branch=main')
+    git('config', 'user.email', 'test@example.invalid')
+    git('config', 'user.name', 'Anvil review')
+    git('remote', 'add', 'origin', 'https://github.com/tecruz/anvil.git')
+    git('commit', '--quiet', '--allow-empty', '-m', 'init')
+
+    const worktree = join(temp('anvil-full-wt-'), 'wt')
+    mkdirSync(worktree)
+    execFileSync('git', ['init', '--quiet', '--initial-branch=gh-42-fix', worktree], { stdio: 'pipe' })
+
+    const base: Claim = {
+      key: 'gh-42',
+      branch: 'gh-42-fix',
+      baseBranch: 'main',
+      baseRef: 'main',
+      worktreePath: worktree,
+      worktreeId: null,
+      ticket: {
+        provider: 'github',
+        id: '42',
+        key: 'gh-42',
+        url: 'https://github.com/tecruz/anvil/issues/42',
+      },
+      state: 'active',
+      createdAt: '2026-12-17T09:00:00.000Z',
+    }
+    writeClaims(root, { schemaVersion: 1, claims: [base] })
+    const snap = snapshot([row({ worktree })], {}, root)
+    const slot = snap.slots[0]
+    assert.ok(slot !== undefined)
+    slot.identity = { owner: 'tecruz', repo: 'anvil', source: options.detected === true ? 'detected' : 'configured' }
+    const selection = [...buildDispatchSelections(snap).selections.values()][0]
+    assert.ok(selection, 'the fixture must be selectable')
+    return {
+      root,
+      worktree,
+      selection,
+      git,
+      rewriteClaim: (overrides) => writeClaims(root, { schemaVersion: 1, claims: [{ ...base, ...overrides }] }),
+    }
+  }
+
+  test('a matching repository, ticket and registered claim passes the full check', async () => {
+    const fixture = fullFixture()
+    assert.deepEqual(await verifyDispatchSelection(fixture.selection), { ok: true })
+  })
+
+  test('a changed, removed or duplicated origin refuses the pinned repository', async () => {
+    const changed = fullFixture()
+    changed.git('remote', 'set-url', 'origin', 'https://github.com/evil/anvil.git')
+    assert.equal((await verifyDispatchRepository(changed.selection)).ok, false)
+
+    const removed = fullFixture()
+    removed.git('remote', 'remove', 'origin')
+    assert.equal((await verifyDispatchRepository(removed.selection)).ok, false)
+
+    const duplicated = fullFixture()
+    duplicated.git('remote', 'set-url', '--add', 'origin', 'https://github.com/tecruz/anvil.git')
+    assert.equal((await verifyDispatchRepository(duplicated.selection)).ok, false)
+  })
+
+  test('an insteadOf rewrite to another repository refuses the effective origin', async () => {
+    const fixture = fullFixture()
+    fixture.git('config', '--local', 'url.https://github.com/evil/anvil.insteadOf', 'https://github.com/tecruz/anvil')
+    const check = await verifyDispatchRepository(fixture.selection)
+    assert.equal(check.ok === false ? check.code : null, 'repository-identity-changed')
+  })
+
+  test('a detected identity that silently names another repository refuses', async () => {
+    const fixture = fullFixture({ detected: true })
+    assert.deepEqual(await verifyDispatchRepository(fixture.selection), { ok: true })
+    fixture.git('remote', 'set-url', 'origin', 'https://github.com/evil/anvil.git')
+    const check = await verifyDispatchRepository(fixture.selection)
+    assert.equal(check.ok === false ? check.code : null, 'repository-identity-changed')
+  })
+
+  test('a ticket URL repository change, malformed URL or bare-versus-qualified change refuses', async () => {
+    const changed = fullFixture()
+    changed.rewriteClaim({
+      ticket: { provider: 'github', id: '42', key: 'gh-42', url: 'https://github.com/evil/anvil/issues/42' },
+    })
+    const changedCheck = await verifyDispatchSelection(changed.selection)
+    assert.equal(changedCheck.ok === false ? changedCheck.code : null, 'claim-ticket-changed')
+
+    const malformed = fullFixture()
+    malformed.rewriteClaim({ ticket: { provider: 'github', id: '42', key: 'gh-42', url: 'not a url' } })
+    const malformedCheck = await verifyDispatchSelection(malformed.selection)
+    assert.equal(malformedCheck.ok === false ? malformedCheck.code : null, 'claim-ticket-changed')
+
+    const bare = fullFixture()
+    bare.rewriteClaim({ ticket: { provider: 'github', id: '42', key: 'gh-42' } })
+    const bareCheck = await verifyDispatchSelection(bare.selection)
+    assert.equal(bareCheck.ok === false ? bareCheck.code : null, 'claim-ticket-changed')
+  })
+
+  test('a branch switched in place is refused through the public full validator', async () => {
+    const fixture = fullFixture()
+    assert.deepEqual(await verifyDispatchSelection(fixture.selection), { ok: true })
+    execFileSync('git', ['switch', '--quiet', '--create', 'other'], { cwd: fixture.worktree, stdio: 'pipe' })
+    const check = await verifyDispatchSelection(fixture.selection)
+    assert.equal(check.ok === false ? check.code : null, 'claim-worktree-branch-changed')
+  })
+
+  test('a pending launch or malformed recorded pid refuses the registered claim', async () => {
+    const pending = fullFixture()
+    pending.rewriteClaim({ agent: { runner: 'opencode', launchPending: true } })
+    const pendingCheck = await verifyDispatchSelection(pending.selection)
+    assert.equal(pendingCheck.ok === false ? pendingCheck.code : null, 'claim-launch-pending')
+
+    const malformed = fullFixture()
+    malformed.rewriteClaim({ agent: { runner: 'opencode', pid: -1 } })
+    const malformedCheck = await verifyDispatchSelection(malformed.selection)
+    assert.equal(malformedCheck.ok === false ? malformedCheck.code : null, 'claim-agent-pid-malformed')
+  })
+
+  test('a claim mutated during the asynchronous membership check is refused by the final synchronous proof', async () => {
+    const cases: Array<{ name: string; mutate: (base: Claim) => Claim; code: string }> = [
+      {
+        name: 'a recorded live agent',
+        mutate: (base) => ({ ...base, agent: { runner: 'opencode', pid: process.pid } }),
+        code: 'claim-agent-alive',
+      },
+      {
+        name: 'a branch association',
+        mutate: (base) => ({ ...base, branch: 'other-branch' }),
+        code: 'claim-branch-changed',
+      },
+      {
+        name: 'a ticket reference',
+        mutate: (base) => ({ ...base, ticket: { provider: 'github', id: '99', key: 'gh-99' } }),
+        code: 'claim-ticket-changed',
+      },
+    ]
+    for (const item of cases) {
+      const root = temp('anvil-membership-race-root-')
+      const runGitRaw = (...args: string[]): string =>
+        execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim()
+      runGitRaw('init', '--quiet', '--initial-branch=main')
+      runGitRaw('config', 'user.email', 'test@example.invalid')
+      runGitRaw('config', 'user.name', 'Anvil review')
+      runGitRaw('remote', 'add', 'origin', 'https://github.com/tecruz/anvil.git')
+      runGitRaw('commit', '--quiet', '--allow-empty', '-m', 'init')
+      const claimWorktree = join(temp('anvil-membership-race-wt-'), 'wt')
+      runGitRaw('worktree', 'add', '--quiet', '-b', 'gh-42-fix', claimWorktree)
+
+      const base: Claim = {
+        key: 'gh-42',
+        branch: 'gh-42-fix',
+        baseBranch: 'main',
+        baseRef: 'main',
+        worktreePath: claimWorktree,
+        worktreeId: null,
+        ticket: {
+          provider: 'github',
+          id: '42',
+          key: 'gh-42',
+          url: 'https://github.com/tecruz/anvil/issues/42',
+        },
+        state: 'active',
+        createdAt: '2026-12-17T09:00:00.000Z',
+      }
+      writeClaims(root, { schemaVersion: 1, claims: [base] })
+      const selection = [
+        ...buildDispatchSelections(snapshot([row({ worktree: claimWorktree })], {}, root)).selections.values(),
+      ][0]
+      assert.ok(selection, 'the linked fixture must be selectable')
+      assert.deepEqual(await verifyDispatchSelection(selection, { verifyMembership: true }), { ok: true })
+
+      let mutated = false
+      const check = await verifyDispatchSelection(selection, {
+        verifyMembership: true,
+        runGit: async (args, options) => {
+          // Mutate exactly while the membership listing is awaited, after the earlier
+          // registered-claim check has already passed.
+          if (!mutated && args.includes('worktree') && args.includes('list')) {
+            mutated = true
+            writeClaims(root, { schemaVersion: 1, claims: [item.mutate(base)] })
+          }
+          return git(args, options)
+        },
+      })
+      assert.equal(mutated, true, item.name)
+      assert.equal(check.ok === false ? check.code : null, item.code, item.name)
+    }
   })
 })

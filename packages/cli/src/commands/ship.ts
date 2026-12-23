@@ -20,6 +20,9 @@ import {
   evidenceMatchesPlan,
   evidencePlanMatches,
   isCurrentEvidenceRecord,
+  isEvidenceEntry,
+  isEvidenceInvalidation,
+  newestEvidenceRecord,
   verdictFor,
 } from '../verification-evidence.ts'
 import { evidenceStore, headRevision, readVerificationEvidence } from './crew.ts'
@@ -339,29 +342,47 @@ async function currentVerificationFor(
   if (commit === null) return { ok: false, detail: 'Cannot sample the worktree commit before shipping.' }
   const entries = plan.commands.map((entry) => ({ cmd: entry.cmd, dir: entry.dir }))
   const relevant = readVerificationEvidence(store)
-    .filter(isCurrentEvidenceRecord)
-    .filter((record) => record.claim === claimKey && record.repository === store.key)
+    .filter(isEvidenceEntry)
+    .filter((record) =>
+      isCurrentEvidenceRecord(record) || isEvidenceInvalidation(record)
+        ? record.claim === claimKey && record.repository === store.key
+        : false,
+    )
   if (relevant.length === 0) {
     return { ok: false, detail: `No version 2 verification record for claim ${claimKey}.` }
   }
-  const matching = relevant.find((record) => evidenceMatchesPlan(record, entries, commit))
-  if (matching !== undefined) {
+  // A duplicate store may hold an older pass beside a newer failure. The newest completed
+  // record is the one that describes the claim now; `find` would happily return the pass.
+  const newest = newestEvidenceRecord(relevant)
+  if (newest === null) {
+    return { ok: false, detail: `No version 2 verification record for claim ${claimKey}.` }
+  }
+  if (isEvidenceInvalidation(newest)) {
+    return {
+      ok: false,
+      detail: `Verification for ${claimKey} was invalidated by a failed attempt at ${newest.completedAt}: ${newest.reason}`,
+    }
+  }
+  if (!isCurrentEvidenceRecord(newest)) {
+    return { ok: false, detail: `No version 2 verification record for claim ${claimKey}.` }
+  }
+  if (evidenceMatchesPlan(newest, entries, commit)) {
     // Surface the commit the evidence names. The pipeline pins this exact commit for the
     // diff, the risk analysis and the push, so a branch that moves after verification cannot
     // ship an unchecked tree.
     return {
       ok: true,
       detail: `current verification for ${claimKey} at ${commit.slice(0, 7)}`,
-      ...(matching.commit === null ? {} : { commit: matching.commit }),
+      ...(newest.commit === null ? {} : { commit: newest.commit }),
     }
   }
-  const planMatch = relevant.some((record) => evidencePlanMatches(record, entries))
-  const verdicts = [...new Set(relevant.map((record) => verdictFor(record, commit)))].join(', ')
+  const planMatch = evidencePlanMatches(newest, entries)
+  const verdict = verdictFor(newest, commit)
   return {
     ok: false,
     detail: planMatch
-      ? `Verification for ${claimKey} is ${verdicts}, not current.`
-      : `Verification for ${claimKey} was recorded for a different check plan (${verdicts}).`,
+      ? `Verification for ${claimKey} is ${verdict}, not current.`
+      : `Verification for ${claimKey} was recorded for a different check plan (${verdict}).`,
   }
 }
 

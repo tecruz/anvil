@@ -277,6 +277,25 @@ describe('PR body', () => {
     assert.match(body, /\| `npm run lint` \| FAIL \|/)
   })
 
+  test('names the directory a verification command ran in, and keeps the root implicit', () => {
+    const body = renderPrBody({
+      ...base,
+      ticket: ticket(),
+      verification: [
+        { command: 'node check.cjs', ok: true, dir: 'web' },
+        { command: 'node check.cjs', ok: false, dir: 'api' },
+        { command: 'npm test', ok: true, dir: '.' },
+      ],
+    })
+    assert.match(body, /\| `node check\.cjs` \(in `web`\) \| pass \|/)
+    assert.match(body, /\| `node check\.cjs` \(in `api`\) \| FAIL \|/)
+    assert.match(body, /\| `npm test` \| pass \|/)
+    // A caller that supplies only a command renders exactly as it did before.
+    const historical = renderPrBody({ ...base, ticket: ticket(), verification: [{ command: 'npm test', ok: true }] })
+    assert.match(historical, /\| `npm test` \| pass \|/)
+    assert.doesNotMatch(historical, /\(in /)
+  })
+
   test('says plainly when verification was not run', () => {
     const body = renderPrBody({ ...base, ticket: ticket() })
     assert.match(body, /Not run by anvil/)

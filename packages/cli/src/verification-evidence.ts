@@ -55,7 +55,26 @@ export type CurrentEvidenceRecord = {
   outcome: 'passed' | 'failed'
 }
 
+/**
+ * A bounded failure marker for an attempted verification that cannot be represented as a
+ * version 2 command record, such as a run with no verify command at all.
+ *
+ * It carries the same identity fields as a current record plus the completion timestamp, so
+ * the merge can order it against an earlier pass. It is never a verification result: readers
+ * may show it as history, but it can never produce a current verdict.
+ */
+export type EvidenceInvalidation = {
+  schemaVersion: 2
+  kind: 'invalidation'
+  claim: string
+  repository: string
+  completedAt: string
+  reason: string
+}
+
 export type EvidenceRecord = LegacyEvidenceRecord | CurrentEvidenceRecord
+/** Everything the evidence store may hold: a current record, legacy history, or a failure marker. */
+export type EvidenceEntry = EvidenceRecord | EvidenceInvalidation
 export type VerificationVerdict = 'current' | 'stale' | 'failed' | 'incomplete' | 'legacy'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -133,6 +152,24 @@ export function isLegacyEvidenceRecord(value: unknown): value is LegacyEvidenceR
     (value.exitCode as number) <= 0x7fffffff &&
     validTimestamp(value.timestamp)
   )
+}
+
+/** Validate a bounded failure marker. It is history, never a verification result. */
+export function isEvidenceInvalidation(value: unknown): value is EvidenceInvalidation {
+  if (!isRecord(value) || value.schemaVersion !== VERIFICATION_EVIDENCE_SCHEMA || value.kind !== 'invalidation') {
+    return false
+  }
+  return (
+    validBoundedText(value.claim, 120) &&
+    validHex(value.repository, 16, 16) &&
+    validTimestamp(value.completedAt) &&
+    validBoundedText(value.reason, 240)
+  )
+}
+
+/** Everything a reader or writer of the store may keep. */
+export function isEvidenceEntry(value: unknown): value is EvidenceEntry {
+  return isCurrentEvidenceRecord(value) || isLegacyEvidenceRecord(value) || isEvidenceInvalidation(value)
 }
 
 /** A digest over the exact commands and directory, so a changed plan is a different plan. */
@@ -237,8 +274,48 @@ export function verdictFor(record: EvidenceRecord, currentCommit: string | null)
   return failed ? 'failed' : 'current'
 }
 
-function byteLength(records: readonly EvidenceRecord[]): number {
+function byteLength(records: readonly EvidenceEntry[]): number {
   return Buffer.byteLength(`${JSON.stringify(records, null, 2)}\n`)
+}
+
+/** Completion time of anything ordered: a v2 record, a marker, or a legacy row. */
+function evidenceOrder(record: EvidenceEntry): string {
+  if (isEvidenceInvalidation(record)) return record.completedAt
+  if (isCurrentEvidenceRecord(record)) return record.completedAt
+  return (record as LegacyEvidenceRecord).timestamp
+}
+
+/** A failure, an unobserved exit or a marker: the result a capped tail must not hide. */
+function isFailureOrIncomplete(record: EvidenceEntry): boolean {
+  if (isEvidenceInvalidation(record)) return true
+  if (isCurrentEvidenceRecord(record)) {
+    return (
+      record.outcome === 'failed' ||
+      record.commands.some((command) => !command.exitObserved || command.exitCode === null || command.exitCode !== 0)
+    )
+  }
+  return (record as LegacyEvidenceRecord).exitCode !== 0
+}
+
+/**
+ * The shared newest-record decision: newer completion wins; at the same timestamp a
+ * failing or incomplete result wins over a pass, so a delayed writer cannot erase a failure.
+ * Positive means `left` is preferred.
+ */
+export function compareEvidencePreference(left: EvidenceEntry, right: EvidenceEntry): number {
+  const a = evidenceOrder(left)
+  const b = evidenceOrder(right)
+  if (a !== b) return a < b ? -1 : 1
+  return Number(isFailureOrIncomplete(left)) - Number(isFailureOrIncomplete(right))
+}
+
+/** The preferred record, or null for an empty list. */
+export function newestEvidenceRecord(records: readonly EvidenceEntry[]): EvidenceEntry | null {
+  let newest: EvidenceEntry | null = null
+  for (const record of records) {
+    if (newest === null || compareEvidencePreference(record, newest) > 0) newest = record
+  }
+  return newest
 }
 
 /**
@@ -247,37 +324,18 @@ function byteLength(records: readonly EvidenceRecord[]): number {
  * Completion order wins over claim order: a record written later describes a later check. A
  * same-millisecond tie keeps the failure so a capped tail cannot hide the interesting outcome.
  */
-export function selectVerificationRecords(all: readonly EvidenceRecord[]): EvidenceRecord[] {
-  const displayable = (record: EvidenceRecord): boolean =>
-    isCurrentEvidenceRecord(record) || isLegacyEvidenceRecord(record)
-  const order = (record: EvidenceRecord): string =>
-    isCurrentEvidenceRecord(record) ? record.completedAt : (record as LegacyEvidenceRecord).timestamp
-  const isFailure = (record: EvidenceRecord): boolean => {
-    if (isCurrentEvidenceRecord(record)) {
-      return (
-        record.outcome === 'failed' ||
-        record.commands.some((command) => !command.exitObserved || command.exitCode === null || command.exitCode !== 0)
-      )
-    }
-    const legacy = record as LegacyEvidenceRecord
-    return legacy.exitCode !== 0
-  }
-  const ordered = [...all].sort((left, right) => {
-    const a = order(left)
-    const b = order(right)
-    if (a !== b) return a < b ? -1 : 1
-    return Number(isFailure(right)) - Number(isFailure(left))
-  })
+export function selectVerificationRecords(all: readonly EvidenceEntry[]): EvidenceEntry[] {
+  const displayable = (record: EvidenceEntry): boolean =>
+    isCurrentEvidenceRecord(record) || isLegacyEvidenceRecord(record) || isEvidenceInvalidation(record)
+  // Ascending preference: oldest (and, at one timestamp, a pass) first, so `slice(-N)`
+  // keeps the newest result and a failure survives the retention boundary.
+  const ordered = [...all].sort(compareEvidencePreference)
   const valid = ordered.filter(displayable)
   const incomplete = ordered.filter((record) => !displayable(record))
   const validKept = valid.slice(-VERIFICATION_EVIDENCE_MAX_RECORDS)
   const quota = VERIFICATION_EVIDENCE_MAX_RECORDS - validKept.length
   const incompleteKept = quota > 0 ? incomplete.slice(-quota) : []
-  let records = [...validKept, ...incompleteKept].sort((left, right) => {
-    const a = order(left)
-    const b = order(right)
-    return a < b ? -1 : a > b ? 1 : 0
-  })
+  let records = [...validKept, ...incompleteKept].sort(compareEvidencePreference)
   while (byteLength(records) > VERIFICATION_EVIDENCE_MAX_BYTES && records.length > 0) {
     const rejected = records.findIndex((record) => !displayable(record))
     records = rejected >= 0 ? records.filter((_, index) => index !== rejected) : records.slice(1)
@@ -285,20 +343,39 @@ export function selectVerificationRecords(all: readonly EvidenceRecord[]): Evide
   return records
 }
 
+/** Repository plus claim: the identity a newer record supersedes. Legacy rows have none. */
+function evidenceIdentity(record: EvidenceEntry): { repository: string; claim: string } | null {
+  if (isCurrentEvidenceRecord(record) || isEvidenceInvalidation(record)) {
+    return { repository: record.repository, claim: record.claim }
+  }
+  return null
+}
+
 /**
  * Merge one run's records into what the store already holds.
  *
- * A newer version 2 record supersedes every older version 2 record for the same claim,
- * pass or fail: keeping an older pass beside a new failure would let `ship` pick the pass.
- * Claims this run did not touch keep their records, so a filtered `--key` run or one that
- * verified nothing cannot erase another claim's evidence. Legacy rows have no claim field
- * and stay as history. The result is bounded by {@link selectVerificationRecords}.
+ * Records are grouped by repository and claim, and only the newest completion survives for
+ * each identity -- a pass is never kept beside a newer failure, and a same-timestamp tie
+ * keeps the failure. A marker supersedes an earlier pass and a later pass supersedes the
+ * marker. Claims this run did not touch keep their records, so a filtered `--key` run or one
+ * that verified nothing cannot erase another claim's evidence. Legacy rows have no claim
+ * field and stay as history. The result is bounded by {@link selectVerificationRecords}.
  */
 export function mergeVerificationRecords(
-  existing: readonly EvidenceRecord[],
-  fresh: readonly EvidenceRecord[],
-): EvidenceRecord[] {
-  const superseded = new Set(fresh.filter(isCurrentEvidenceRecord).map((record) => record.claim))
-  const kept = existing.filter((record) => !(isCurrentEvidenceRecord(record) && superseded.has(record.claim)))
-  return selectVerificationRecords([...kept, ...fresh])
+  existing: readonly EvidenceEntry[],
+  fresh: readonly EvidenceEntry[],
+): EvidenceEntry[] {
+  const winners = new Map<string, EvidenceEntry>()
+  const unbound: EvidenceEntry[] = []
+  for (const record of [...existing, ...fresh]) {
+    const identity = evidenceIdentity(record)
+    if (identity === null) {
+      unbound.push(record)
+      continue
+    }
+    const key = `${identity.repository}\u0000${identity.claim}`
+    const current = winners.get(key)
+    if (current === undefined || compareEvidencePreference(record, current) > 0) winners.set(key, record)
+  }
+  return selectVerificationRecords([...unbound, ...winners.values()])
 }

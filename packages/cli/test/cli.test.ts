@@ -860,9 +860,22 @@ describe('playbook discover cache', () => {
 describe('anvil ship', () => {
   test('probes when the owner configured it, unless --skip-verify says otherwise', () => {
     // A documented setting that never reaches the pipeline is worse than no setting: the
-    // owner believes checks ran. The precedence is the whole contract.
+    // owner believes checks ran. The precedence is the whole contract:
+    // --skip-verify > --probe > features.probeCommands > off.
     const probe = (probeFlag: boolean, skipVerify: boolean, configured: boolean): boolean =>
       shouldProbe({ probeFlag, skipVerify, configured })
+    for (const skipVerify of [false, true]) {
+      for (const probeFlag of [false, true]) {
+        for (const configured of [false, true]) {
+          const expected = !skipVerify && (probeFlag || configured)
+          assert.equal(
+            probe(probeFlag, skipVerify, configured),
+            expected,
+            `probe=${String(probeFlag)} skip=${String(skipVerify)} configured=${String(configured)}`,
+          )
+        }
+      }
+    }
     assert.equal(probe(false, false, true), true, 'features.probeCommands runs the checks')
     assert.equal(probe(false, false, false), false, 'off by default')
     assert.equal(probe(true, false, false), true, '--probe still works')

@@ -110,6 +110,17 @@ export interface Claim {
      */
     sessionId?: string
     launchedAt?: string
+    /**
+     * A launch was reserved but its PID is not durably recorded yet.
+     *
+     * Written before the launcher starts and cleared only after the PID is persisted (or a
+     * launcher proves that no process started). An interrupted or indeterminate launch
+     * stays set, so Office dispatch refuses the claim instead of treating a null PID as
+     * "no agent".
+     */
+    launchPending?: boolean
+    /** When the pending launch reservation was written. */
+    launchPendingAt?: string
   }
   pr?: { number: number; url: string; state: string }
   lastVerifiedAt?: string
@@ -167,6 +178,12 @@ function claimIssue(value: unknown): string | null {
     if (!isNonEmptyString(agent.runner)) return 'agent.runner must be a non-empty string'
     for (const field of ['version', 'sessionId', 'launchedAt']) {
       if (agent[field] !== undefined && typeof agent[field] !== 'string') return `agent.${field} must be a string`
+    }
+    if (agent.launchPending !== undefined && typeof agent.launchPending !== 'boolean') {
+      return 'agent.launchPending must be a boolean'
+    }
+    if (agent.launchPendingAt !== undefined && typeof agent.launchPendingAt !== 'string') {
+      return 'agent.launchPendingAt must be a string'
     }
     if (agent.pid !== undefined && (typeof agent.pid !== 'number' || !Number.isFinite(agent.pid))) {
       return 'agent.pid must be a finite number'
@@ -776,6 +793,26 @@ export function claimAgentPid(claim: Claim): number | null {
 }
 
 /**
+ * What the registry records about a claim's agent PID.
+ *
+ * `malformed` is not the same as `absent`: a field exists but is not a usable PID, so
+ * refusing is the only safe answer. Treating it as absent would let a dispatch start a
+ * second agent beside one whose identity cannot be read.
+ */
+export type ClaimAgentPidState = 'absent' | 'valid' | 'malformed'
+
+export function claimAgentPidState(claim: Claim): ClaimAgentPidState {
+  const agent = claim.agent
+  if (agent === undefined || (agent.pid === undefined && agent.sessionId === undefined)) return 'absent'
+  return claimAgentPid(claim) === null ? 'malformed' : 'valid'
+}
+
+/** True while a launch is reserved but its PID is not durably recorded. */
+export function claimLaunchPending(claim: Claim): boolean {
+  return claim.agent?.launchPending === true
+}
+
+/**
  * Default worktree root.
  *
  * Deliberately *outside* the repository, in a short sibling directory. Nesting worktrees
@@ -980,6 +1017,20 @@ export async function claimTicket(options: ClaimOptions): Promise<ClaimResult> {
     // The registry update is the last fallible step, and it runs under the repository
     // claims lock so a concurrent claim in another process cannot overwrite this one.
     await updateClaims(repoRoot, (registry) => {
+      // A different branch prefix or worktree root can produce a new worktree for a key
+      // that is already active. Replacing it would silently invalidate the claim an Office
+      // dispatch (or a running agent) is using, so an active incarnation is never replaced.
+      const existing = registry.claims.find((c) => c.key === claim.key && c.state === 'active')
+      if (existing !== undefined) {
+        throw new AnvilError(
+          ErrorCode.PreflightFailed,
+          `Refusing to claim ${claim.key}: an active claim already exists for it`,
+          {
+            hint: 'Release the existing claim first, or use a different ticket key.',
+            details: { key: claim.key, existingWorktree: existing.worktreePath, existingBranch: existing.branch },
+          },
+        )
+      }
       registry.claims = [...registry.claims.filter((c) => c.key !== claim.key), claim]
     })
 
@@ -1130,7 +1181,7 @@ export async function releaseClaim(options: ReleaseOptions): Promise<ReleaseResu
 }
 
 /** The identity fields that make a claim the incarnation a caller validated. */
-function sameClaimIncarnation(left: Claim, right: Claim): boolean {
+export function sameClaimIncarnation(left: Claim, right: Claim): boolean {
   return (
     left.key === right.key &&
     left.branch === right.branch &&

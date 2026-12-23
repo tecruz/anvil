@@ -15,10 +15,11 @@
 
 import { fstatSync } from 'node:fs'
 import { join } from 'node:path'
-import { AnvilError, ErrorCode, runProcess } from '@anvil/core'
+import { AnvilError, ErrorCode, processTerminationEstablished, runProcess, TEARDOWN_UNCERTAIN_CODE } from '@anvil/core'
 import { readPrivateStoreRecord, writePrivateStoreFileOnce } from '@anvil/derive'
 import type { DispatchContainment } from './dispatch-containment.ts'
-import { type DispatchSelection, verifyDispatchSelection } from './dispatch-selections.ts'
+import { DispatchEventDecoder } from './dispatch-events.ts'
+import { type DispatchClaimCheck, type DispatchSelection, verifyDispatchInstance } from './dispatch-selections.ts'
 import {
   createDispatchBlock,
   createDispatchReceipt,
@@ -105,6 +106,8 @@ export interface DispatchLaunchRequest {
   passFds?: readonly number[]
   /** Called once with the direct child's pid as soon as it exists. */
   onSpawn: (pid: number | undefined) => void
+  /** Observe the child's bounded output as it is read. Never required to be called. */
+  onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void
 }
 
 export type DispatchLaunchRun = (request: DispatchLaunchRequest) => Promise<{ exitCode: number }>
@@ -118,6 +121,7 @@ const defaultRun: DispatchLaunchRun = (request) =>
     signal: request.signal,
     ...(request.passFds === undefined ? {} : { passFds: request.passFds }),
     onSpawn: request.onSpawn,
+    ...(request.onOutput === undefined ? {} : { onOutput: request.onOutput }),
   })
 
 /** The sandboxed command, already built for this host by the caller. */
@@ -151,6 +155,11 @@ export interface LaunchDispatchOptions {
    */
   verifyClaim?: () => { ok: true } | { ok: false; detail: string }
   verifyMembership?: () => Promise<boolean>
+  /**
+   * The complete asynchronous target revalidation, run under the locks before the final
+   * synchronous checks. Omitted by callers that have no live repository/registry.
+   */
+  verifyTarget?: () => Promise<DispatchClaimCheck>
   isCurrent?: () => boolean
   /**
    * A directory descriptor already pinned to the selected worktree. It is re-proved
@@ -174,6 +183,12 @@ export interface LaunchDispatchOptions {
   prepare?: (order: DispatchOrder) => { ok: true; passFds?: readonly number[] } | { ok: false; detail: string }
   runtimeMs?: number
   outputBytes?: number
+  /**
+   * How long a confirmed pending permission request may remain unanswered before the
+   * launch starts bounded cancellation. It is a grace for the agent's own reply, never an
+   * inference: nothing cancels without a structured request. Injected by tests.
+   */
+  permissionGraceMs?: number
   signal?: AbortSignal
   now?: () => Date
   run?: DispatchLaunchRun
@@ -186,10 +201,59 @@ export interface DispatchLaunchResult {
   outcome: DispatchLaunchOutcome
   detail: string
   exitCode: number | null
+  /**
+   * What the structured stream said about permissions. `denied` is not success: the run
+   * completed without an action the agent asked for, so its exit code alone must not be
+   * read as the assigned work being done.
+   */
+  permission?: 'wait' | 'denied' | 'resolved' | null
 }
 
 /** Outcomes that mean no child may still be running, so the claim's block can end. */
 const RESOLVED_OUTCOMES: readonly DispatchOrderState[] = ['REFUSED', 'COMPLETED', 'TIMED-OUT', 'CANCELLED-RUNNING']
+
+/** The parts of an error a launch classification needs, flattened from its cause chain. */
+interface DispatchErrorFacts {
+  code?: string | undefined
+  name?: string | undefined
+  killed?: boolean | undefined
+  /** True only when the runner proved that nothing it started is still running. */
+  terminationEstablished: boolean
+}
+
+/**
+ * One error and its causes, nearest first.
+ *
+ * `runProcess` wraps some child failures in an `AnvilError`, so the outer code is
+ * `INTERNAL` even when the underlying failure is an abort, a timeout or a buffer cap. The
+ * classification has to use what actually happened, not the wrapper.
+ *
+ * `terminationEstablished` is read from the structured fact the runner attaches, never
+ * from a message: text that merely resembles an abort, a timeout or an output cap is not
+ * evidence that a process tree stopped.
+ */
+function errorFactsChain(error: unknown): DispatchErrorFacts[] {
+  const chain: DispatchErrorFacts[] = []
+  let current: unknown = error
+  for (let depth = 0; depth < 4 && current !== null && typeof current === 'object'; depth += 1) {
+    const value = current as DispatchErrorFacts & { cause?: unknown }
+    chain.push({
+      code: value.code,
+      name: value.name,
+      killed: value.killed,
+      terminationEstablished: processTerminationEstablished(value),
+    })
+    current = value.cause
+  }
+  return chain
+}
+
+function chainMatches(
+  chain: readonly DispatchErrorFacts[],
+  predicate: (facts: DispatchErrorFacts) => boolean,
+): boolean {
+  return chain.some((facts) => predicate(facts))
+}
 
 /**
  * Launch one approved order, or refuse it before a spawn.
@@ -200,12 +264,31 @@ const RESOLVED_OUTCOMES: readonly DispatchOrderState[] = ['REFUSED', 'COMPLETED'
  * that moment a spawn may have happened.
  */
 export async function launchDispatchOrder(options: LaunchDispatchOptions): Promise<DispatchLaunchResult> {
+  return launchDispatchOrderWithLock(options, false)
+}
+
+/**
+ * The same launch for a caller that already holds the global and claim locks.
+ *
+ * The approval handoff is the only caller: it committed the typed approval under those
+ * locks and must continue through the pre-spawn decision and the durable block without
+ * releasing them, so startup recovery cannot mistake a live approval for a crash leftover.
+ * Direct tests and other callers keep using {@link launchDispatchOrder}.
+ */
+export async function launchDispatchOrderLocked(options: LaunchDispatchOptions): Promise<DispatchLaunchResult> {
+  return launchDispatchOrderWithLock(options, true)
+}
+
+async function launchDispatchOrderWithLock(
+  options: LaunchDispatchOptions,
+  alreadyLocked: boolean,
+): Promise<DispatchLaunchResult> {
   const now = options.now ?? (() => new Date())
   const run = options.run ?? defaultRun
   const claimIdentity = dispatchClaimIdentity(options.selection)
   const { store, orderId } = options
 
-  return withDispatchLock({ store, claimIdentity }, async () => {
+  const launch = async (): Promise<DispatchLaunchResult> => {
     // A crash can leave a block behind an order that is provably past it (a terminal
     // outcome, or an approval that never spawned). Reconcile before reading this order so
     // such a leftover cannot refuse a legitimate launch, and so a retried order is seen in
@@ -249,8 +332,12 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
       if (!matches) return refuse('selection-changed')
     }
 
+    if (options.verifyTarget !== undefined && options.containment.ok && options.preflight?.ok !== false) {
+      const target = await options.verifyTarget()
+      if (!target.ok) return refuse(target.code)
+    }
     if (options.verifyMembership && options.containment.ok && options.preflight?.ok !== false) {
-      if (!verifyDispatchSelection(options.selection).ok) return refuse('selection-changed')
+      if (!verifyDispatchInstance(options.selection).ok) return refuse('selection-changed')
       try {
         if (!(await options.verifyMembership())) return refuse('claim-membership-unverified')
       } catch {
@@ -260,13 +347,13 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
     // Nothing may yield between the final snapshot/identity checks and the spawn.
     if (options.signal?.aborted) return refuse('session-shutdown')
     if (options.isCurrent && !options.isCurrent()) return refuse('selection-changed')
-    const verified = verifyDispatchSelection(options.selection)
+    const verified = verifyDispatchInstance(options.selection)
     if (!verified.ok) return refuse('selection-changed')
     if (options.verifyClaim !== undefined) {
       const claim = options.verifyClaim()
       if (!claim.ok) return refuse(claim.detail)
     }
-    if (!options.containment.ok) return refuse('containment-unavailable')
+    if (!options.containment.ok) return refuse(options.containment.code)
     // The caller's own preflight first: "no agent binary" is more precise than the
     // "unknown version" it would imply, and a bad credential is not a version problem.
     if (options.preflight !== undefined && !options.preflight.ok) return refuse(options.preflight.detail)
@@ -284,6 +371,7 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
       claimKey: options.selection.claimKey,
       branch: options.selection.branch,
       ticket: options.selection.ticket,
+      exceptOrderId: orderId,
     })
     if (hold !== null) return refuse(hold.kind === 'unreadable' ? 'claim-blocked-unreadable' : 'claim-blocked')
 
@@ -333,6 +421,36 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
     let exitCode: number | null = null
     let outcome: DispatchOrderState = 'UNKNOWN'
     let detail = 'ambiguous-outcome'
+    let permission: DispatchLaunchResult['permission'] = null
+    const events = new DispatchEventDecoder()
+    const runAbort = new AbortController()
+    const forwardAbort = (): void => runAbort.abort()
+    if (options.signal?.aborted === true) runAbort.abort()
+    options.signal?.addEventListener('abort', forwardAbort, { once: true })
+    let permissionTimer: NodeJS.Timeout | undefined
+    let permissionBlocked = false
+    const clearPermissionTimer = (): void => {
+      if (permissionTimer === undefined) return
+      clearTimeout(permissionTimer)
+      permissionTimer = undefined
+    }
+    /**
+     * A structured request is the only thing that can start the bounded cancellation.
+     * The grace lets the agent's own reply arrive first; nothing is inferred from silence.
+     */
+    const observePermissionState = (): void => {
+      if (!events.hasPendingPermission()) {
+        clearPermissionTimer()
+        return
+      }
+      if (permissionTimer !== undefined || permissionBlocked) return
+      permissionTimer = setTimeout(() => {
+        permissionTimer = undefined
+        if (!events.hasPendingPermission()) return
+        permissionBlocked = true
+        runAbort.abort()
+      }, options.permissionGraceMs ?? 2_000)
+    }
     try {
       const result = await run({
         file: command.file,
@@ -341,7 +459,7 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
         env: command.env,
         timeoutMs: options.runtimeMs ?? DISPATCH_LIMITS.runtimeMs,
         maxBuffer: options.outputBytes ?? DISPATCH_LIMITS.outputBytes,
-        signal: options.signal ?? new AbortController().signal,
+        signal: runAbort.signal,
         ...(options.worktreeFd === undefined && preparedFds.length === 0
           ? {}
           : { passFds: [...(options.worktreeFd === undefined ? [] : [options.worktreeFd]), ...preparedFds] }),
@@ -361,47 +479,123 @@ export async function launchDispatchOrder(options: LaunchDispatchOptions): Promi
             // DISPATCHED-UNCERTAIN until an outcome or a resolution is recorded.
           }
         },
+        onOutput: (stream, chunk) => {
+          // Only the structured stdout stream is a permission signal. Stderr text is never
+          // parsed into a wait or a denial: the pinned contract does not establish one.
+          if (stream !== 'stdout') return
+          events.push(chunk)
+          observePermissionState()
+        },
       })
       exitCode = result.exitCode
       detail = `exit-code:${result.exitCode}`
       // The child finished; a non-zero exit is still a completed run, recorded with its code.
       outcome = 'COMPLETED'
     } catch (error) {
-      const failure = error as { code?: string; name?: string; message?: string; killed?: boolean }
-      if (failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      const chain = errorFactsChain(error)
+      // The *reason* is a structured fact (a name, a code, a killed flag). The *proof that
+      // the process stopped* is separate: only the runner's termination fact establishes
+      // it. A message that happens to say "aborted", "maxBuffer" or "timed out" is never
+      // read as either.
+      const aborted = chainMatches(chain, (facts) => facts.name === 'AbortError' || facts.code === 'ABORT_ERR')
+      const outputCap = chainMatches(chain, (facts) => facts.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+      const timedOut = chainMatches(chain, (facts) => facts.killed === true)
+      const spawnFailed = chainMatches(chain, (facts) => facts.code === 'ENOENT' || facts.code === 'EACCES')
+      const terminationEstablished = chainMatches(chain, (facts) => facts.terminationEstablished)
+      const teardownUncertain = chainMatches(
+        chain,
+        (facts) => facts.code === TEARDOWN_UNCERTAIN_CODE || facts.name === 'TeardownUncertainError',
+      )
+      if (teardownUncertain) {
+        // The reason for stopping is known, but not that the child tree stopped. Never
+        // record that as a resolved cancellation, timeout or permission outcome.
+        outcome = 'UNKNOWN'
+        detail = permissionBlocked
+          ? 'permission-wait-teardown-uncertain'
+          : aborted
+            ? 'cancelled-teardown-uncertain'
+            : timedOut
+              ? 'runtime-cap-teardown-uncertain'
+              : 'teardown-uncertain'
+      } else if (outputCap && terminationEstablished) {
         outcome = 'CANCELLED-RUNNING'
         detail = 'output-cap'
-      } else if (failure.name === 'AbortError' || failure.code === 'ABORT_ERR') {
-        // runProcess settles only after its bounded teardown, so the tree was stopped.
+      } else if (permissionBlocked) {
+        // This was a permission block, not an ordinary runtime expiration or an operator
+        // cancellation -- but only an abort that also carries the runner's termination
+        // proof is affirmative evidence that the bounded teardown completed. An
+        // unclassified rejection, or a lookalike abort without that proof, after the timer
+        // fired stays uncertain: it proves neither a resolved wait nor a stopped tree.
+        if (aborted && terminationEstablished) {
+          outcome = 'TIMED-OUT'
+          detail = 'permission-wait'
+        } else {
+          outcome = 'UNKNOWN'
+          detail = 'permission-wait-unconfirmed'
+        }
+      } else if (aborted && terminationEstablished) {
+        // runProcess settles only after its bounded teardown, and the termination fact
+        // records that it established one. This covers an Office shutdown and any other
+        // cancellation, never a permission block (handled above) and never an inference
+        // from elapsed time or from an error's wording.
         outcome = 'CANCELLED-RUNNING'
         detail = 'cancelled-after-teardown'
-      } else if (failure.killed === true || /timed out/.test(failure.message ?? '')) {
+      } else if (timedOut && terminationEstablished) {
         outcome = 'TIMED-OUT'
-        detail = 'runtime-cap'
-      } else if (failure.code === 'ENOENT' || failure.code === 'EACCES') {
+        detail = events.hasPendingPermission() ? 'permission-wait' : 'runtime-cap'
+      } else if (spawnFailed && terminationEstablished) {
         // The executable never started, so this is a known pre-spawn failure.
         outcome = 'REFUSED'
         detail = 'spawn-failed'
       } else {
+        // Includes an abort, output cap or timeout without termination proof: their
+        // reason is recognized, but the tree is not proven stopped, so they stay
+        // uncertain rather than manufacturing a resolved outcome.
         outcome = 'UNKNOWN'
-        detail = 'ambiguous-outcome'
+        detail = outputCap ? 'output-cap-unconfirmed' : 'ambiguous-outcome'
       }
+    } finally {
+      clearPermissionTimer()
+      options.signal?.removeEventListener('abort', forwardAbort)
+      events.end()
     }
+
+    const observed = events.observation()
+    // Overflow means requests were dropped: the stream cannot establish a positive
+    // resolution, so the classification stays conservatively at "wait".
+    permission = observed.overflow
+      ? 'wait'
+      : observed.pending.length > 0
+        ? 'wait'
+        : observed.denied > 0
+          ? 'denied'
+          : observed.granted > 0
+            ? 'resolved'
+            : null
 
     if (outcome === 'UNKNOWN') {
       // Never record success or a guess: the receipt keeps its header only, and the block
       // stays until the operator records a resolution.
-      return { orderId, outcome: 'UNCERTAIN', detail, exitCode }
+      return { orderId, outcome: 'UNCERTAIN', detail, exitCode, permission }
     }
 
     try {
-      finalizeDispatchReceipt({ store, orderId, outcome, at: now().toISOString(), detail })
+      finalizeDispatchReceipt({
+        store,
+        orderId,
+        outcome,
+        at: now().toISOString(),
+        detail,
+        ...(permission === null ? {} : { permission }),
+      })
       transitionOrder({ store, orderId, to: outcome, now: now(), detail })
     } catch {
       // The outcome could not be recorded. The order stays uncertain, never success.
-      return { orderId, outcome: 'UNCERTAIN', detail: 'outcome-record-failed', exitCode }
+      return { orderId, outcome: 'UNCERTAIN', detail: 'outcome-record-failed', exitCode, permission }
     }
     if (RESOLVED_OUTCOMES.includes(outcome)) releaseDispatchBlock({ store, claimIdentity, orderId })
-    return { orderId, outcome, detail, exitCode }
-  })
+    return { orderId, outcome, detail, exitCode, permission }
+  }
+  if (alreadyLocked) return launch()
+  return withDispatchLock({ store, claimIdentity }, launch)
 }

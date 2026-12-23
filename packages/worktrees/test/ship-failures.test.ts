@@ -193,6 +193,48 @@ describe('ship: shared verification plan', () => {
     assert.ok(calls[0]?.cwd.replace(/\\/g, '/').endsWith('/ci'), `declared directory wins: ${calls[0]?.cwd}`)
     assert.ok(!calls[1]?.cwd.replace(/\\/g, '/').endsWith('/ci'))
     assert.match(result.stages.find((stage) => stage.name === 'verify')?.detail ?? '', /declared by owner/)
+    // The record keeps the directory beside the command, with the root normalized to `.`.
+    assert.deepEqual(
+      result.verification?.map((entry) => [entry.command, entry.dir]),
+      [
+        ['npm run verify:ci', 'ci'],
+        ['npm run verify', '.'],
+      ],
+    )
+  })
+
+  test('an identical command failing in one directory attributes the failure to that directory', async () => {
+    // A monorepo commonly runs the same command in several packages. Without the directory
+    // beside the result, "node check.cjs failed" does not say which package broke, and the
+    // one that passed looks equally guilty.
+    const { repo } = makeRepoWithOrigin()
+    const transport = recordingTransport({})
+    const { worktreePath } = await claimAndCommit(repo)
+    const options = shipOptions(repo, worktreePath, transport)
+    options.verificationPlan = [
+      { cmd: 'node check.cjs', dir: 'web' },
+      { cmd: 'node check.cjs', dir: 'api' },
+    ]
+    options.run = async (_command, cwd) =>
+      cwd.replace(/\\/g, '/').endsWith('/web')
+        ? { ok: true, code: 0, stdout: '', stderr: '' }
+        : { ok: false, code: 1, stdout: '', stderr: 'api check failed' }
+
+    const result = await ship(options)
+
+    assert.equal(result.ok, false)
+    const verify = result.stages.find((stage) => stage.name === 'verify')
+    assert.equal(verify?.ok, false)
+    assert.match(verify?.detail ?? '', /1 command\(s\) failed: node check\.cjs in api/)
+    assert.deepEqual(
+      result.verification?.map((entry) => [entry.command, entry.dir, entry.ok]),
+      [
+        ['node check.cjs', 'web', true],
+        ['node check.cjs', 'api', false],
+      ],
+    )
+    assert.deepEqual(result.commandsRun, ['node check.cjs', 'node check.cjs'])
+    assert.equal(transport.calls.filter((call) => call.startsWith('push')).length, 0)
   })
 })
 

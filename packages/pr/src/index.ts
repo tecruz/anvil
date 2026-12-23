@@ -193,6 +193,19 @@ export function codeownersFor(profile: ProjectProfile, read: (rel: string) => st
 // PR body
 // ---------------------------------------------------------------------------
 
+/**
+ * One command a ship actually ran, with the directory it ran in.
+ *
+ * `dir` is optional and repo-relative (`.` is the repository root) so a historical
+ * caller that only knows a command keeps working unchanged.
+ */
+export interface PrVerificationResult {
+  command: string
+  ok: boolean
+  detail?: string
+  dir?: string
+}
+
 export interface PrBodyInput {
   ticket: Ticket
   risk: RiskAnalysis
@@ -201,7 +214,7 @@ export interface PrBodyInput {
   /** Commands the project documents, so the reviewer knows what "verified" meant. */
   verifyCommands: string[]
   /** Test results, when `ship` actually ran them. */
-  verification?: { command: string; ok: boolean; detail?: string }[]
+  verification?: PrVerificationResult[]
   /**
    * Commit the owner's verification policy pinned, when one exists. The PR body, the CLI
    * result and the dashboard all name this same commit rather than a branch tip.
@@ -249,7 +262,10 @@ export function renderPrBody(input: PrBodyInput): string {
     out.push('| Command | Result |')
     out.push('| --- | --- |')
     for (const v of verification) {
-      out.push(`| \`${v.command}\` | ${v.ok ? 'pass' : 'FAIL'} |`)
+      // A monorepo runs the same command in several directories; the directory is the
+      // part that tells a reviewer which one failed. Root stays implicit.
+      const where = v.dir === undefined || v.dir === '.' ? '' : ` (in \`${v.dir}\`)`
+      out.push(`| \`${v.command}\`${where} | ${v.ok ? 'pass' : 'FAIL'} |`)
     }
     out.push('')
   } else if (input.verifyCommands.length > 0) {

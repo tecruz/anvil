@@ -46,7 +46,7 @@ export interface VerificationEvidence {
   revision: string | null
   exitCode: number | null
   timestamp: string | null
-  /** Whether this record's commit equals the one sampled at dashboard startup; null if unknown. */
+  /** Whether this record's commit equals the commit sampled for this snapshot; null when either side is unknown. */
   matchesCurrent: boolean | null
   /** 1 rows cannot prove an immutable tree; only format 2 can be current. */
   format: 1 | 2
@@ -57,6 +57,8 @@ export interface VerificationEvidence {
   planDigest: string | null
   /** Claim the check ran for, when the record binds one. */
   claim: string | null
+  /** Repository digest the record is bound to; null for legacy rows, which carry none. */
+  repository: string | null
   /** False when the worktree was dirty or moved during the check. */
   clean: boolean | null
 }
@@ -88,7 +90,7 @@ export interface DashboardSnapshot {
     /** Best verdict across bounded records; 'none' means there was nothing to judge. */
     verdict: VerificationVerdict | 'none'
     reason: string
-    /** Revision sampled once by the CLI when the dashboard started, never on a page load. */
+    /** Revision sampled by the CLI for this snapshot; an explicit refresh samples HEAD again, page loads reuse it. */
     currentRevision: string | null
     /** Records present in the store but too incomplete to display as facts. */
     incompleteCount: number
@@ -112,7 +114,13 @@ export interface LoadSnapshotOptions {
   readStaged: () => StagedView
   /** Optional, opt-in source of bounded verification facts; the dashboard never runs commands. */
   readVerification?: () => unknown[] | Promise<unknown[]>
-  /** Sampled by the CLI at startup and again on an explicit refresh, so a page load never launches git. */
+  /**
+   * The repository digest this snapshot is authoritative for. Repository-bound evidence
+   * for any other repository is ignored, so a shared or hand-edited file cannot let one
+   * repository's `local-1` supersede another's.
+   */
+  verificationRepository?: string | null
+  /** Sampled by the CLI for this snapshot and again on an explicit refresh, so a page load never launches git. */
   currentRevision?: string | null
   now?: () => Date
 }
@@ -234,6 +242,7 @@ function parseLegacy(value: unknown, currentCommit: string | null): Verification
     cwd: null,
     planDigest: null,
     claim: null,
+    repository: null,
     clean: null,
   }
 }
@@ -290,15 +299,84 @@ function parseCurrent(value: unknown, currentCommit: string | null): Verificatio
     cwd: value.cwd,
     planDigest: value.planDigest,
     claim: value.claim,
+    repository: value.repository.toLowerCase(),
     clean: value.clean,
   }
 }
 
+/**
+ * Read a failure marker as history. It names an attempted verification that could not be
+ * represented, so it can invalidate an earlier pass but can never be a current verdict.
+ */
+function parseInvalidation(value: unknown): VerificationEvidence | null {
+  if (!isRecord(value) || value.schemaVersion !== 2 || value.kind !== 'invalidation') return null
+  if (!validBoundedText(value.claim, 120) || !validHex(value.repository, 16, 16)) return null
+  if (!validTimestamp(value.completedAt) || !validBoundedText(value.reason, 240)) return null
+  return {
+    command: `invalidation: ${value.reason}`.slice(0, 200),
+    revision: null,
+    exitCode: null,
+    timestamp: value.completedAt,
+    matchesCurrent: null,
+    format: 2,
+    verdict: 'stale',
+    cwd: null,
+    planDigest: null,
+    claim: value.claim,
+    repository: value.repository.toLowerCase(),
+    clean: false,
+  }
+}
+
+/** At one timestamp, a worse verdict wins so a failure is never hidden by a pass. */
+const VERDICT_TIE_RANK: Record<VerificationVerdict, number> = {
+  legacy: 0,
+  current: 1,
+  stale: 2,
+  incomplete: 3,
+  failed: 4,
+}
+
+/**
+ * One row per claim: the newest, or the worse at the same timestamp.
+ *
+ * The evidence file is merged per claim, but conflicting history can still be present
+ * (hand-edited files, legacy writers, an older row beside a newer invalidation). Aggregating
+ * over every row would let an older `current` row obscure the newer invalidation that
+ * superseded it, so the comparison happens per claim first.
+ */
+function newestPerClaim(evidence: readonly VerificationEvidence[]): VerificationEvidence[] {
+  const latest = new Map<string, VerificationEvidence>()
+  const unbound: VerificationEvidence[] = []
+  for (const item of evidence) {
+    if (item.claim === null) {
+      unbound.push(item)
+      continue
+    }
+    // A claim name is only unique inside its repository. Grouping by the name alone would
+    // let repository B's newer record supersede repository A's record for `local-1`.
+    const identity = `${item.repository ?? ''}\u0000${item.claim}`
+    const previous = latest.get(identity)
+    if (previous === undefined) {
+      latest.set(identity, item)
+      continue
+    }
+    const newer =
+      item.timestamp !== previous.timestamp
+        ? (item.timestamp ?? '') > (previous.timestamp ?? '')
+        : VERDICT_TIE_RANK[item.verdict] > VERDICT_TIE_RANK[previous.verdict]
+    if (newer) latest.set(identity, item)
+  }
+  return [...unbound, ...latest.values()]
+}
+
 function bestVerdict(evidence: readonly VerificationEvidence[]): VerificationVerdict | 'none' {
   // A failure at the current commit outranks another claim's pass: the aggregate must not
-  // call the repository current while a recorded check for it failed.
+  // call the repository current while a recorded check for it failed. Each claim is
+  // represented by its newest record first, so a superseded row cannot mask its successor.
+  const considered = newestPerClaim(evidence)
   for (const verdict of ['failed', 'current', 'incomplete', 'stale', 'legacy'] as const) {
-    if (evidence.some((item) => item.verdict === verdict)) return verdict
+    if (considered.some((item) => item.verdict === verdict)) return verdict
   }
   return 'none'
 }
@@ -338,9 +416,21 @@ async function verificationSource(options: LoadSnapshotOptions): Promise<Dashboa
     // `headRevision` samples a commit only. A `-dirty` suffix describes a worktree and can name
     // two different trees, so it is never treated as the current commit.
     const currentCommit = currentRevision === null ? null : currentRevision.replace(/-dirty$/i, '').toLowerCase()
-    const parsed = records.map((value) => parseCurrent(value, currentCommit) ?? parseLegacy(value, currentCommit))
+    const expectedRepository = options.verificationRepository?.toLowerCase() ?? null
+    // Keep legacy rows (no repository) and malformed rows (so they count as incomplete), but
+    // drop a readable v2 row that explicitly belongs to another repository.
+    const considered =
+      expectedRepository === null
+        ? records
+        : records.filter((value) => {
+            if (!isRecord(value) || value.schemaVersion !== 2) return true
+            return typeof value.repository !== 'string' || value.repository.toLowerCase() === expectedRepository
+          })
+    const parsed = considered.map(
+      (value) => parseCurrent(value, currentCommit) ?? parseInvalidation(value) ?? parseLegacy(value, currentCommit),
+    )
     const evidence = parsed.filter((item): item is VerificationEvidence => item !== null).slice(-20)
-    const incompleteCount = records.length - evidence.length
+    const incompleteCount = considered.length - evidence.length
     if (evidence.length === 0) {
       const reason =
         incompleteCount > 0

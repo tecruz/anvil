@@ -10,10 +10,12 @@
  * Set ANVIL_DISPATCH_SMOKE_MODEL (e.g. `openrouter/z-ai/glm-5.3:free`) to run on a free
  * model instead of the fixed paid one.
  *
- * The scenarios cover more than a happy path: a hostile project configuration must change
- * nothing, a recorded live agent must refuse before a spawn, and the runtime and abort caps
- * must record TIMED-OUT and CANCELLED-RUNNING. A permission wait has no real path here:
- * the CLI-owned config denies unlisted tools instead of asking.
+ * The scenarios cover more than a happy path: the full Office acceptance path (HTTP
+ * preview/accept/order, then the typed terminal review), a hostile project configuration
+ * that must change nothing, a recorded live agent that must refuse before a spawn, and the
+ * runtime and abort caps that must record TIMED-OUT and CANCELLED-RUNNING. A permission
+ * wait has no fabricated case here: the pinned 2.3.0 permission-event contract is not yet
+ * established, and a synthetic fixture would not be real-binary evidence.
  */
 
 import assert from 'node:assert/strict'
@@ -21,21 +23,29 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough, Writable } from 'node:stream'
 import { after, describe, test } from 'node:test'
 import { runProcess } from '@anvil/core'
-import type { OfficeSnapshot } from '@anvil/dashboard'
-import { claimStatuses, writeClaims } from '@anvil/worktrees'
+import { createOfficeServer, type OfficeServerHandle, type OfficeSnapshot } from '@anvil/dashboard'
+import { claimStatuses, readClaims, writeClaims } from '@anvil/worktrees'
 import { DISPATCH_MODEL_HOST } from '../src/office/dispatch-agent.ts'
 import {
   createDispatchRuntime,
   type DispatchRuntime,
   type DispatchRuntimeOptions,
 } from '../src/office/dispatch-runtime.ts'
-import { buildDispatchSelections, type DispatchSelection } from '../src/office/dispatch-selections.ts'
+import {
+  buildDispatchSelections,
+  type DispatchSelection,
+  verifyDispatchSelection,
+} from '../src/office/dispatch-selections.ts'
+import { createDispatchSession } from '../src/office/dispatch-session.ts'
 import {
   createOrder,
   type DispatchStore,
+  dispatchClaimIdentity,
   prepareDispatchStore,
+  readDispatchBlock,
   readDispatchReceipt,
   readOrder,
   transitionOrder,
@@ -64,6 +74,7 @@ interface LinkedClaim {
   claimWorktree: string
   store: DispatchStore
   selection: DispatchSelection
+  snapshot: OfficeSnapshot
 }
 
 /**
@@ -78,6 +89,7 @@ async function linkedClaim(options: { agentPid?: number } = {}): Promise<LinkedC
     execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
   mkdirSync(mainRepo)
   git(mainRepo, 'init', '--quiet', '--initial-branch=main')
+  git(mainRepo, 'remote', 'add', 'origin', 'https://github.com/tecruz/anvil.git')
   writeFileSync(join(mainRepo, 'README.md'), '# Smoke fixture\n')
   git(mainRepo, 'add', '.')
   git(
@@ -94,7 +106,7 @@ async function linkedClaim(options: { agentPid?: number } = {}): Promise<LinkedC
   const key = 'gh-smoke'
   const branch = `${key}-fix`
   git(mainRepo, 'worktree', 'add', '--quiet', '-b', branch, claimWorktree)
-  const ticket = { provider: 'github', id: '1', key }
+  const ticket = { provider: 'github', id: '1', key, url: 'https://github.com/tecruz/anvil/issues/1' }
   writeClaims(mainRepo, {
     schemaVersion: 1,
     claims: [
@@ -161,7 +173,7 @@ async function linkedClaim(options: { agentPid?: number } = {}): Promise<LinkedC
   }
   const selection = [...buildDispatchSelections(snapshot).selections.values()][0]
   assert.ok(selection, 'the linked claim must be selectable')
-  return { mainRepo, claimWorktree, store, selection }
+  return { mainRepo, claimWorktree, store, selection, snapshot }
 }
 
 function approved(store: DispatchStore, selection: DispatchSelection): { orderId: string; instructionDigest: string } {
@@ -177,6 +189,12 @@ function runtimeFor(store: DispatchStore, overrides: Partial<DispatchRuntimeOpti
     env: process.env,
     runtimeMs: 300_000,
     outputBytes: 1024 * 1024,
+    // The opt-in acceptance harness is a controlled execution path: it is the run that
+    // collects the pinned-contract evidence, so it may declare the contract verified.
+    // Production wiring never sets this.
+    permissionContractVerified: true,
+    // The same complete target revalidation the production Office wiring supplies.
+    verifyTarget: (selection) => verifyDispatchSelection(selection, { verifyMembership: true }),
     // A free model keeps the opt-in smoke from spending credits; without it the fixed
     // (paid) model is used, as in production.
     ...(process.env.ANVIL_DISPATCH_SMOKE_MODEL === undefined ? {} : { model: process.env.ANVIL_DISPATCH_SMOKE_MODEL }),
@@ -195,7 +213,121 @@ function receiptOutcome(store: DispatchStore, orderId: string): string {
   return receipt.outcome === null ? 'header-only' : receipt.outcome.outcome
 }
 
+function receiptDetail(store: DispatchStore, orderId: string): string | null {
+  const receipt = readDispatchReceipt(store, orderId)
+  return receipt.state === 'present' ? (receipt.outcome?.detail ?? null) : null
+}
+
+/** One dispatch POST to the real listener, with the session cookie and exact origin. */
+function post(
+  server: OfficeServerHandle,
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  return fetch(new URL(path, server.url), {
+    method: 'POST',
+    headers: {
+      cookie: `${server.cookieName}=${server.token}`,
+      origin: `http://127.0.0.1:${server.port}`,
+      'content-type': 'application/json',
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  })
+}
+
+/** Wait for the order to leave the pre-spawn states; the launch records exactly one outcome. */
+async function waitForTerminal(store: DispatchStore, orderId: string, timeoutMs = 600_000): Promise<string> {
+  const terminal = new Set(['COMPLETED', 'TIMED-OUT', 'CANCELLED-RUNNING', 'REFUSED', 'UNKNOWN'])
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const read = readOrder(store, orderId)
+    if (read.state === 'present' && terminal.has(read.order.state)) return read.order.state
+    if (Date.now() >= deadline) {
+      assert.fail(`the order did not reach a terminal outcome: ${JSON.stringify(read)}`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
 describe('the real dispatch launch', { skip: !enabled }, () => {
+  test('the Office acceptance path creates, approves and launches through its real interfaces', {
+    timeout: 900_000,
+  }, async () => {
+    const { store, selection, snapshot } = await linkedClaim()
+    const runtime = await runtimeFor(store)
+    const terminal = new PassThrough() as PassThrough & { isTTY?: boolean }
+    terminal.isTTY = true
+    let review = ''
+    const reviewOutput = new Writable({
+      write(chunk, _encoding, callback) {
+        review += String(chunk)
+        callback()
+      },
+    })
+    const session = createDispatchSession({
+      store,
+      sessionId: 'smoke-session',
+      input: terminal,
+      output: reviewOutput,
+      launch: (input) => runtime.launch(input),
+      launchAvailability: runtime.availability,
+    })
+    session.update(snapshot)
+    assert.ok(session.wiring, 'the in-memory terminal hosts a dispatch session')
+    const server = await createOfficeServer({
+      loadSnapshot: async () => snapshot,
+      theme: {
+        themeId: null,
+        name: null,
+        labels: {},
+        atlas: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+        notices: [],
+      },
+      token: 'smoke-session',
+      dispatch: session.wiring,
+    })
+    try {
+      assert.equal(runtime.containment.ok, true, `containment: ${runtime.containment.reason ?? ''}`)
+      // The page names an opaque selection id; the server owns the target.
+      const snapshotResponse = await fetch(new URL('/api/snapshot', server.url), {
+        headers: { cookie: `${server.cookieName}=${server.token}` },
+      })
+      const page = (await snapshotResponse.json()) as { dispatch: { selections: Array<{ id: string }> } }
+      const selectionId = page.dispatch.selections[0]?.id
+      assert.ok(selectionId, 'the Office offered the linked claim')
+      const body = { selectionId, instruction: INSTRUCTION }
+
+      const preview = await post(server, '/api/dispatch/preview', body)
+      assert.equal(preview.status, 200, await preview.clone().text())
+      const { previewToken } = (await preview.json()) as { previewToken: string }
+      const accept = await post(server, '/api/dispatch/accept', body, {
+        'x-anvil-preview-token': previewToken,
+      })
+      assert.equal(accept.status, 200, await accept.clone().text())
+      const { writeToken } = (await accept.json()) as { writeToken: string }
+      const created = await post(server, '/api/dispatch/order', body, { 'x-anvil-write-token': writeToken })
+      assert.equal(created.status, 201, await created.clone().text())
+      const { orderId } = (await created.json()) as { orderId: string }
+
+      // The terminal review is the real one: type the returned order id.
+      terminal.write(`${orderId}\n`)
+      const final = await waitForTerminal(store, orderId)
+      assert.equal(final, 'COMPLETED', `order state; review output: ${review}`)
+      assert.equal(receiptOutcome(store, orderId), 'COMPLETED')
+      assert.equal(receiptDetail(store, orderId), 'exit-code:0', 'the expected process exit is recorded')
+      assert.match(review, new RegExp(`Dispatch ${orderId}: COMPLETED \\(exit-code:0\\)`), 'the terminal reports it')
+      const block = readDispatchBlock(store, dispatchClaimIdentity(selection))
+      assert.equal(block.state, 'absent', 'the completed order released its claim')
+    } finally {
+      terminal.end()
+      await session.close()
+      await server.close()
+      await runtime.close()
+    }
+  })
+
   test('an approved order runs OpenCode v2.3.0 in a linked claim sandbox to a recorded outcome', {
     timeout: 600_000,
   }, async () => {
@@ -213,6 +345,8 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
       assert.equal(result.outcome, 'COMPLETED', `launch outcome: ${result.outcome} (${result.detail})`)
       assert.equal(result.detail, 'exit-code:0')
       assert.equal(receiptOutcome(store, orderId), 'COMPLETED')
+      assert.equal(receiptDetail(store, orderId), 'exit-code:0')
+      assert.equal(readDispatchBlock(store, dispatchClaimIdentity(selection)).state, 'absent')
     } finally {
       await runtime.close()
     }
@@ -263,7 +397,14 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
   test('a recorded live agent refuses before any spawn', {
     timeout: 600_000,
   }, async () => {
-    const { store, selection } = await linkedClaim({ agentPid: process.pid })
+    const { store, selection, mainRepo } = await linkedClaim()
+    // The agent appears after the selection was made: the launch-time recheck, not the
+    // selection snapshot, is what must refuse it.
+    const registry = readClaims(mainRepo)
+    const claim = registry.claims[0]
+    assert.ok(claim !== undefined)
+    claim.agent = { runner: 'opencode', pid: process.pid }
+    writeClaims(mainRepo, registry)
     const { orderId, instructionDigest } = approved(store, selection)
     const runtime = await runtimeFor(store, {
       run: async () => assert.fail('nothing may spawn while a recorded agent is alive'),
@@ -300,6 +441,7 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
       assert.equal(result.outcome, 'TIMED-OUT', `launch outcome: ${result.outcome} (${result.detail})`)
       assert.equal(result.detail, 'runtime-cap')
       assert.equal(receiptOutcome(store, orderId), 'TIMED-OUT')
+      assert.equal(receiptDetail(store, orderId), 'runtime-cap')
     } finally {
       await runtime.close()
     }
@@ -329,6 +471,7 @@ describe('the real dispatch launch', { skip: !enabled }, () => {
       assert.equal(result.outcome, 'CANCELLED-RUNNING', `launch outcome: ${result.outcome} (${result.detail})`)
       assert.equal(result.detail, 'cancelled-after-teardown')
       assert.equal(receiptOutcome(store, orderId), 'CANCELLED-RUNNING')
+      assert.equal(receiptDetail(store, orderId), 'cancelled-after-teardown')
     } finally {
       clearTimeout(timer)
       await runtime.close()

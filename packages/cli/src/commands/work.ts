@@ -9,7 +9,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { AnvilError, ErrorCode, loadConfig, parseCliArgs, renderTable } from '@anvil/core'
-import { currentBranch, mainWorktreeRoot, withDirectoryLock } from '@anvil/git'
+import { currentBranch, mainWorktreeRoot } from '@anvil/git'
 import { buildProfile } from '@anvil/profile'
 import { createTicketProvider, GitHubProvider, requireCapability, SUPPORTED_PROVIDERS } from '@anvil/providers'
 import type { NormalizedState, Ticket } from '@anvil/tickets'
@@ -17,6 +17,9 @@ import { repositoryOf } from '@anvil/tickets'
 import { AGENTS_OVERLAY, CONTEXT_FILE, renderAgentsOverlay, renderContextBundle } from '@anvil/tickets/context'
 import {
   type Claim,
+  claimAgentPid,
+  claimAgentPidState,
+  claimLaunchPending,
   claimStatuses,
   claimTicket,
   findOrphanWorktrees,
@@ -24,12 +27,11 @@ import {
   readClaims,
   releaseClaim,
 } from '@anvil/worktrees'
+import { type ProcessLiveness, probeProcessLiveness } from '@anvil/worktrees/crew'
 import {
   type DispatchHold,
-  type DispatchStore,
   findUnresolvedDispatchForClaim,
-  prepareDispatchLocks,
-  reconcileDispatchBlocks,
+  withDispatchOperationGuard,
 } from '../office/dispatch-store.ts'
 import {
   fetchTicket,
@@ -332,27 +334,18 @@ export async function releaseWithDispatchGuard(options: {
   deleteBranch: boolean
   /** Test seam: the destructive step, with the claim validated under the lock. */
   release?: (claim: Claim) => Promise<ReleaseResult>
+  /** Test seam: process liveness for a recorded agent PID. */
+  probe?: (pid: number) => ProcessLiveness
 }): Promise<ReleaseResult> {
   const release = options.release ?? ((claim: Claim) => releaseClaim({ ...options, claim }))
-  // The lock directory is the shared coordination point, created on first use. Only the
-  // lock is needed here; the order and receipt directories belong to a launch.
-  const { root, locks } = prepareDispatchLocks(options.repoRoot)
-  const store: DispatchStore = {
-    root,
-    orders: join(root, 'orders'),
-    receipts: join(root, 'receipts'),
-    locks,
-  }
   try {
-    return await withDirectoryLock(
-      join(locks, 'global.lock'),
-      { root, timeoutMs: DISPATCH_RELEASE_LOCK_MS, pollMs: 50, name: 'dispatch' },
-      async () => {
-        // Crash leftovers behind provably finished orders are cleared before the check,
-        // so a terminal block cannot refuse a release forever.
-        reconcileDispatchBlocks({ store })
-        // Resolve the claim only now: the target checked for a dispatch block must be the
-        // incarnation the destructive step consumes, not one read before the lock.
+    // The shared guard takes the same protected global lock as a dispatch or a crew
+    // launch, reconciles crash leftovers, and holds it through the destructive step.
+    // The claim is resolved only inside the lock: the target checked for a dispatch block
+    // must be the incarnation the destructive step consumes, not one read before the lock.
+    return await withDispatchOperationGuard(
+      { repositoryRoot: options.repoRoot, timeoutMs: DISPATCH_RELEASE_LOCK_MS },
+      async (store) => {
         const claim = readClaims(options.repoRoot).claims.find((entry) => entry.key === options.key)
         if (claim === undefined) {
           throw new AnvilError(ErrorCode.Usage, `No claim for "${options.key}"`, {
@@ -366,6 +359,42 @@ export async function releaseWithDispatchGuard(options: {
           ticket: { provider: claim.ticket.provider, id: claim.ticket.id, key: claim.ticket.key },
         })
         if (hold !== null) throw dispatchHoldError(options.key, claim.worktreePath, hold)
+        // A launch may have started a process without a durably recorded PID. The
+        // reservation is exactly that fact, and removing the worktree under it could pull
+        // the tree from a running child. An unreadable PID is the same danger without the
+        // flag, so it is refused too.
+        if (claimLaunchPending(claim)) {
+          throw new AnvilError(
+            ErrorCode.PreflightFailed,
+            `Refusing to release ${options.key}: an agent launch is pending`,
+            { hint: 'Wait for the launch to record its PID (or fail), then retry. `anvil status` shows the claim.' },
+          )
+        }
+        if (claimAgentPidState(claim) === 'malformed') {
+          throw new AnvilError(
+            ErrorCode.PreflightFailed,
+            `Refusing to release ${options.key}: the recorded agent PID is unreadable`,
+            { hint: 'Inspect the claim in .anvil/claims.json; a running agent cannot be ruled out.' },
+          )
+        }
+        const agentPid = claimAgentPid(claim)
+        if (agentPid !== null) {
+          const liveness = (options.probe ?? probeProcessLiveness)(agentPid)
+          if (liveness !== 'not-running') {
+            throw new AnvilError(
+              ErrorCode.PreflightFailed,
+              liveness === 'alive'
+                ? `Refusing to release ${options.key}: agent process ${agentPid} is still running`
+                : `Refusing to release ${options.key}: the recorded agent PID ${agentPid} could not be checked`,
+              {
+                hint:
+                  liveness === 'alive'
+                    ? 'Stop the agent in the worktree first, then retry the release.'
+                    : 'Inspect the process and the claim in .anvil/claims.json; a running agent cannot be ruled out.',
+              },
+            )
+          }
+        }
         return await release(claim)
       },
     )
