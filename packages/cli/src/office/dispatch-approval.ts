@@ -108,9 +108,9 @@ function readLine(
     iface.once('line', (line) => finish({ kind: 'line', line }))
     iface.once('close', () => finish({ kind: 'eof' }))
     if (options.deadlineMs !== undefined && options.deadlineMs > 0) {
+      // Not unref'd: the deadline is the bound on an awaited read, and it must fire even
+      // when the terminal is the only thing left in an otherwise idle event loop.
       timer = setTimeout(() => finish({ kind: 'deadline' }), options.deadlineMs)
-      // The read is awaited by the listener; the deadline must not keep the process alive.
-      timer.unref?.()
     }
   })
 }
